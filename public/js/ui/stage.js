@@ -2,7 +2,7 @@
 import { WORLD, fwd, rng } from '../shared/constants.js';
 import { overlaps, raycast } from '../shared/physics.js';
 
-const CAM_DIST = 4.7;
+const CAM_DIST = 4.7, CLEAR = [0.8, 1.4, 2, 2.6, 3.2, 3.8];      // metres from the camera towards Sahur that are checked for things in the way
 
 /** Samples yard positions and scores the view: house front and lit windows behind Sahur, nothing in the way. Deterministic. */
 export function findStage(level, world) {
@@ -19,6 +19,7 @@ export function findStage(level, world) {
     const sees = (dy, reach) => raycast(world, cx, 1.5, cz, fx, dy, fz, reach)?.dist ?? reach;
     const behind = sees(0, 24);
     if (behind < CAM_DIST + 2.5) continue;
+    if (CLEAR.some(d => overlaps(world, cx + fx * d, 0, cz + fz * d, 0.45, 2))) continue;          // not even a lamp post
     let score = behind > 23 ? -4 : 3 - Math.abs(behind - 11) * 0.35;
     for (const l of lights) {
       const dx = l.x - cx, dz = l.z - cz, ahead = dx * fx + dz * fz, side = Math.abs(dx * fz - dz * fx);

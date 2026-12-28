@@ -61,19 +61,27 @@ function build(level) {
   return list;
 }
 
+const inside = (b, x, z) => x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1;
 const openings = new WeakMap();
 /**
  * What can be boarded up, in piece order: getOpenings(level) -> [{ index, piece, kind: 'door'|'window', door, x, z, box, axis }].
- * piece = breakable id, door = door id or -1, box = the whole hole in the wall from the floor to WALL_H, axis = direction the wall runs in.
+ * piece = breakable id, door = door id or -1, box = the whole hole in the wall from the floor to WALL_H, axis = direction the wall runs in,
+ * sides = the pieces that frame it left and right.
  */
 export function getOpenings(level) {
   let list = openings.get(level);
-  if (!list) openings.set(level, (list = getBreakables(level).filter(b => b.kind === 'door' || b.kind === 'window').map((b, index) => {
+  const pieces = getBreakables(level), at = (x, z) => pieces.find(b => b.kind !== 'roof' && b.kind !== 'prop' && inside(b.box, x, z))?.id;
+  if (!list) openings.set(level, (list = pieces.filter(b => b.kind === 'door' || b.kind === 'window').map((b, index) => {
     const { axis } = b.door >= 0 ? level.doors[b.door] : level.windows.find(w => Math.hypot(w.x - b.x, w.z - b.z) < w.w / 2);
-    return { index, piece: b.id, kind: b.kind, door: b.door, x: b.x, z: b.z, box: b.box, axis };
+    const [dx, dz] = axis === 'x' ? [(b.box.x1 - b.box.x0 + CELL) / 2, 0] : [0, (b.box.z1 - b.box.z0 + CELL) / 2];
+    const sides = [at(b.x - dx, b.z - dz), at(b.x + dx, b.z + dz)].filter(id => id !== undefined);
+    return { index, piece: b.id, kind: b.kind, door: b.door, x: b.x, z: b.z, box: b.box, axis, sides };
   })));
   return list;
 }
+
+/** Whether there is still a wall on either side of an opening to nail boards to. */
+export const holdsBoards = (opening, damage) => opening.sides.some(id => damage[id] !== DAMAGE.BROKEN);
 
 /** Collision boxes of the level with their owner: brk = breakable id or -1 (fence, roof), door = door id for leaves. */
 export function collisionBoxes(level) {

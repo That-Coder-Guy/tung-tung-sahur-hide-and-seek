@@ -48,7 +48,9 @@ export class Hud {
         e.callTitle = h('strong'), e.beatRow = h('div.beats', {}, ...(e.beats = [h('i'), h('i'), h('i')])),
         h('div.go', {}, e.callGo = h('button.plank.coral', { type: 'button', tabIndex: -1, onpointerdown: ev => { ev.preventDefault(); this.on.press(this.calloutPress); } }), h('div.fuse', {}, e.fuse = h('i')))),
       e.spectate = h('div.spectate', { hidden: true },
-        button('round-btn', ICONS.left, 'Previous player', () => this.on.press('prev')), h('div', {}, h('small', {}, 'Watching'), e.watching = h('b')), button('round-btn', ICONS.right, 'Next player', () => this.on.press('next'))),
+        e.endRound = h('button.plank.small', { type: 'button', tabIndex: -1, hidden: true, onclick: () => this.on.press('skip') }, 'End round', h('kbd', {}, 'Enter')),
+        h('div.who', {}, button('round-btn', ICONS.left, 'Previous player', () => this.on.press('prev')), h('div', {}, h('small', {}, 'Watching'), e.watching = h('b')), button('round-btn', ICONS.right, 'Next player', () => this.on.press('next'))),
+        h('p', {}, h('kbd', {}, 'Click'), ' Next player')),
       e.card = h('div', { hidden: true }),
       e.board = h('div.board.mat', { hidden: true }),
       e.hurt = h('div.hurt'));
@@ -115,7 +117,7 @@ export class Hud {
     this.updateTip(m.tip);
     this.updateCallout(m.callout);
     this.updateBlindfold(m.blindfold);
-    this.show(e.spectate, 'spectate', m.watching); this.text(e.watching, 'watching', m.watching ?? '');
+    this.show(e.spectate, 'spectate', m.watching); this.text(e.watching, 'watching', m.watching ?? ''); this.show(e.endRound, 'mayEnd', m.mayEnd);
   }
 
   /** A tap fires `press`, a finger or mouse button that stays down keeps `hold` held. Dragged on, the finger looks around. */
@@ -255,6 +257,7 @@ export class Hud {
     this.cardTimer = setTimeout(() => this.hideCard(), 9000);
   }
   hideCard() { this.el.card.hidden = true; }
+  get cardOpen() { return !this.el.card.hidden; }
 
   /** The small on-screen thumb stick, at its touch origin. */
   stick(s) {
@@ -272,8 +275,8 @@ export class Hud {
     this.show(board, 'board', m);
     this.when('boarding', !!m, v => this.root.classList.toggle('boarding', v));
     if (!m) return;
-    this.when('boardBody', JSON.stringify([m.results, m.rows, m.selfId, m.caught, m.skip]), () => {
-      const r = m.results, [title, why] = r ? REASON_TEXT[r.reason] : ['Tonight so far', ''], face = p => (p.role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[p.color]));
+    this.when('boardBody', JSON.stringify([m.results, m.rows, m.selfId, m.caught, m.skip, m.away]), () => {
+      const r = m.results, [title, why] = !r ? ['Tonight so far', ''] : m.away ? [REASON_TEXT[r.reason][0], 'You were away too long, so the round went on without you.'] : REASON_TEXT[r.reason], face = p => (p.role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[p.color]));
       if (r) card.hidden = true;
       const winners = m.rows.slice(0, 3), podium = r?.final && winners.length > 1 && h('div.podium', {}, winners.map((p, i) => h(`div.p${i + 1}`, {}, h('span', { svg: kidFace(PLAYER_COLORS[p.color]) }), h('b', {}, p.name), h('i', {}, String(i + 1)))));
       board.replaceChildren(...[

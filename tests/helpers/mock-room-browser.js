@@ -19,7 +19,7 @@
    * bus: { post(msg), onmessage }, delivers to every OTHER client with whatever latency and loss it likes.
    * clock: { now(), after(ms, fn) -> cancel, every(ms, fn) -> stop }. wall(): Date.now() equivalent.
    */
-  function createMockRoom({ bus, clock, peerId, wall = Date.now, crashMs = 5000, joinDelay = 60, callsPerSec = 40 }) {
+  function createMockRoom({ bus, clock, peerId, by = 'by-' + peerId, wall = Date.now, crashMs = 5000, joinDelay = 60, callsPerSec = 40 }) {
     const rooms = new Map();
     const stats = { calls: 0, rejected: 0, largest: 0, perSecond: 0, recent: [] };
     let online = true, dead = false, hidden = false, heartbeat = null;
@@ -41,11 +41,11 @@
         this.#refreshMe();
       }
       #refreshMe() {
-        this.me = freeze({ peer: peerId, by: 'by-' + peerId, isMe: true, sameTab: true, kind: 'viewer', guest: false,
+        this.me = freeze({ peer: peerId, by, isMe: true, sameTab: true, kind: 'viewer', guest: false,
           presence: structuredClone(this.mine), updatedAt: wall() });
         this.changed();
       }
-      post(kind) { post({ room: this.name, from: peerId, kind, ver: this.ver, presence: this.mine }); }
+      post(kind) { post({ room: this.name, from: peerId, by, kind, ver: this.ver, presence: this.mine }); }
       changed() {
         if (this.pendingFrame || dead) return;
         this.pendingFrame = clock.after(FRAME, () => { this.pendingFrame = null; if (!hidden) this.deliver(); });
@@ -74,7 +74,7 @@
         const was = this.others.get(msg.from);
         if (was) was.heard = clock.now();
         if (was && msg.ver <= was.ver && msg.kind !== 'join') return;       // older or known: latest wins
-        const obj = freeze({ peer: msg.from, by: 'by-' + msg.from, isMe: false, sameTab: false, kind: 'viewer', guest: false,
+        const obj = freeze({ peer: msg.from, by: msg.by, isMe: false, sameTab: false, kind: 'viewer', guest: false,
           presence: structuredClone(msg.presence), updatedAt: wall() });
         this.others.set(msg.from, { obj, ver: msg.ver, heard: clock.now() });
         this.changed();

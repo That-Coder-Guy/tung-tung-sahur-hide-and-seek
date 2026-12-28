@@ -84,8 +84,8 @@ function assertExact(server, s) {
 }
 
 /** Raw protocol client for misbehaving. */
-async function raw(server) {
-  const ws = new WebSocket(wsUrl(server));
+async function raw(server, headers = {}) {
+  const ws = new WebSocket(wsUrl(server), { headers });
   ws.got = [];
   ws.closed = new Promise(done => ws.on('close', code => done(code)));
   ws.on('message', d => ws.got.push(JSON.parse(d)));
@@ -213,6 +213,79 @@ test('a seeker who disappears ends the round after a few seconds and gets score 
   });
 });
 
+const online = server => server.rooms.get('ROOM').runner;
+const offline = s => { s.transport.WebSocketClass = class { constructor() { throw new Error('offline'); } }; s.transport.ws.terminate(); };
+
+test('a player whose connection is gone is not made Sahur; a round that lost its Sahur right away is over soon', async () => {
+  await withServer({ SimClass: undefined }, async server => {
+    const [a, b, c] = [await player(server, 'A'), await player(server, 'B'), await player(server, 'C')];
+    await until(() => row(server, c.selfId), 3000);
+    a.action('settings', { bots: 0, hideSec: 30, rounds: 3 });
+    a.action('start');
+    await until(() => a.snapshot.phase === 'hiding' && a.snapshot.seekerId === a.selfId, 3000, 'A to seek');
+    const { sim } = online(server);
+    sim.endRound('hiders', 'time');
+    await until(() => a.snapshot.phase === 'results', 1000);
+    offline(b);
+    await sleep(100);
+    a.action('skip');
+    await until(() => a.snapshot.round === 2, 2000, 'round 2');
+    assert.equal(a.snapshot.seekerId, c.selfId, 'B would be next, but is not there');
+    offline(c);
+    await sleep(100);
+    const { heard } = online(server);
+    heard.set(c.selfId, heard.get(c.selfId) - 6500);              // six and a half seconds later
+    const took = await until(() => a.snapshot.phase === 'results', 3000, 'the round to end');
+    assert.ok(took > 500, `ended after ${took} ms`);
+    await Promise.all([a.leave(), b.leave(), c.leave()]);
+  });
+});
+
+test('a lobby whose leader closes the tab has a new one within three seconds, and the seat stays reserved', async () => {
+  await withServer({ SimClass: undefined }, async server => {
+    const a = await player(server, 'A'), b = await player(server, 'B');
+    await until(() => b.snapshot?.leaderId === a.selfId, 3000);
+    const { WebSocketClass } = a.transport;
+    offline(a);
+    const took = await until(() => b.snapshot.leaderId === b.selfId, 3000, 'B to lead');
+    assert.ok(took > 1000, `a hiccup of ${took} ms is no reason`);
+    assert.ok(row(server, a.selfId));
+    a.transport.WebSocketClass = WebSocketClass;
+    await until(() => b.snapshot.leaderId === a.selfId, 8000, 'A to be back');
+    assert.ok(!a.log.some(([type]) => type === 'migrate'), 'nobody left: a reconnect is not a new host');
+    assert.ok(a.log.some(([, d]) => d === 'reconnecting'));
+    await a.leave(); await b.leave();
+  });
+});
+
+test('leaving and joining again in the same match brings score and turns back, afterwards it is a fresh start', async () => {
+  await withServer({ SimClass: undefined }, async server => {
+    const storage = new Storage(), a = await player(server, 'A', { storage }), b = await player(server, 'B');
+    await until(() => row(server, b.selfId), 3000);
+    a.action('settings', { bots: 0, hideSec: 30, rounds: 0 });
+    a.action('start');
+    await until(() => b.snapshot.phase === 'hiding', 3000);
+    const { sim } = online(server), id = a.selfId;
+    sim.player(id).score = 417;
+    await a.leave();
+    await until(() => b.snapshot.phase === 'results' && b.snapshot.players.length === 1, 2000, 'A to be gone');
+    const back = await player(server, 'A2', { storage });
+    await until(() => back.snapshot?.players.length === 2, 2000);
+    const { name, score, seeks } = row(server, back.selfId);
+    assert.deepEqual([name, score, seeks, back.snapshot.rounds], ['A2', 417, 1, 2]);
+    back.action('settings', { bots: 1 });
+    await until(() => row(server, back.selfId).ack === back.snapshot.players.find(p => p.id === back.selfId).ack, 1000);
+    const stranger = await player(server, 'X', { storage: new Storage([['tung-token-ROOM', 'guess']]) });
+    assert.equal(row(server, stranger.selfId)?.score ?? 0, 0);
+    b.action('lobby');
+    await until(() => b.snapshot.phase === 'lobby', 3000);
+    await back.leave();
+    const later = await player(server, 'A3', { storage });
+    assert.notEqual(later.selfId, back.selfId);
+    await Promise.all([b.leave(), stranger.leave(), later.leave()]);
+  });
+});
+
 test('the server restarts: clients come back by themselves', async () => {
   let server = await startServer({ port: 0, host: '127.0.0.1', SimClass: FakeSim });
   const { port } = server;
@@ -319,10 +392,52 @@ test('connections per address are capped', async () => {
     ok[0].close();
     await ok[0].closed;
     await sleep(30);
+    const other = await raw(server, { 'X-Forwarded-For': '1.1.1.1, 203.0.113.9' });       // through a proxy on this machine
+    other.say({ t: 'hello', code: 'ROOM' });
+    await other.heard('welcome');
+    other.close();
     const again = await raw(server);
     again.say({ t: 'hello', code: 'ROOM' });
     await again.heard('welcome');
     for (const ws of [...ok, again]) ws.close();
+  });
+});
+
+test('one address may open only so many rooms, and not all at once', async () => {
+  await withServer({ limits: { roomsPerIp: 4, roomBurst: 2, roomEveryMs: 400 } }, async server => {
+    const open = async code => { const ws = await raw(server); ws.say({ t: 'hello', code, name: code }); return ws; };
+    const first = [await open('AAA'), await open('BBB')];
+    for (const ws of first) await ws.heard('welcome');
+    const hasty = await open('CCC');
+    assert.equal((await hasty.heard('err')).code, 'busy');
+    assert.equal(await hasty.closed, 1013);
+    const guest = await open('AAA');
+    await guest.heard('welcome');                    // joining a game that is there costs nothing
+    const patient = await player(server, 'P', { code: 'DDD' });          // a real client just tries again
+    assert.equal(server.rooms.size, 3);
+    await sleep(450);
+    const fourth = await open('EEE');
+    await fourth.heard('welcome');
+    await sleep(450);
+    const fifth = await open('FFF');
+    assert.equal((await fifth.heard('err')).code, 'limit_reached');
+    assert.equal(await fifth.closed, 4004);
+    fourth.say({ t: 'bye' });
+    await until(() => server.rooms.size === 3, 1000);
+    const next = await open('FFF');
+    await next.heard('welcome');
+    for (const ws of [...first, guest, next]) ws.close();
+    await patient.leave();
+  });
+  // opening and leaving in a loop
+  await withServer({}, async server => {
+    let welcome = 0;
+    for (let i = 0; i < 20; i++) {
+      const ws = await raw(server);
+      ws.say({ t: 'hello', code: `LOOP${i}` });
+      await Promise.race([ws.heard('welcome').then(() => { welcome++; ws.say({ t: 'bye' }); }, () => {}), ws.closed]);
+    }
+    assert.ok(welcome >= 3 && welcome <= 4, `${welcome} houses built`);
   });
 });
 

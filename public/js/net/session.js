@@ -198,7 +198,7 @@ class Session {
     if (key === this.#lastKey && now - this.#lastSent < 250) return;
     this.#lastKey = key;
     this.#lastSent = now;
-    this.transport.send(encodeClient({ ...state, name: this.name, color: this.color, t: this.snapshot?.t ?? 0, actions }));
+    this.transport.send(encodeClient({ ...state, name: this.name, color: this.color, t: this.now(), actions }));
   }
 
   // ---- host -> game ----------------------------------------------------------------------
@@ -213,7 +213,7 @@ class Session {
     if (me) this.#acknowledge(me.ack, migrated, S.t);
     this.#checkFull(S, me);
     if (this.status === 'closed') return;
-    if (migrated) this.#emit('migrate');
+    if (migrated && this.transport.peerHosted) this.#emit('migrate');           // on a server it only means that I have reconnected
     this.#emit('snapshot', S);
   }
 

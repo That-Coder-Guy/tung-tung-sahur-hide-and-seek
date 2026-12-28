@@ -10,9 +10,12 @@ const MAX_CATCH_UP_MS = 250;       // after a stall (level generation, a sleepin
 const MAX_BAD_STEPS = 10;
 // During a round, someone whose page has gone quiet (closed, crashed, a phone that switched apps) loses their place after
 // this long. The seeker sooner, because nobody else can play without one; while hiding he may still be building the map.
-export const AWAY = { seekerMs: 8000, hidingMs: 16000, othersMs: 20000 };
+// Out of touch for quietMs (states come at least four times a second), and nobody waits for them to lead or to seek next.
+export const AWAY = { quietMs: 1200, seekerMs: 8000, hidingMs: 16000, othersMs: 20000 };
 const REPLAY_MS = 2500;            // after a migration, see admit()
 const KEPT = ['score', 'roundScore', 'seeks', 'catches', 'ack'];      // what they get back if they return during the same match
+const MAX_KEPT = 50;
+const keep = p => Object.fromEntries(KEPT.map(key => [key, p[key]]));
 
 /** Canonical room code (3-12 letters/digits, upper case) or null. */
 export function normalizeCode(raw) {
@@ -53,7 +56,8 @@ export class HostRunner {
     this.replayUntil = restore ? this.last + REPLAY_MS : 0;
     this.heard = new Map([...this.members].map(id => [id, this.last]));       // when a usable state last came from them
     this.kept = new Map();                                                    // id -> KEPT fields of those who dropped out
-    for (const p of restore?.players ?? []) if (!p.bot && !this.members.has(p.id)) this.kept.set(p.id, p);
+    for (const p of restore?.players ?? []) if (!p.bot && !this.members.has(p.id)) this.kept.set(p.id, keep(p));
+    this.gone = new Set();                                                    // ids whose connection is known to be closed
     this.debt = 0;
     this.halfStep = false;
     this.stopLoop = clock.every(STEP_MS / 2, () => this.tick());
@@ -68,9 +72,7 @@ export class HostRunner {
     if (this.members.has(id)) return true;
     if (this.members.size >= MAX_PLAYERS) return false;
     let player = null;                              // the sim refuses when every seat is taken
-    if (!this.guard('addPlayer', () => { player = this.sim.addPlayer(id, { name, color }); }) || !player) return false;
-    const before = this.kept.get(id);
-    if (before) for (const key of KEPT) player[key] = before[key];
+    if (!this.guard('addPlayer', () => { player = this.sim.addPlayer(id, { name, color }, this.kept.get(id)); }) || !player) return false;
     this.kept.delete(id);
     this.members.add(id);
     this.heard.set(id, this.clock.now());
@@ -80,8 +82,22 @@ export class HostRunner {
   drop(id) {
     if (!this.members.delete(id)) return;
     const p = this.#player(id);
-    if (p) this.kept.set(id, { ...p });
+    this.gone.delete(id);
+    if (p && this.snapshot?.phase !== PHASE.LOBBY) this.kept.set(id, keep(p));
+    if (this.kept.size > MAX_KEPT) this.kept.delete(this.kept.keys().next().value);
     this.guard('removePlayer', () => this.sim.removePlayer(id));
+  }
+
+  /** The connection of this player has closed. Undone by their next state. */
+  disconnected(id) { if (this.members.has(id)) this.gone.add(id); }
+
+  /** A newcomer who was here before under another id gets their score and turns back: `same(former id)` tells. */
+  reclaim(id, same) {
+    if (this.members.has(id) || this.kept.has(id)) return;
+    const former = [...this.kept.keys()].findLast(same);
+    if (former === undefined) return;
+    this.kept.set(id, { ...this.kept.get(former), ack: 0 });
+    this.kept.delete(former);
   }
 
   /**
@@ -93,6 +109,7 @@ export class HostRunner {
     const cs = this.#decode(raw);
     if (!cs || !this.join(id, cs)) return false;
     this.heard.set(id, this.clock.now());
+    this.gone.delete(id);
     // The old host may have confirmed actions I never heard of. Their sender will repeat them on seeing my first snapshot,
     // so until then nothing after such a gap may be applied: that would confirm the missing ones, too.
     if (this.clock.now() < this.replayUntil && cs.actions[0]?.[0] > this.#player(id)?.ack + 1) cs.actions = [];
@@ -101,11 +118,15 @@ export class HostRunner {
 
   get inRound() { return this.snapshot?.phase === PHASE.HIDING || this.snapshot?.phase === PHASE.SEEKING; }
 
-  /** A round must not hang because somebody's page is gone without a goodbye. */
+  /** Tells the sim who is out of touch. A round must not hang because somebody's page is gone without a goodbye. */
   #dropAbsent(now) {
+    for (const id of this.members) this.sim.setAway(id, this.gone.has(id) || now - this.heard.get(id) > AWAY.quietMs);
     if (!this.inRound) return;
-    const { seekerId, phase } = this.snapshot, seekerMs = phase === PHASE.HIDING ? AWAY.hidingMs : AWAY.seekerMs;
-    for (const id of [...this.members]) if (now - this.heard.get(id) > (id === seekerId ? seekerMs : this.awayMs)) this.drop(id);
+    const { seekerId, phase } = this.snapshot;
+    for (const id of [...this.members]) {
+      const seekerMs = phase === PHASE.HIDING && !this.gone.has(id) ? AWAY.hidingMs : AWAY.seekerMs;       // a page that builds its map keeps the connection
+      if (now - this.heard.get(id) > (id === seekerId ? seekerMs : this.awayMs)) this.drop(id);
+    }
   }
 
   /** While this host was asleep or paused it could not hear anybody. */

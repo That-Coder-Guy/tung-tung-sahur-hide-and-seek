@@ -3,7 +3,7 @@
 // game itself shows a marker on them. Memory of what was perceived lives in this.target / this.threat / this.lead.
 import { PHASE, ROLE, SWING, DOOR, CALL, TAUNT, NOISE, STAMINA, SLAM, DAMAGE, BOARD, CELL, fwd, angDiff, clamp, rng } from './constants.js';
 import { raycast, lineOfSight } from './physics.js';
-import { getBreakables, getOpenings, breakDistance } from './breakables.js';
+import { getBreakables, getOpenings, holdsBoards, breakDistance } from './breakables.js';
 import { findPath, clearLine, distanceField, fieldAt, randomReachable } from './nav.js';
 
 const SEEKER_FOV = 110 * Math.PI / 180, HIDER_FOV = 200 * Math.PI / 180;
@@ -446,7 +446,8 @@ export class BotBrain {
     if (!door || d < 0.6) return;
     const crowded = this.view.players.some(p => p.id !== this.id && isFree(p) && dist(p, door) < 1.5);
     const { threat } = this, alone = threat.d > 8 && this.t - threat.seenT > 400;
-    if (d < DOOR.reach && !crowded && alone && this.me.planks > 0 && this.rnd() < 0.7) this.actions.push(['board', getOpenings(this.level).find(o => o.door === door.id).index]);
+    const way = getOpenings(this.level).find(o => o.door === door.id);
+    if (d < DOOR.reach && !crowded && alone && this.me.planks > 0 && holdsBoards(way, this.world.damage) && this.rnd() < 0.7) this.actions.push(['board', way.index]);
     else if (this.closeDoor >= 0 && this.world.doors[door.id] && d < DOOR.reach && !crowded) this.actions.push(['door', door.id]);
     this.closeDoor = -1;
   }
@@ -484,7 +485,7 @@ export class BotBrain {
     const ways = [];
     for (const o of getOpenings(this.level)) for (const side of [-1, 1]) {
       const p = k => (o.axis === 'x' ? { x: o.x, z: o.z + side * k } : { x: o.x + side * k, z: o.z }), inside = p(0.5);
-      if (!this.world.boards[o.index] && this.roomAt(inside.x, inside.z) === room) ways.push({ op: o.index, door: o.door, ...p(0.8), until: this.t + 9000, tries: 0 });
+      if (!this.world.boards[o.index] && holdsBoards(o, this.world.damage) && this.roomAt(inside.x, inside.z) === room) ways.push({ op: o.index, door: o.door, ...p(0.8), until: this.t + 9000, tries: 0 });
     }
     if (ways.length < 2) return null;
     // Mostly doors: Sahur does not fit through a window, but a hider does.

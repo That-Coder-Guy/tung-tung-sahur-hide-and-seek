@@ -5,13 +5,16 @@ import {
   MAX_PLAYERS, MIN_PLAYERS, PLAYER_COLORS, DEFAULT_SETTINGS, SLAM, DAMAGE, BOARD, SEND_MS, angDiff, clamp, rng,
 } from './constants.js';
 import { makeWorld, createActor, stepActor, raycast, checkMove, floorUnder, JUMP_REACH } from './physics.js';
-import { getBreakables, getOpenings, breakDistance } from './breakables.js';
+import { getBreakables, getOpenings, holdsBoards, breakDistance } from './breakables.js';
 import { BotBrain } from './bots.js';
 import { cleanName, cleanColor, cleanSettings, MAX_EVENTS } from './protocol.js';
 
 const REACH_SLACK = 0.8;               // metres of latency forgiveness on doors and spots
 const TIMER_SLACK_MS = 80;             // clients run a hair ahead of the host's last tick
-const ANSWER_GRACE_MS = 250;           // answers pressed in time may arrive this late
+const ANSWER_GRACE_MS = 250;           // answers pressed in time may arrive this late, or later over a slow connection
+const MAX_LAG_MS = 600;                // the most a slow connection can excuse
+const LEADER_PATIENCE_MS = 1500;       // a leader who has gone quiet loses the job after this long, and gets it back on return
+const HOUSES = 3, HOUSE_EVERY_MS = 3000;     // building a house stops the game for a moment: a leader may ask for this many in a row, then one per interval
 const CALL_LINGER_MS = 1000;           // a finished call stays in the snapshot this long
 const DOOR_GRACE_MS = 400;             // after a door shuts or is boarded up, players who still saw it open may finish walking through
 const BOARD_SETTLE_MS = 700;           // boards that just went up or came down: a late "board" was meant for the opposite
@@ -23,7 +26,8 @@ const DECOY_RING_EVERY_MS = 2250;
 const BREATH_RECOVER_MS = SPOT.stuffyMs / 2;
 const CHARGE_SHARE = 0.42;             // in short rounds the slam is ready after this share of the time to seek
 const SLAM_SETTLE_MS = 400;            // the slam roots Sahur; positions already on their way still count this long
-const WAVE_GRACE_MS = 150;             // a jump over the shock wave may arrive this late
+const WAVE_GRACE_MS = 150;             // a jump over the shock wave may start this late, on the player's own screen
+const WAVE_EARLY_MS = 100;             // and he may have landed this long before: positions come one by one and some get lost
 const WAVE_LINGER_MS = 1500;           // the wave stays in the snapshot this long after it has died down
 const AIRTIME_MS = 3500;               // nobody stays off the ground this long, not even hopping over a bad connection
 const KNOCK_MAX = 3.5;                 // metres a knocked-down hider may move before getting up
@@ -70,6 +74,7 @@ export class Sim {
     this.call = this.slam = this.results = null;
     this.log = [];                     // recent events
     this.nextLevelReady = false;
+    this.houses = HOUSES;
     this.eventId = this.botCount = this.decoyCount = 0;
     this.rand = rng(seed * 31 + term);
     this.loadLevel(seed);
@@ -114,12 +119,12 @@ export class Sim {
   get seeker() { return this.players.find(p => p.role === 'seeker'); }
   get freeHiders() { return this.players.filter(p => p.role === 'hider' && p.status === 'alive'); }
 
-  /** @returns the player, or null when the game is full of humans. Adding a known id just returns that player. */
-  addPlayer(id, { name, color } = {}) {
+  /** @returns the player, or null when the game is full of humans. Adding a known id just returns that player. `kept`: fields from an earlier stay. */
+  addPlayer(id, { name, color } = {}, kept = {}) {
     const known = this.player(id);
     if (known || typeof id !== 'string' || !id || id.startsWith('bot:')) return known && !known.bot ? known : null;
     if (this.players.length >= MAX_PLAYERS && !this.dropBot()) return null;
-    const p = this.createPlayer(id, cleanName(name), false);
+    const p = Object.assign(this.createPlayer(id, cleanName(name), false), kept);
     this.setColor(p, cleanColor(color));
     if (this.phase !== PHASE.LOBBY) p.status = 'spectating';      // plays from the next round on
     this.electLeader();
@@ -163,6 +168,7 @@ export class Sim {
       history: [], credit: undefined, moveT: this.t,
       strideT: this.t, strideX: p.x, strideZ: p.z, stride: 0, airSince: 0,       // footstep and landing noise
       coughAt: 0, rustleAt: 0, survivedMs: 0, lastSeekT: 0, swing: null, wantColor: p.color,
+      seenT: this.t, lag: 0, awayT: 0,                                          // his screen: when it was last heard of, how far it is behind; gone quiet since
       waveDone: false, waveT: 0, knockX: 0, knockZ: 0, boardX: p.x, boardZ: p.z,
       footY: p.air ? 0 : p.y, ledge: p.y, airMs: 0,                             // where the last jump started, what can be reached from there
     };
@@ -186,7 +192,17 @@ export class Sim {
     if (bot) bot.color = Math.max(0, free(p.color));
   }
 
-  electLeader() { this.leaderId = this.humans[0]?.id ?? null; }
+  /** Whoever has been here longest, but not somebody whose page is gone. */
+  electLeader() {
+    const { humans } = this, here = humans.find(p => { const { awayT } = this.aux.get(p.id); return !awayT || this.t - awayT < LEADER_PATIENCE_MS; });
+    this.leaderId = (here ?? humans[0])?.id ?? null;
+  }
+
+  /** The host tells who is out of touch just now. They keep their seat, but nobody waits for them. */
+  setAway(id, away) {
+    const aux = this.aux.get(id);
+    if (aux) aux.awayT = away ? aux.awayT || this.t : 0;
+  }
 
   /** How many bots there should be: the setting, but always enough for one seeker and one hider, and never over the limit. */
   wantedBots() {
@@ -255,7 +271,7 @@ export class Sim {
   }
 
   chooseSeeker() {
-    const humans = this.humans, bots = this.players.filter(p => p.bot);
+    const present = this.humans.filter(p => !this.aux.get(p.id).awayT), humans = present.length ? present : this.humans, bots = this.players.filter(p => p.bot);
     const botTurn = this.settings.seekerMode === 'bot' || !humans.length || (humans.length === 1 && this.round % 2 === 0);
     // Array.sort is stable, so join order decides last. Between matches whoever sought longest ago goes first.
     const pool = botTurn && bots.length ? bots : humans;
@@ -382,6 +398,7 @@ export class Sim {
   clientState(id, cs) {
     const p = this.player(id);
     if (!p || p.bot) return;
+    this.seeScreen(this.aux.get(id), cs.t);
     if (this.phase === PHASE.LOBBY) {
       p.name = cs.name;
       if (cs.color !== this.aux.get(id).wantColor) this.setColor(p, cs.color);
@@ -393,6 +410,13 @@ export class Sim {
       p.ack = action[0];
       this.act(p, action);
     }
+  }
+
+  /** cs.t is the sim time the player's screen showed. Remembers how late his moves arrive; the bad moments count for a while. */
+  seeScreen(aux, t) {
+    const lag = clamp(this.t - t, 0, MAX_LAG_MS);
+    aux.seenT = this.t - lag;
+    aux.lag = Math.max(lag, aux.lag * 0.9);
   }
 
   movePlayer(p, cs) {
@@ -445,13 +469,10 @@ export class Sim {
     const hides = p.role === 'hider' && able, seeks = p.role === 'seeker' && this.phase === PHASE.SEEKING && !isSlamming(p, this.t);
     const hunted = hides && this.phase === PHASE.SEEKING;
     switch (type) {
-      case 'start':
-        if (!leads) break;
-        if (this.phase === PHASE.LOBBY) this.startMatch();
-        else if (this.phase === PHASE.RESULTS) this.leaveResults();         // the leader may skip the results screen
-        break;
+      case 'start': if (leads && this.phase === PHASE.LOBBY) this.startMatch(); break;
+      case 'skip': if (leads && this.phase === PHASE.RESULTS && this.mayBuild()) this.leaveResults(); break;      // not 'start': a second click must not start the next match
       case 'lobby':
-        if (leads && this.phase !== PHASE.LOBBY) this.toLobby();
+        if (leads && this.phase !== PHASE.LOBBY && this.mayBuild()) this.toLobby();
         break;
       case 'settings':
         if (!leads || this.phase !== PHASE.LOBBY) break;
@@ -471,6 +492,12 @@ export class Sim {
       case 'taunt': if (hunted) this.taunt(p); break;
       case 'decoy': if (hunted && free) this.dropDecoy(p); break;
     }
+  }
+
+  mayBuild() {
+    if (this.houses < 1) return false;
+    this.houses--;
+    return true;
   }
 
   /** Nothing but `target` solids between two points: how a hand or a bat gets there. */
@@ -511,7 +538,7 @@ export class Sim {
   /** Starts nailing up an opening, or pulling the boards off if it has some. Takes a while: see stepBoarding. */
   startBoarding(p, op) {
     const o = this.openings[op], left = this.world.boards[op];
-    if (!o || p.boardOp >= 0 || p.air || this.t - this.boardT[op] < BOARD_SETTLE_MS || !(left || p.planks > 0)) return;
+    if (!o || p.boardOp >= 0 || p.air || this.t - this.boardT[op] < BOARD_SETTLE_MS || !(left || (p.planks > 0 && holdsBoards(o, this.world.damage)))) return;
     if (Math.hypot(o.x - p.x, o.z - p.z) > BOARD.reach + REACH_SLACK) return;
     if (!this.handsOn(p, o, s => s.board === op || s.brk === o.piece) || (!left && !this.shutOpening(o, p))) return;
     Object.assign(p, { boardOp: op, boardAt: this.t, moving: false, sprint: false });
@@ -534,7 +561,7 @@ export class Sim {
       return;
     }
     this.dropPlanks(p);
-    if (!prying && !this.shutOpening(this.openings[op], p)) return;
+    if (!prying && !(holdsBoards(this.openings[op], this.world.damage) && this.shutOpening(this.openings[op], p))) return;
     if (!prying) p.planks--;
     this.setBoards(op, prying ? 0 : BOARD.hp);
     this.emit(prying ? 'boardOff' : 'boardUp', { op, by: p.id });
@@ -614,7 +641,9 @@ export class Sim {
   stepCall() {
     const c = this.call;
     if (!c) return;
-    const closes = thirdBeat(c) + CALL.answerFromMs + CALL.answerWindowMs + ANSWER_GRACE_MS;
+    const awaited = this.freeHiders.filter(p => c.targets.includes(p.id) && !c.answered.includes(p.id) && !c.failed.includes(p.id));
+    const late = Math.max(ANSWER_GRACE_MS, ...awaited.map(p => this.aux.get(p.id).lag + TICK_MS));
+    const closes = thirdBeat(c) + CALL.answerFromMs + CALL.answerWindowMs + late;
     if (!c.done && this.t >= closes) {
       c.done = true;
       for (const p of this.freeHiders) {
@@ -720,7 +749,9 @@ export class Sim {
 
   damagePiece(piece, damage) {
     this.world.damage[piece.id] = damage;
-    if (piece.door >= 0 && damage === DAMAGE.BROKEN) this.world.doors[piece.door] = true;
+    if (damage !== DAMAGE.BROKEN) return;
+    if (piece.door >= 0) this.world.doors[piece.door] = true;
+    for (const o of this.openings) if (this.world.boards[o.index] && o.sides.includes(piece.id) && !holdsBoards(o, this.world.damage)) this.setBoards(o.index, 0);
   }
 
   catchHider(p, q) {
@@ -757,7 +788,7 @@ export class Sim {
     if (!seeker.slamAt) seeker.ult = Math.min(1, seeker.ult + dt / Math.min(SLAM.chargeMs, this.settings.seekSec * 1000 * CHARGE_SHARE));
     if (!this.slam) return;
     const { x, z } = this.slam, front = this.waveFront(), spent = this.t - dt - this.slam.at > SLAM.radius / SLAM.speed * 1000;
-    for (const p of this.freeHiders) if (p.spot < 0) this.meetWave(p, spent ? 0 : front);
+    for (const p of this.freeHiders) if (p.spot < 0) this.meetWave(p);
     if (spent) return;
     for (const o of this.openings) if (this.world.boards[o.index] && breakDistance(o, x, z) <= front) this.setBoards(o.index, 0);
     for (const b of this.pieces) {
@@ -768,17 +799,21 @@ export class Sim {
     }
   }
 
-  /** The wave passes a free hider once. Whether he was in the air is judged a little later, when his jump has had time to arrive. */
-  meetWave(p, front) {
-    const aux = this.aux.get(p.id);
+  /**
+   * The wave passes a free hider once: when it does so on his own screen, which is behind by the trip there and back. Whether
+   * he was in the air is judged a little later, when his jump has had time to arrive.
+   */
+  meetWave(p) {
+    const aux = this.aux.get(p.id), now = this.t - aux.lag;
     if (aux.waveDone) return;
     if (!aux.waveT) {
-      if (Math.hypot(p.x - this.slam.x, p.z - this.slam.z) <= front) aux.waveT = this.t;
+      const run = (now - this.slam.at) / 1000 * SLAM.speed, d = Math.hypot(p.x - this.slam.x, p.z - this.slam.z);
+      if (d <= Math.min(run, SLAM.radius) && run <= SLAM.radius + WAVE_GRACE_MS / 1000 * SLAM.speed) aux.waveT = now;
       return;
     }
-    const jumped = aux.history.some(s => s.t >= aux.waveT - TICK_MS && s.lift >= SLAM.dodgeHeight);
+    const jumped = aux.history.some(s => s.seen >= aux.waveT - WAVE_EARLY_MS && s.lift >= SLAM.dodgeHeight);
     if (jumped) { aux.waveDone = true; this.emit('dodge', { by: p.id }); }
-    else if (this.t >= aux.waveT + WAVE_GRACE_MS) this.knock(p);
+    else if (now >= aux.waveT + WAVE_GRACE_MS) this.knock(p);
   }
 
   /** Knocked down. A client launches its own actor when it sees stunUntil rise; bots are launched here. */
@@ -805,7 +840,7 @@ export class Sim {
     const aux = this.aux.get(p.id), { history } = aux;
     if (!p.air) aux.footY = p.y;                                  // falling off broken furniture is no jump
     const h = p.crouch ? ROLE.hider.crouchHeight : ROLE.hider.height;
-    history.push({ t: this.t, x: p.x, y: p.y, z: p.z, h, lift: p.y - aux.footY, spot: p.spot, ep: p.ep });
+    history.push({ t: this.t, x: p.x, y: p.y, z: p.z, h, lift: p.y - aux.footY, spot: p.spot, ep: p.ep, seen: p.bot ? this.t : aux.seenT });
     while (history[0].t < this.t - HISTORY_MS) history.shift();
   }
 
@@ -829,6 +864,8 @@ export class Sim {
 
   tick(dt) {
     this.t += dt;
+    this.houses = Math.min(HOUSES, this.houses + dt / HOUSE_EVERY_MS);
+    this.electLeader();
     while (this.log.length && this.log[0].t < this.t - EVENT_MS) this.log.shift();
     if (isActive(this.phase)) {
       this.runBots(dt);

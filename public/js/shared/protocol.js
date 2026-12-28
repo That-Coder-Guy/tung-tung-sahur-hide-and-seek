@@ -223,7 +223,7 @@ export function decodeSnapshot(o) {
 const integer = v => (Number.isInteger(v) && v >= 0 && v <= 1000 ? v : undefined);
 // argument parsers per action; a parser returning undefined makes the whole action invalid
 const ACTION_ARGS = {
-  start: [], lobby: [], leave: [], call: [], slam: [], answer: [], taunt: [], decoy: [],
+  start: [], skip: [], lobby: [], leave: [], call: [], slam: [], answer: [], taunt: [], decoy: [],
   settings: [v => (v && typeof v === 'object' && !Array.isArray(v) ? cleanSettings(v, {}) : undefined)],
   door: [integer], enter: [integer], board: [integer], boardStop: [],
   swing: [

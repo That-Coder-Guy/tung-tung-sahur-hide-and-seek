@@ -5,8 +5,9 @@ import { createSession, detectBackend, listRooms, normalizeCode, randomCode } fr
 import { fitSnapshot, byteLength, ROOM } from '../public/js/net/room-transport.js';
 import { SimClock } from '../public/js/net/timer.js';
 import { encodeSnapshot, decodeSnapshot } from '../public/js/shared/protocol.js';
-import { Sim } from '../public/js/shared/sim.js';
-import { INTERP_MS, PLAYER_COLORS, rng } from '../public/js/shared/constants.js';
+import { Sim, moveMods } from '../public/js/shared/sim.js';
+import { createActor, stepActor } from '../public/js/shared/physics.js';
+import { INTERP_MS, PLAYER_COLORS, SLAM, rng } from '../public/js/shared/constants.js';
 import { VirtualClock, createMockRoomNetwork } from './helpers/mock-room.mjs';
 import { FakeSim } from './helpers/fake-sim.mjs';
 
@@ -14,9 +15,9 @@ const BAD = { latency: [80, 250], drop: 0.1 };      // the network most tests ru
 
 /** One player: a tab of the mock network plus its Session, with everything the tests want to look at. */
 class Player {
-  constructor(net, name, { id, SimClass = FakeSim, gameSeed = 7, ...rest } = {}) {
+  constructor(net, name, { id, by, SimClass = FakeSim, gameSeed = 7, ...rest } = {}) {
     const code = 'code' in rest ? rest.code : 'TEST';          // undefined opens a new game under a random code
-    this.net = net.client(id);
+    this.net = net.client(id, by);
     this.id = this.net.peerId;
     this.visible = true;
     this.sent = 0;
@@ -549,7 +550,7 @@ async function chaos(seed) {
 
 /** Three humans in a real game, brought to `phase`. Bots seek, unless `settings` says otherwise. */
 async function realGame(phase, settings = {}) {
-  const { clock, players } = setup(3, { SimClass: Sim, latency: [80, 250] });
+  const { clock, net, players } = setup(3, { SimClass: Sim, latency: [80, 250] });
   await clock.until(() => players.every(p => p.me) && oneHost(players), 6000);
   const leader = players.find(p => p.id === p.S.leaderId);
   leader.session.action('settings', { hideSec: 10, seekSec: 60, rounds: 2, bots: 1, seekerMode: 'bot', ...settings });
@@ -558,7 +559,7 @@ async function realGame(phase, settings = {}) {
     leader.session.action('start');
     await clock.until(() => players.every(p => p.S.phase === phase), 80000, phase);
   }
-  return { clock, players, leader };
+  return { clock, net, players, leader };
 }
 
 for (const phase of ['lobby', 'hiding', 'seeking', 'results']) {
@@ -597,6 +598,58 @@ test('real rules: two hosts in a row crash while seeking, and the seeking player
   seeker.crash();
   await b.clock.until(() => alive(b.players).every(p => p.S.phase === 'results'), 15000, 'the round to end');
   assert.deepEqual([alive(b.players)[0].S.results.reason, alive(b.players)[0].S.results.winner], ['seeker_left', 'hiders']);
+});
+
+test('real rules: a guest on a bad network who jumps when the wave is close on the own screen dodges it, one who stands is hit', async () => {
+  const { clock, players } = await realGame('seeking', { seekerMode: 'rotate', bots: 0, seekSec: 400 });
+  const seeker = players.find(p => p.id === p.S.seekerId), kid = players.find(p => p !== seeker), { sim } = host(players).room.runner;
+  assert.ok(seeker.isHost && !kid.isHost);
+  // Sahur by the gate, the kid 4 m along the fence, if there is lawn for both
+  const free = (x, z) => sim.level.walkable[Math.floor(x * 2) + Math.floor(z * 2) * 80], { x, z } = sim.level.seekerSpawn;
+  const side = [4, -4].find(d => [0, 0.25, 0.5, 0.75, 1].every(k => free(x + d * k, z))) ?? 4;
+  let ahead = null, actor, ep = -1;
+  kid.net.clock.every(1000 / 60, () => {
+    const { me, S } = kid, t = kid.session.now(), { slamAt } = S.players.find(p => p.id === S.seekerId);
+    if (me.ep !== ep) { ep = me.ep; actor = createActor('hider', me.x, me.z, 0); }
+    const left = slamAt + SLAM.windupMs + 4000 / SLAM.speed - t;
+    stepActor(sim.world, actor, { mx: 0, mz: 0, yaw: 0, pitch: 0, jump: ahead !== null && slamAt > 0 && left <= ahead && left > ahead - 50 }, 1 / 60, moveMods(S, me, t));
+    kid.session.send({ ep, x: actor.x, y: actor.y, z: actor.z, yaw: 0, pitch: 0, air: !actor.grounded, moving: false });
+  });
+  const verdicts = [];
+  for (ahead of [null, 500, 250, 150, 100, 60, null]) {
+    sim.place(sim.player(kid.id), x + side, 0, z);
+    sim.place(sim.seeker, x, 0, z);
+    await clock.run(2000);
+    sim.seeker.ult = 1;
+    const from = sim.eventId;
+    seeker.session.action('slam');
+    await clock.run(SLAM.windupMs + 1300);
+    verdicts.push(sim.log.find(e => e.id > from && ((e.type === 'knock' && e.target === kid.id) || (e.type === 'dodge' && e.by === kid.id)))?.type);
+    await clock.run(2000);
+  }
+  assert.deepEqual(verdicts, ['knock', 'dodge', 'dodge', 'dodge', 'dodge', 'dodge', 'knock']);
+});
+
+test('real rules: a player who reloads the page, host or not, gets score and turns back; a stranger does not', async () => {
+  const { clock, players, net } = await realGame('seeking', { seekerMode: 'rotate', bots: 0, rounds: 0 });
+  const row = (p, id) => p.S.players.find(q => q.id === id), watcher = players.find(p => !p.isHost);
+  for (const old of [players.find(p => p !== watcher && !p.isHost), host(players)]) {
+    const { runner } = host(players).room, { score, seeks } = Object.assign(runner.sim.player(old.id), { score: 300 + players.length });
+    await clock.run(1000);
+    old.dead = true;
+    old.session.leave();                             // what a reload does
+    await clock.run(1500);
+    const back = new Player(net, 'Back', { by: `by-${old.id}`, SimClass: Sim });
+    players.push(back);
+    await clock.until(() => back.me && row(watcher, back.id), 9000, 'the reloaded page to be in');
+    await clock.run(500);
+    const now = row(watcher, back.id);
+    assert.ok(now.score >= score && now.score < score + 100 && now.seeks === seeks, `${now.score} points, ${now.seeks} turns instead of ${score}, ${seeks}`);
+  }
+  const stranger = new Player(net, 'X', { SimClass: Sim });
+  players.push(stranger);
+  await clock.until(() => row(watcher, stranger.id), 9000, 'the stranger');
+  assert.deepEqual([row(watcher, stranger.id).score, row(watcher, stranger.id).seeks], [0, 0]);
 });
 
 test('real rules: a short absence costs nothing, a missing seeker ends the round, and whoever returns has their score', async () => {

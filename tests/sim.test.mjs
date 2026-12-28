@@ -7,6 +7,7 @@ import {
 } from '../public/js/shared/constants.js';
 import { createActor, stepActor, overlaps } from '../public/js/shared/physics.js';
 import { getOpenings, breakDistance } from '../public/js/shared/breakables.js';
+import { SimClock } from '../public/js/net/timer.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
 const levels = new Map();
@@ -160,10 +161,71 @@ test('phases run hiding, seeking, results, next round, lobby on time', () => {
 test('the leader can skip the results screen', () => {
   const g = new Game(['a', 'b'], { rounds: 2 });
   g.hunt();
-  g.step(120000).act('b', 'start');
-  assert.equal(g.sim.phase, 'results');
-  g.act('a', 'start');
+  g.act('a', 'skip');
+  assert.equal(g.sim.phase, 'seeking', 'not the hunt');
+  g.step(120000).act('b', 'skip').act('a', 'start');
+  assert.equal(g.sim.phase, 'results', 'not by anybody else, not by a late click on Start');
+  g.act('a', 'skip').act('a', 'skip');
   assert.deepEqual([g.sim.phase, g.sim.round], ['hiding', 2]);
+  g.step(130000).act('a', 'skip').act('a', 'skip');
+  assert.equal(g.sim.phase, 'lobby', 'a double click on the final board ends in the lobby');
+});
+
+test('a leader cannot stop the game by asking for one new house after the other', () => {
+  const g = new Game(['a', 'b']);
+  let built = 0;
+  g.sim.getLevel = seed => { built++; return getLevel(seed); };
+  for (let i = 0; i < 100; i++) g.act('a', 'start').act('a', 'lobby').step(50);
+  assert.ok(built >= 3 && built <= 5, `${built} houses in five seconds`);
+  g.step(5000);
+  if (g.sim.phase === 'lobby') g.act('a', 'start');
+  g.act('a', 'lobby');
+  assert.equal(g.sim.phase, 'lobby', 'patience is rewarded');
+});
+
+test('nobody waits for a leader who is out of touch, and the job comes back with him', () => {
+  const g = new Game(['a', 'b', 'c']);
+  g.sim.setAway('a', true);
+  g.step(1000);
+  assert.equal(g.sim.leaderId, 'a', 'a hiccup changes nothing');
+  g.sim.setAway('a', true);
+  g.step(700);
+  assert.equal(g.sim.leaderId, 'b');
+  g.act('b', 'settings', { bots: 2 });
+  assert.equal(g.sim.settings.bots, 2);
+  g.sim.setAway('b', true); g.sim.setAway('c', true);
+  g.step(3000);
+  assert.equal(g.sim.leaderId, 'a', 'all gone: somebody has to have it');
+  g.sim.setAway('b', false);
+  assert.equal(g.step(50).sim.leaderId, 'b');
+  g.sim.setAway('a', false);
+  assert.equal(g.step(50).sim.leaderId, 'a');
+});
+
+test('players out of touch are not made Sahur, but get their turn once they are back', () => {
+  const g = new Game(['a', 'b', 'c'], { rounds: 0 });
+  g.act('a', 'start');
+  assert.equal(g.sim.seekerId, 'a');
+  const next = () => { g.sim.endRound('hiders', 'time'); g.act('a', 'skip').step(3000); return g.sim.seekerId; };
+  g.sim.setAway('b', true);
+  assert.equal(next(), 'c');
+  assert.equal(g.sim.rounds, 3, 'b still has a turn to come');
+  g.sim.setAway('b', false);
+  assert.equal(next(), 'b');
+  const h = new Game(['a', 'b'], { rounds: 3, bots: 1 });
+  for (const id of ['a', 'b']) h.sim.setAway(id, true);
+  h.act('a', 'start');
+  assert.equal(h.sim.seekerId, 'a', 'with everybody away it does not matter');
+});
+
+test('whoever returns to a match brings score and turns along, and the match grows no longer', () => {
+  const g = new Game(['a', 'b', 'c'], { rounds: 0 });
+  g.act('a', 'start');
+  assert.equal(g.sim.rounds, 3);
+  g.sim.removePlayer('a');
+  g.sim.addPlayer('a', { name: 'a', color: 1 }, { score: 417, roundScore: 5, seeks: 1, catches: 2, ack: 40 });
+  const { score, seeks, ack, status } = g.p('a');
+  assert.deepEqual([score, seeks, ack, status, g.sim.rounds], [417, 1, 40, 'spectating', 3]);
 });
 
 const seekers = (g, n) => {                                // who seeks in the next n rounds
@@ -803,6 +865,71 @@ test('slam: hiders are knocked down when the wave arrives, unless they jump it; 
   assert.ok(g.sim.freeHiders.length === 6, 'the slam catches nobody');
 });
 
+/**
+ * A kid as a real page plays it: it sees snapshots late (smoothed by the real clock of net/timer.js), moves at once and
+ * reports back late, 15 times a second, with some messages lost. frame() after every tick of the host.
+ */
+class DistantKid {
+  constructor(g, id, { ms: [lo, hi], loss, rand }) {
+    const clock = { now: () => g.sim.t };
+    Object.assign(this, { g, id, loss, rand, clock: new SimClock(clock), down: [], up: [], lastUp: 0, S: null, actor: null });
+    this.delay = () => lo + rand() * (hi - lo);
+  }
+  frame(dt, act) {
+    const { g, id } = this, { t } = g.sim, due = list => { const got = list.filter(m => m.at <= t); for (const m of got) list.splice(list.indexOf(m), 1); return got; };
+    if (this.rand() >= this.loss) this.down.push({ at: t + this.delay(), S: g.S });
+    for (const { S } of due(this.down)) if (!(S.t <= this.S?.t)) { this.S = S; this.clock.push(S.t); }        // latest wins
+    const me = this.S?.players.find(p => p.id === id);
+    if (me) {
+      if (this.ep !== me.ep) { this.ep = me.ep; this.actor = createActor('hider', me.x, me.z, 0); }
+      const now = this.clock.now();
+      stepActor(g.sim.world, this.actor, { mx: 0, mz: 0, yaw: 0, pitch: 0, jump: false, crouch: false, sprint: false, ...act(now, this.S) }, dt / 1000, moveMods(this.S, me, now));
+      if (t - this.lastUp >= 66) {
+        this.lastUp = t;
+        const { x, y, z, grounded } = this.actor, cs = wire(encodeClient({ name: id, color: 1, ep: this.ep, x, y, z, yaw: 0, pitch: 0, air: !grounded, moving: false, t: now, actions: this.actions ?? [] }));
+        if (this.rand() >= this.loss) this.up.push({ at: t + this.delay(), sent: t, cs });
+      }
+    }
+    for (const { sent, cs } of due(this.up)) if (sent > (this.heard ?? 0)) { this.heard = sent; g.sim.clientState(id, decodeClient(cs)); }
+  }
+}
+const LINKS = { near: { ms: [0, 5], loss: 0 }, usual: { ms: [30, 60], loss: 0.02 }, far: { ms: [80, 250], loss: 0.05 }, awful: { ms: [150, 280], loss: 0.2 } };
+
+/** One slam, 5 m from a kid who jumps `ahead` ms before the wave reaches them on their own screen (null: never). @returns 'knock' | 'dodge', and when */
+function jumpWave(link, ahead, seed) {
+  const g = new Game(['a', 'b', 'c']);
+  g.hunt();
+  charged(g, 20, 5).put('b', 25, 5).put('c', 3, 38);
+  const kid = new DistantKid(g, 'b', { ...link, rand: rng(seed) }), frame = 1000 / 60, from = g.sim.eventId;
+  const act = (now, S) => {
+    const { slamAt } = S.players.find(p => p.role === 'seeker'), left = slamAt + SLAM.windupMs + 5000 / SLAM.speed - now;
+    return { jump: ahead !== null && slamAt > 0 && left <= ahead && left > ahead - 50 };
+  };
+  const run = ms => { for (let t = 0; t < ms; t += frame) { g.uplink('a'); g.sim.step(frame); kid.frame(frame, act); } };
+  run(2500);
+  g.act('a', 'slam');
+  run(SLAM.windupMs + 1800);
+  const verdicts = g.sim.log.filter(e => e.id > from && ['knock', 'dodge'].includes(e.type));
+  assert.equal(verdicts.length, 1, 'judged exactly once');
+  return { type: verdicts[0].type, late: verdicts[0].t - g.p('a').slamAt - SLAM.windupMs - 5000 / SLAM.speed };
+}
+
+test('slam: whoever jumps in time on their own screen dodges the wave, however slow the connection', () => {
+  for (const [name, link] of Object.entries(LINKS)) for (const [ahead, want] of [[650, 'dodge'], [400, 'dodge'], [250, 'dodge'], [150, 'dodge'], [100, 'dodge'], [60, 'dodge'], [null, 'knock'], [-250, 'knock'], [1050, 'knock']]) {
+    const runs = Array.from({ length: 6 }, (_, i) => jumpWave(link, ahead, 100 + i)), right = runs.filter(r => r.type === want).length;
+    assert.ok(right >= (link.loss > 0.02 ? 5 : 6), `${name}, ${ahead ?? 'no jump'}: ${right} of 6 ${want}`);
+    if (want === 'knock') assert.ok(Math.max(...runs.map(r => r.late)) < (name === 'near' ? 250 : 850), `${name}: judged ${Math.max(...runs.map(r => r.late))} ms after the wave`);
+  }
+});
+
+test('slam: claiming an ancient screen buys no more than the longest delay allowed', () => {
+  const g = new Game(['a', 'b', 'c']);
+  g.hunt();
+  charged(g, 20, 5).put('b', 25, 5).act('a', 'slam').step(SLAM.windupMs);
+  const arrives = g.sim.slam.at + 5000 / SLAM.speed;
+  while (!g.types('knock').length) { g.uplink('b', { t: 5 }); g.step(50); assert.ok(g.sim.t < arrives + 1000, 'the wave is never dodged by waiting'); }
+});
+
 test('slam: knocked-down hiders cannot act or run off, but fly where the wave throws them', () => {
   const g = charged(duel(0, 5), 20, 5).put('b', 23, 5);
   g.act('a', 'slam').step(SLAM.windupMs + 500);
@@ -1180,6 +1307,26 @@ test('boards: the slam wave takes boards, doors and windows at once when it gets
   assert.deepEqual(g.types('boardHit', 'boardOff'), [], 'clients read it off the state');
 });
 
+test('boards need a wall to hold on to: none on a free-standing frame, and they fall with the last wall beside them', () => {
+  for (const op of [WINDOW0, DOOR0]) {
+    const g = carpenter(), o = opening(op), smash = id => g.sim.damagePiece(g.sim.pieces[id], DAMAGE.BROKEN);
+    g.put('b', o.x, o.z + (op === DOOR0 ? -0.95 : 0.85)).step(50);
+    smash(o.sides[0]);
+    nail(g, 'b', op);
+    assert.equal(boards(g, op), BOARD.hp, 'one side is enough');
+    smash(o.sides[1]);
+    assert.equal(boards(g, op), 0);
+    g.step(1000);
+    nail(g, 'b', op);
+    assert.deepEqual([boards(g, op), g.p('b').planks, g.p('b').boardOp], [0, BOARD.perRound - 1, -1]);
+  }
+  const g = carpenter(), o = opening(DOOR0);                // the wall goes while the hammer is still busy
+  g.act('b', 'board', DOOR0).step(500);
+  for (const id of o.sides) g.sim.damagePiece(g.sim.pieces[id], DAMAGE.BROKEN);
+  g.step(BOARD.buildMs);
+  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, g.p('b').boardOp], [0, BOARD.perRound, -1]);
+});
+
 test('boards: resent and replayed actions never spend twice', () => {
   const g = carpenter(), ack = g.p('b').ack, send = (...actions) => g.uplink('b', { actions });
   for (let ms = 0; ms < 4000; ms += 50) { send([ack + 1, 'board', DOOR0]); g.step(50); }
@@ -1278,6 +1425,23 @@ test('call: answer in the window, too early, too late, out of earshot, from a sp
   assert.equal(g.sim.call, null, 'cooldown');
   g.step(CALL.cooldownMs - (g.sim.t - at)).act('a', 'call');
   assert.ok(g.sim.call);
+});
+
+test('call: an answer in time on the own screen counts over a slow connection, and nobody waits longer than needed', () => {
+  for (const [lag, answered] of [[100, true], [500, true], [1200, false]]) {
+    const g = new Game(['a', 'b']);
+    g.hunt();
+    g.put('a', 20, 5).put('b', 24, 5).act('a', 'call');
+    const { at } = g.sim.call, closes = at + (CALL.beats - 1) * CALL.beatMs + CALL.answerWindowMs;
+    while (g.sim.t < closes - 20 + lag) { g.uplink('b', { t: g.sim.t - lag }); g.step(10); }
+    g.uplink('b', { t: g.sim.t - lag, actions: [[g.p('b').ack + 1, 'answer']] });
+    g.step(50);
+    assert.deepEqual([g.sim.call?.answered.length === 1, g.types('reveal').length], [answered, answered ? 0 : 1], `${lag} ms late`);
+  }
+  const g = new Game(['a', 'b']);
+  g.hunt();
+  g.put('a', 20, 5).put('b', 24, 5).act('a', 'call').step((CALL.beats - 1) * CALL.beatMs + CALL.answerWindowMs + 300);
+  assert.equal(g.types('reveal').length, 1);
 });
 
 test('call: a hider caught or gone while it runs is not revealed', () => {
@@ -1628,9 +1792,9 @@ test('final pings continue on schedule after a migration', () => {
 // ---- chaos ---------------------------------------------------------------------------------
 
 test('random clients cannot break the rules', () => {
-  const rand = rng(99), pick = a => a[Math.floor(rand() * a.length)];
+  const rand = rng(98), pick = a => a[Math.floor(rand() * a.length)];
   const g = new Game(['a', 'b', 'c'], { bots: 0, rounds: 2, hideSec: 10, seekSec: 60 });
-  const types = ['start', 'lobby', 'settings', 'door', 'enter', 'leave', 'swing', 'call', 'slam', 'answer', 'taunt', 'decoy', 'board', 'board', 'boardStop', 'none', 'junk'];
+  const types = ['start', 'skip', 'lobby', 'settings', 'door', 'enter', 'leave', 'swing', 'call', 'slam', 'answer', 'taunt', 'decoy', 'board', 'board', 'boardStop', 'none', 'junk'];
   const pool = ['a', 'b', 'c', 'd', 'e'];
   let lastId = 0, lastT = 0, raised = 0;
   for (let i = 0; i < 12000; i++) {
@@ -1638,7 +1802,7 @@ test('random clients cannot break the rules', () => {
     if (rand() < 0.004) g.sim.removePlayer(id);
     if (rand() < 0.02) g.sim.addPlayer(id, { name: id, color: Math.floor(rand() * 10) });
     if (g.p(id)) {
-      const p = g.p(id), type = rand() < 0.02 ? pick(types) : pick(types.slice(3));
+      const p = g.p(id), type = rand() < 0.02 ? pick(types) : pick(types.slice(4));
       const near = () => { const { spots, doors } = g.sim.level; return type === 'door' ? pick(doors).id : type === 'board' ? pick(g.sim.openings).index : pick(spots).id; };
       const args = type === 'settings' ? [{ bots: Math.floor(rand() * 3), rounds: 2, hideSec: 10, seekSec: 60 }]
         : type === 'swing' ? [rand() * 7, g.sim.t - rand() * 900] : ['door', 'enter', 'board'].includes(type) ? [near()] : [];
@@ -1665,5 +1829,5 @@ test('random clients cannot break the rules', () => {
       if (rand() < 0.02) migrate(g, sim.players.map(p => p.id).filter(() => rand() < 0.95), sim.term + 1);
     }
   }
-  assert.ok(g.sim.term > 5 && raised > 0);
+  assert.ok(g.sim.term > 5 && raised > 0, `term ${g.sim.term}, ${raised} boarded up`);
 });

@@ -67,7 +67,7 @@ const settle = async () => { for (let i = 0; i < 12; i++) await null; };
 /**
  * A network of mock-room clients. latency [min, max] ms per message and receiver (so messages overtake each other and
  * the older one is dropped, as in the real thing); drop = share of updates that never arrive (the 1 s repeat heals them).
- * @returns { client(peerId?) -> { room, clock, crash(), setOnline(b), setHidden(b), freeze(), thaw(), stats }, options, partition(fn|null) }
+ * @returns { client(peerId?, person?) -> { room, clock, crash(), setOnline(b), setHidden(b), freeze(), thaw(), stats }, options, partition(fn|null) }
  */
 export function createMockRoomNetwork({ clock, latency = [0, 0], drop = 0, crashMs = 5000, seed = 1, joinDelay = 60 } = {}) {
   const rnd = rng(seed);
@@ -78,7 +78,7 @@ export function createMockRoomNetwork({ clock, latency = [0, 0], drop = 0, crash
     options,
     /** blocked(fromId, toId) -> true cuts that link; null heals the network. */
     partition(fn) { blocked = fn; },
-    client(peerId = `p${String(++count).padStart(3, '0')}`) {
+    client(peerId = `p${String(++count).padStart(3, '0')}`, by = undefined) {
       const view = clock.view();
       const bus = {
         onmessage: null,
@@ -92,7 +92,7 @@ export function createMockRoomNetwork({ clock, latency = [0, 0], drop = 0, crash
         },
       };
       nodes.set(peerId, bus);
-      const mock = globalThis.__createMockRoom({ bus, clock: view, peerId, wall: () => 1.7e12 + clock.now(), crashMs, joinDelay });
+      const mock = globalThis.__createMockRoom({ bus, clock: view, peerId, by, wall: () => 1.7e12 + clock.now(), crashMs, joinDelay });
       return {
         ...mock, clock: view,
         crash() { mock.crash(); nodes.delete(peerId); view.freeze(); },

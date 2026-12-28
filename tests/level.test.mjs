@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateLevel, getLevel, validateLevel, walkDistance, doorSides, cellAt, propBox, TARGETS } from '../public/js/shared/level.js';
-import { GRID, CELL, WORLD, WALL_H, DOOR_H, PROPS, STRUCT, FLOOR, ROLE, SPOT } from '../public/js/shared/constants.js';
+import { GRID, CELL, WORLD, WALL_H, DOOR_H, PROPS, STRUCT, FLOOR, ROLE, SPOT, fwd, angDiff } from '../public/js/shared/constants.js';
+import { makeWorld, raycast } from '../public/js/shared/physics.js';
 
 // LEVEL_SEEDS=1-50 checks a range instead of the default sample
 const [from, to] = (process.env.LEVEL_SEEDS ?? '').split('-').map(Number);
@@ -163,7 +164,7 @@ test('walkable matches the geometry and is one connected area', () => each((l, m
 test('spawns: seeker at the gate, hiders apart from each other and from the seeker', () => each((l, m) => {
   const s = l.seekerSpawn, gate = l.gates.find(g => g.kind === 'gate');
   assert.ok(free(l, s.x, s.z, ROLE.seeker.radius) && l.walkable[cellAt(s.x, s.z)], m);
-  assert.ok(Math.abs(s.x - gate.x) < 0.5 && gate.z - s.z > 2.3 && gate.z - s.z < 3.2, `${m}: seeker is not at the gate, with room for a camera behind him`);
+  assert.ok(Math.abs(s.x - gate.x) < 1.5 && gate.z - s.z > 2.3 && gate.z - s.z < 3.2, `${m}: seeker is not at the gate, with room for a camera behind him`);
   assert.ok(gate.z > WORLD - 1 && gate.w <= 3, m);
   l.hiderSpawns.forEach((h, i) => {
     assert.ok(l.walkable[cellAt(h.x, h.z)] && free(l, h.x, h.z, ROLE.hider.radius), `${m}: hider ${i}`);
@@ -172,6 +173,17 @@ test('spawns: seeker at the gate, hiders apart from each other and from the seek
   });
   assert.ok(l.doors[l.frontDoor].exterior, m);
 }));
+
+test('Sahur starts with nothing right in his face, looking roughly at the front door', () => {
+  for (const l of [...levels, ...[42011, 73275, 80114, 91838, 77186].map(s => generateLevel(s))]) {
+    const s = l.seekerSpawn, world = makeWorld(l), [fx, fz] = fwd(s.yaw), door = l.doors[l.frontDoor];
+    for (const y of [0.6, 1.2, 1.75]) for (const side of [-0.3, 0, 0.3]) {
+      const hit = raycast(world, s.x - fz * side, y, s.z + fx * side, fx, 0, fz, 1.9);
+      assert.equal(hit, null, `seed ${l.seed}: ${hit?.solid.kind} ${hit?.dist.toFixed(2)} m ahead`);
+    }
+    assert.ok(Math.abs(angDiff(s.yaw, Math.atan2(s.x - door.x, s.z - door.z))) < 1.45, `seed ${l.seed}: looks away from the house`);
+  }
+});
 
 test('generation is quick', () => {
   const t0 = performance.now();

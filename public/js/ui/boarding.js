@@ -1,6 +1,7 @@
 // Nailing up doors and windows as the local player feels it: what is within reach, and the job under way. It starts on the
 // key press, the host confirms or refuses it a moment later. Pure logic, no DOM.
 import { BOARD, ROLE, SWING, clamp, fwd } from '../shared/constants.js';
+import { holdsBoards } from '../shared/breakables.js';
 import { raycast } from '../shared/physics.js';
 
 const IN_OPENING = 0.05;                     // like on the host: a body whose centre is this close to the hole stands in it
@@ -21,7 +22,9 @@ export function findOpening(world, openings, a, yaw, others) {
     if (d <= BOARD.reach && score < bestScore && handsOn(world, a, o)) { best = o; bestScore = score; }
   }
   if (!best) return null;
-  const pry = world.boards[best.index] > 0, leaf = best.door >= 0 && world.doors[best.door] ? world.level.doors[best.door].box : null;
+  const pry = world.boards[best.index] > 0;
+  if (!pry && !holdsBoards(best, world.damage)) return null;
+  const leaf = best.door >= 0 && world.doors[best.door] ? world.level.doors[best.door].box : null;
   const inWay = q => outside(best.box, q) < IN_OPENING || (leaf && outside(leaf, q) < ROLE.hider.radius);
   return { o: best, pry, blocked: pry ? null : inWay(a) ? 'self' : others.some(inWay) ? 'other' : null };
 }

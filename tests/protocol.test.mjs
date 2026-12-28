@@ -141,6 +141,10 @@ test('unusable actions turn into acked no-ops, hopeless ones are dropped', () =>
   assert.deepEqual(actions([[1, 'settings', { bots: 999, hideSec: 'x', rounds: null, evil: 1, seekerMode: 'nope' }]]), [[1, 'settings', { bots: 9 }]]);
 });
 
+test('skip is an action of its own', () => {
+  assert.deepEqual(decodeClient(wire(encodeClient({ name: 'A', color: 0, ep: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, t: 0, actions: [[1, 'skip'], [2, 'skip', 5]] }))).actions, [[1, 'skip'], [2, 'skip']]);
+});
+
 test('cleaning names, colours and settings', () => {
   assert.equal(cleanName('  Tung\n\tTung \u202e Sahur the Great '), 'Tung Tung Sahur');
   assert.equal(cleanName('\u0000\u200b'), 'Player');

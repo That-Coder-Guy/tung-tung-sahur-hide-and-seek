@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateLevel } from '../public/js/shared/level.js';
-import { getBreakables, getOpenings, collisionBoxes, encodeDamage, decodeDamage } from '../public/js/shared/breakables.js';
-import { STRUCT, WALL_H, rng } from '../public/js/shared/constants.js';
+import { getBreakables, getOpenings, holdsBoards, collisionBoxes, encodeDamage, decodeDamage } from '../public/js/shared/breakables.js';
+import { STRUCT, WALL_H, DAMAGE, rng } from '../public/js/shared/constants.js';
 
 const seeds = [1, 2, 3, 42, 777];
 
@@ -33,6 +33,9 @@ test('openings: every door and every whole window, once each, in piece order', (
       assert.ok(o.box.y0 === 0 && o.box.y1 === WALL_H && across === 0.5);
       const from = o.kind === 'door' ? level.doors[o.door] : level.windows.find(w => w.x === o.x && w.z === o.z);
       assert.ok(from && from.axis === o.axis && from.w === along, `seed ${seed}, opening ${i}`);
+      const damage = new Uint8Array(pieces.length), smash = id => { damage[id] = DAMAGE.BROKEN; return holdsBoards(o, damage); };
+      assert.ok(o.sides.length === 2 && o.sides.every(id => pieces[id].kind === 'wall'), `seed ${seed}, opening ${i}: between ${o.sides.map(id => pieces[id].kind)}`);
+      assert.deepEqual([smash(o.piece), smash(o.sides[0]), smash(o.sides[1])], [true, true, false], 'one wall is enough to nail boards to');
     });
   }
 });

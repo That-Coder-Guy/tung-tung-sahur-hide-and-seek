@@ -48,6 +48,12 @@ export const TIPS = {
   call: 'Kids nearby must answer, or you see them',
 };
 
+/** Under the game code. alone = came with a code and met nobody, link = there is an address to copy. */
+export const lobbyHint = ({ solo, bot, alone, link }) => (solo ? (bot ? 'A bot is Sahur. You hide in every round.' : 'You and a bot take turns as Sahur.')
+  : alone ? 'Nobody is here yet. Check the code with your friend.' : link ? 'Copy the link and send it to your friends.' : 'Friends open this same page and type the code.');
+/** What the rounds setting means at 0. */
+export const roundsText = ({ solo, bot }) => (solo ? (bot ? 'Two rounds' : 'One as each role') : bot ? 'One per player' : 'Everyone seeks once');
+
 export const SPOT_NAMES = { bed: 'under the bed', wardrobe: 'in the wardrobe', bathtub: 'in the bathtub', laundry: 'in the laundry basket', bush: 'in the bush', bin: 'in the bin', doghouse: 'in the doghouse' };
 export const REASON_TEXT = {
   all_caught: ['Sahur wins the night', 'Every last kid has been found.'],

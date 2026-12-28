@@ -112,10 +112,12 @@ export class RoomTransport {
     this.foundMs = fresh ? ROOM.freshMs : ROOM.foundMs;
     this.selfId = null;
     this.isHost = false;
+    this.peerHosted = true;
     this.runner = null;
     this.cs = null;                 // my latest encoded client state
     this.claims = new Map();        // peer id -> { peer, term, resign, S, changedAt }
     this.seen = new Map();          // peer id -> { at, obj, j, vis, bye }: every game peer heard from recently
+    this.people = new Map();        // peer id -> the person behind it as told by the platform, also of peers who have left
     this.maxTerm = 0;
     this.lastSnapshot = null;       // newest snapshot applied, the state a new host continues from
     this.lastTerm = 0;              // and the term of its host
@@ -244,6 +246,7 @@ export class RoomTransport {
       if (known?.obj === p) { known.at = now; continue; }
       this.seen.set(p.peer, { at: now, obj: p, j: pr.j, vis: pr.vis === true, bye: !!pr.bye });
       this.#readClaim(p.peer, pr.h, now);
+      if (typeof p.by === 'string' && p.by && !p.guest) this.#know(p.peer, p.by);
       if (pr.c && !pr.bye) uplinks.push([p.peer, pr.c]);
     }
     for (const [id, p] of this.seen) {
@@ -270,6 +273,11 @@ export class RoomTransport {
     if (best && (active || best.term >= this.lastTerm)) this.#follow(best);
     if (active) this.needHost = null;
     else this.#elect(!!best?.resign && best.term >= this.lastTerm, now);
+  }
+
+  #know(id, person) {
+    this.people.set(id, person);
+    if (this.people.size > 200) this.people.delete(this.people.keys().next().value);
   }
 
   #readClaim(id, h, now) {
@@ -357,7 +365,11 @@ export class RoomTransport {
   /** Adds newcomers and feeds client states into the Sim. */
   #admit(uplinks) {
     if (this.cs && !this.runner.has(this.selfId)) this.runner.admit(this.selfId, this.cs);
-    for (const [id, c] of uplinks) this.runner.admit(id, c);
+    for (const [id, c] of uplinks) {
+      const person = this.people.get(id);                     // a reloaded page is a new peer, but the same person
+      if (person) this.runner.reclaim(id, former => this.people.get(former) === person);
+      this.runner.admit(id, c);
+    }
   }
 
   #onHosted(runner, encoded, S) {
@@ -466,8 +478,6 @@ export class RoomTransport {
     let h = null;
     if (this.runner) {
       if (this.resignedAt === null) this.#resign(this.clock.now());
-      this.runner.drop(this.selfId);
-      this.runner.publish();
       const wrap = s => ({ j: this.joinedAt, vis: false, bye: 1, h: { term: this.runner.term, s, resign: true } });
       const s = this.runner.encoded && fitSnapshot(this.runner.encoded, this.runner.snapshot, wrap);
       if (s) ({ h } = wrap(s));

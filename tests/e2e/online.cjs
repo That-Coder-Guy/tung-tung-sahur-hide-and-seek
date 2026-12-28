@@ -101,6 +101,91 @@ async function budget(pages) {
 // ---- scenarios ----------------------------------------------------------------------------
 
 const scenarios = {
+  /** Practice: the lobby texts, losing the graphics, a real knock answered twice, ending a round, a double click on Skip. */
+  async 'practice'({ context }) {
+    const web = await spawnGameServer(PORT);
+    try {
+      const ann = await openClient(context, web.url, { name: 'Ann' }), S = () => ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner; return { t: sim.t, phase: sim.phase, round: sim.round }; });
+      await ann.click('#btn-practice');
+      await inGame(ann);
+      await ann.click('#btn-rules');
+      const texts = () => ann.evaluate(() => [document.getElementById('lobby-hint').textContent, document.getElementById('out-rounds').textContent]);
+      assert.deepEqual(await texts(), ['You and a bot take turns as Sahur.', 'One as each role']);
+      await ann.click('#set-mode button[value=bot]');
+      await until(async () => (await texts())[1] === 'Two rounds', 2000, 'the rules to follow the bot');
+      assert.match((await texts())[0], /You hide in every round/);
+      await ann.click('#btn-start');
+      await see(ann, v => v.phase === 'hiding' && v.screen === 'game' && v.level === v.seed, 8000, 'the round');
+      await until(() => ann.evaluate(() => window.__tung.input.enabled), 8000, 'the picture');
+      // the graphics go away for a while: nothing may happen meanwhile
+      await ann.evaluate(() => { window.lose = document.getElementById('view').getContext('webgl2').getExtension('WEBGL_lose_context'); window.lose.loseContext(); });
+      await sleep(400);
+      const lost = await S();
+      await sleep(1500);
+      assert.equal((await S()).t, lost.t, 'the game stands still');
+      await ann.evaluate(() => window.lose.restoreContext());
+      await until(() => ann.evaluate(() => window.__tung.input.enabled), 20000, 'the picture to come back');
+      const back = await S();
+      assert.ok(back.t - lost.t < 600, `${back.t - lost.t} ms passed behind the loading screen`);
+      await until(async () => (await S()).t > back.t + 300, 3000, 'the game to go on');
+      log('graphics lost and restored without losing time');
+      // Sahur knocks while Ann sits in a hiding place; she presses E twice, with the real key
+      await ann.evaluate(() => {
+        const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot), spot = sim.level.spots.find(s => s.type === 'wardrobe') ?? sim.level.spots[0];
+        sim.startSwing = sim.startSlam = () => {};
+        me.spot = spot.id; sim.place(me, spot.x, 0, spot.z); sim.phaseEnd = sim.t + 100;
+        const { fx } = window.__tung.game, words = window.words = [], real = fx.text.bind(fx);
+        fx.text = (...a) => { words.push(a[3]); real(...a); };
+      });
+      await see(ann, v => v.phase === 'seeking' && v.me.spot >= 0, 5000, 'to be hidden');
+      await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot); sim.place(sim.seeker, me.x + 4, 0, me.z); sim.seeker.callReadyAt = 0; sim.startCall(sim.seeker); sim.startCall = () => {}; });
+      await ann.waitForFunction(() => document.querySelector('.callout:not([hidden], .wait) strong')?.textContent === 'Answer now!', null, { polling: 30 });
+      await ann.keyboard.press('e'); await sleep(180); await ann.keyboard.press('e'); await sleep(700);
+      assert.ok((await look(ann)).me.spot >= 0, 'still hidden');
+      assert.equal((await ann.evaluate(() => window.words)).length, 3, 'three knocks, three bursts');
+      log('answered twice, still hidden, three bursts');
+      // caught: Enter ends the round; twice in a row it must not eat the results as well
+      await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot); me.spot = -1; Object.assign(me, { status: 'caught', caughtAt: sim.t - 4000 }); });
+      await ann.waitForSelector('.spectate .plank:visible');
+      await shot(ann, 'practice-watching');
+      await ann.keyboard.press('Enter'); await sleep(150); await ann.keyboard.press('Enter');
+      await see(ann, v => v.phase === 'results', 3000, 'the results');
+      await ann.waitForSelector('.board .foot button:visible');
+      assert.equal((await S()).phase, 'results');
+      await ann.evaluate(() => { window.__tung.session.transport.runner.sim.results.final = true; });
+      await ann.evaluate(() => document.exitPointerLock());        // as Esc does; with the pointer locked it is Enter
+      await ann.dblclick('.board .foot button');
+      await see(ann, v => v.phase === 'lobby', 4000, 'the lobby');
+      await sleep(1000);
+      assert.equal((await S()).phase, 'lobby', 'a double click on Skip starts nothing');
+      noErrors([ann]);
+    } finally { await web.stop(); }
+  },
+
+  /** Server: a code nobody uses, and a page that sleeps through its own round. */
+  async 'ws-asleep'({ context }) {
+    const server = await spawnGameServer(PORT);
+    try {
+      const [ann, ben] = await Promise.all(['Ann', 'Ben'].map(name => openClient(context, server.url, { name }))), hint = page => page.textContent('#lobby-hint');
+      const { code } = await joinByCode(ann, 'zzzzy');
+      await until(async () => /Nobody is here yet/.test(await hint(ann)), 2000, 'the warning about the code');
+      await joinByCode(ben, code);
+      await until(async () => /Copy the link/.test(await hint(ann)), 3000, 'the warning to go away');
+      const views = await begin([ann, ben], ann, { bots: 2, hideSec: 10 }), seeker = [ann, ben][views.findIndex(v => v.me.role === 'seeker')];
+      await see(seeker, v => v.phase === 'seeking', 14000, 'seeking');
+      await seeker.evaluate(() => {                              // what a frozen phone does: it neither sends nor draws
+        const { transport } = window.__tung.session, { send } = transport, raf = window.requestAnimationFrame;
+        let held = null;
+        transport.send = () => {}; window.requestAnimationFrame = fn => { held = fn; };
+        setTimeout(() => { transport.send = send; window.requestAnimationFrame = raf; raf(held); }, 10000);
+      });
+      await sleep(9000);
+      const text = await until(async () => { const t = await seeker.evaluate(() => document.querySelector('.banner').textContent + document.querySelector('.board').textContent); return /away too long/.test(t) && t; }, 8000, 'to be told why');
+      log('told:', text.slice(0, 160));
+      noErrors([ann, ben]);
+    } finally { await server.stop(); }
+  },
+
   /** Server: create, join by code, list and link, a round with movement, a catch, a slam, a late joiner, a reload. */
   async 'ws-round'({ context }) {
     const { startServer } = await import(path.join(ROOT, 'server/server.js'));
@@ -186,11 +271,12 @@ const scenarios = {
       if ((await look(seeker)).boards[door.index] === '2') await goTo(seeker, near, door);
       await until(async () => { await press(seeker, 'primary'); return (await look(kid)).boards[door.index] !== '2'; }, 6000, 'one plank less');
       await shot(seeker, 'ws-boards-seeker');
-      await fly(seeker, 'go', far);
+      const { me: at } = await look(seeker), [, beyond] = [near, far].sort((p, q) => Math.hypot(p.x - at.x, p.z - at.z) - Math.hypot(q.x - at.x, q.z - at.z));      // he may have come from either side
+      await fly(seeker, 'go', beyond);
       const free = await see(kid, v => v.boards[door.index] === '0', 8000, 'the boards to be smacked down');
       assert.equal(free.damage[door.piece], '2', 'the door is gone as well');
       await allShow([...three, dan], door, false, 'smacked through');
-      await see(seeker, v => Math.hypot(v.me.x - far.x, v.me.z - far.z) < 0.8, 8000, 'to walk through the hole');
+      await see(seeker, v => Math.hypot(v.me.x - beyond.x, v.me.z - beyond.z) < 0.8, 8000, 'to walk through the hole');
       await agree([...three, dan], null, 'smacked through');
       noErrors([...three, dan]);
     } finally { await server.stop(); }

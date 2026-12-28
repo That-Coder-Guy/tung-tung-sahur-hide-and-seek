@@ -359,10 +359,10 @@ const MOVERS = {
     },
     pose(o, open, shake) { o.rotation.y = s * (-open * 1.85 - Math.abs(shake) * 0.14); },
   })),
-  bathtub: [{
-    at: [-0.94, 0, -0.46], thin: true, tint: () => '#ffffff',
-    build(g) { g.paint('#f3f8f4', L.FABRIC); curtain(g, 0.6, 0, 1.2, 2.0, 0.3, 0.05, 8, -1); g.paint('#5cb8c9', L.FABRIC); curtain(g, 0.6, -0.004, 1.21, 0.62, 0.42, 0.05, 8, -1); g.paint(BRASS); for (let i = 0; i < 9; i++) g.ball(0.03 + i * 0.142, 2.015, 0, 0.022, 0.026, 0.022, 5); },
-    pose(o, open, shake) { o.scale.x = 1 - open * 0.68 + shake * 0.05; o.rotation.x = shake * 0.06; },
+  bathtub: [{                                     // drawn back to the wall: anywhere else it hangs between the camera and a kid beside the tub
+    at: [-0.97, 0, 0.41], thin: true, tint: () => '#ffffff',
+    build(g) { g.at(0, 0, 0, { ry: Math.PI / 2 }, () => { g.paint('#f3f8f4', L.FABRIC); curtain(g, 0.18, 0, 0.36, 2.0, 0.3, 0.05, 6, 1); g.paint('#5cb8c9', L.FABRIC); curtain(g, 0.18, 0.004, 0.37, 0.62, 0.42, 0.05, 6, 1); g.paint(BRASS); for (let i = 0; i < 7; i++) g.ball(0.02 + i * 0.053, 2.015, 0, 0.022, 0.026, 0.022, 5); }); },
+    pose(o, open, shake) { o.scale.z = 1 - open * 0.4 + shake * 0.12; o.rotation.z = shake * 0.06; },
   }],
   laundry: [{
     at: [0, 0.8, 0.4], tint: () => '#ffffff',

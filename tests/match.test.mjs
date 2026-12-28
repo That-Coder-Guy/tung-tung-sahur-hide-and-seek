@@ -151,7 +151,7 @@ class RemotePlayer {
   send(me) {
     const { actor: a } = this;
     const data = JSON.stringify(encodeClient({ name: 'Remote', color: me.color, ep: this.ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: a.pitch, crouch: a.crouch, sprint: a.sprinting,
-      air: !a.grounded, moving: a.moving, t: this.S.t, actions: this.queue.slice(0, MAX_ACTIONS) }));
+      air: !a.grounded, moving: a.moving, t: this.t, actions: this.queue.slice(0, MAX_ACTIONS) }));
     assert.ok(Buffer.byteLength(data) <= CLIENT_MAX_BYTES);
     if (this.rand() > this.loss) this.up.push({ at: this.sim.t + this.delayMs * (0.7 + 0.6 * this.rand()), data });
   }

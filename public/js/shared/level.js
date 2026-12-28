@@ -2,7 +2,7 @@
 // All layout decisions are made by the rewrite rules in house-yard.model.js. This file only reads the
 // letters, rejects unlucky runs, and computes geometry from them.
 import {
-  GRID, CELL, WORLD, WALL_H, DOOR_H, SILL_H, WINDOW_TOP, FENCE_H, HEDGE_H, STEP_UP, PROPS, FLOOR, STRUCT, ROLE,
+  GRID, CELL, WORLD, WALL_H, DOOR_H, SILL_H, WINDOW_TOP, FENCE_H, HEDGE_H, STEP_UP, PROPS, FLOOR, STRUCT, ROLE, fwd,
 } from './constants.js';
 import { Interpreter } from './mj/interpreter.js';
 import { HOUSE_YARD_XML } from './house-yard.model.js';
@@ -337,6 +337,32 @@ function placeSpawns(level) {
   }
   level.hiderSpawns = picks.map(c => ({ ...c, yaw: look(front, c) }));
   if (picks.length < 10) level.problems.push(`only ${picks.length} hider spawns`);
+  clearView(level, front, fromGate);
+}
+
+const VIEW = { ahead: 2.2, wide: 0.4 };             // metres in front of Sahur that nothing may stand in when he takes the blindfold off
+/** Turns Sahur a little away from the front door, or moves him a step or two, if a lamp post or a hedge would be right in his face. */
+function clearView(level, front, reach) {
+  const { x, z } = level.seekerSpawn;
+  const near = [...level.solids, ...level.doors.map(d => d.box)].filter(s => s.y0 < ROLE.seeker.height && s.y1 > STEP_UP && s.x0 < x + 4 && s.x1 > x - 4 && s.z0 < z + 4 && s.z1 > z - 4);
+  const isClear = (p, yaw) => {
+    const [fx, fz] = fwd(yaw);
+    for (let d = VIEW.wide; d <= VIEW.ahead - VIEW.wide; d += 0.1) {
+      const px = p.x + fx * d, pz = p.z + fz * d;
+      if (near.some(s => Math.max(s.x0 - px, px - s.x1, s.z0 - pz, pz - s.z1) < VIEW.wide)) return false;
+    }
+    return true;
+  };
+  let best = null, bestCost = Infinity;
+  for (const dz of [0, -1]) for (const dx of [0, -1, 1, -2, 2]) {
+    const p = { x: x + dx * CELL, z: z + dz * CELL };
+    if (reach[cellAt(p.x, p.z)] < 0 || level.hiderSpawns.some(h => sq(h.x - p.x, h.z - p.z) < SEEKER_GAP ** 2)) continue;
+    for (let turn = -12; turn <= 12; turn++) {
+      const yaw = Math.round((look(p, front) + turn * 0.12) * 1000) / 1000, cost = Math.abs(turn) * 0.12 + Math.abs(dx) * 0.2 + Math.abs(dz) * 0.2;
+      if (cost < bestCost - 1e-9 && isClear(p, yaw)) { best = { ...p, yaw }; bestCost = cost; }
+    }
+  }
+  if (best) level.seekerSpawn = best;
 }
 
 // ---- validation ------------------------------------------------------------------------

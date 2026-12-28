@@ -23,21 +23,23 @@ export const LIMITS = {
   messagesPerSec: 40, burst: 80,
   maxDropped: 400,           // this many messages over the rate limit and the client is thrown out
   maxGarbage: 50,            // same for messages that make no sense
-  rooms: 40,
+  rooms: 40, roomsPerIp: 4,
+  roomBurst: 3, roomEveryMs: 2000,      // each new room builds a house, which holds up all others: this many at once, then one per interval
   connections: 400, connectionsPerIp: 40,
   helloMs: 5000,
   reclaimMs: 20000,          // a lost player can come back this long (AWAY in net/host.js: a round waits less for its seeker)
   pingMs: 5000,              // two unanswered pings and the connection is dead
   bufferedBytes: 64 * 1024,  // slow receivers skip snapshots instead of queueing them
 };
-const CLOSE = { BAD_REQUEST: 4000, FULL: 4002, REPLACED: 4003, SERVER_FULL: 4004, ABUSE: 4008, RESTART: 1012 };
+const CLOSE = { BAD_REQUEST: 4000, FULL: 4002, REPLACED: 4003, SERVER_FULL: 4004, ABUSE: 4008, RESTART: 1012, BUSY: 1013 };
 
 // ---- rooms --------------------------------------------------------------------------------
 
 class Room {
-  constructor(code, { clock, limits, SimClass, onEmpty }) {
-    Object.assign(this, { code, clock, limits, onEmpty });
+  constructor(code, { ip, clock, limits, SimClass, onEmpty }) {
+    Object.assign(this, { code, ip, clock, limits, onEmpty });
     this.clients = new Map();        // player id -> { id, token, ws | null, cancelExpiry }
+    this.former = new Map();         // token -> id of those who left; good for as long as the runner keeps their score
     this.runner = new HostRunner({ clock, SimClass, onSnapshot: encoded => this.#broadcast(encoded) });
   }
 
@@ -60,8 +62,11 @@ class Room {
       if (old) refuse(old, CLOSE.REPLACED, 'replaced', 'This player continued in another connection.');
       return client;
     }
-    client = { id: randomBytes(8).toString('hex'), token: randomBytes(16).toString('hex'), ws, cancelExpiry: null };
+    for (const [t, id] of this.former) if (!this.runner.kept.has(id)) this.former.delete(t);
+    client = this.former.has(token) ? { id: this.former.get(token), token } : { id: randomBytes(8).toString('hex'), token: randomBytes(16).toString('hex') };
+    Object.assign(client, { ws, cancelExpiry: null });
     if (!this.runner.join(client.id, { name, color })) return null;
+    this.former.delete(client.token);
     this.clients.set(client.id, client);
     return client;
   }
@@ -76,6 +81,7 @@ class Room {
   lost(client, ws) {
     if (client.ws !== ws) return;
     client.ws = null;
+    this.runner.disconnected(client.id);
     client.cancelExpiry = this.clock.after(this.limits.reclaimMs, () => this.remove(client));
   }
 
@@ -84,6 +90,7 @@ class Room {
     client.ws = null;
     if (!this.clients.delete(client.id)) return;
     this.runner.drop(client.id);
+    this.former.set(client.token, client.id);
     if (!this.clients.size) this.onEmpty();
   }
 
@@ -116,19 +123,39 @@ function refuse(ws, closeCode, code, message) {
 
 // ---- connections --------------------------------------------------------------------------
 
+const NEARBY = /^(::ffff:)?(127|10|192\.168|172\.(1[6-9]|2\d|3[01]))\.|^::1$|^f[cd]/i;
+/** Address the limits per player go by. Behind a proxy on this machine or network it is the one the proxy names last; anybody could claim the others. */
+function addressOf(req) {
+  const ip = req.socket.remoteAddress ?? '?', named = NEARBY.test(ip) && req.headers['x-forwarded-for']?.split(',').pop().trim();
+  return named || ip;
+}
+
 function createGameServer({ clock, limits, SimClass }) {
   const rooms = new Map();
   const perIp = new Map();
+  const openers = new Map();       // ip -> { left, at }: how many more rooms it may open right now
   const wss = new WebSocketServer({ noServer: true, maxPayload: limits.messageBytes, perMessageDeflate: false });
 
-  function enterRoom(ws, msg) {
+  /** @returns false if this address has opened too many rooms in the last few seconds */
+  function mayOpen(ip) {
+    const now = clock.now(), refilled = o => Math.min(limits.roomBurst, o.left + (now - o.at) / limits.roomEveryMs);
+    for (const [key, o] of openers) if (refilled(o) >= limits.roomBurst) openers.delete(key);
+    const left = openers.has(ip) ? refilled(openers.get(ip)) : limits.roomBurst;
+    if (left < 1) return false;
+    openers.set(ip, { left: left - 1, at: now });
+    return true;
+  }
+
+  function enterRoom(ws, msg, ip) {
     const code = normalizeCode(msg.code);
     if (!code) { refuse(ws, CLOSE.BAD_REQUEST, 'bad_code', 'Room codes are 3 to 12 letters or digits.'); return null; }
     let room = rooms.get(code);
     if (!room) {
       if (rooms.size >= limits.rooms) { refuse(ws, CLOSE.SERVER_FULL, 'server_full', 'The server has no free rooms.'); return null; }
+      if ([...rooms.values()].filter(r => r.ip === ip).length >= limits.roomsPerIp) { refuse(ws, CLOSE.SERVER_FULL, 'limit_reached', 'You have too many games open.'); return null; }
+      if (!mayOpen(ip)) { refuse(ws, CLOSE.BUSY, 'busy', 'Too many new games at once.'); return null; }        // the client tries again by itself
       const created = room = new Room(code, {
-        clock, limits, SimClass,
+        ip, clock, limits, SimClass,
         onEmpty: () => { created.close(); if (rooms.get(code) === created) rooms.delete(code); },
       });
       rooms.set(code, room);
@@ -144,7 +171,7 @@ function createGameServer({ clock, limits, SimClass }) {
   }
 
   wss.on('connection', (ws, req) => {
-    const ip = req.socket.remoteAddress ?? '?';
+    const ip = addressOf(req);
     const mine = (perIp.get(ip) ?? 0) + 1;
     perIp.set(ip, mine);
     let seat = null, tokens = limits.burst, refilled = clock.now(), dropped = 0, garbage = 0;
@@ -179,7 +206,7 @@ function createGameServer({ clock, limits, SimClass }) {
       let msg = null;
       if (!isBinary) try { msg = JSON.parse(data.toString()); } catch { /* not JSON */ }
       if (!msg || typeof msg !== 'object') { reject(); return; }
-      if (msg.t === 'hello' && !seat) seat = enterRoom(ws, msg);
+      if (msg.t === 'hello' && !seat) seat = enterRoom(ws, msg, ip);
       else if (msg.t === 's' && seat) seat.room.hear(seat.client, msg.d, ws, reject);
       else if (msg.t === 'bye' && seat) { seat.room.remove(seat.client); ws.close(1000); }
       else reject();

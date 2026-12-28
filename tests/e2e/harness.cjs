@@ -166,12 +166,14 @@ async function runCrowd({ code, names }) {
 
 // ---- pages --------------------------------------------------------------------------------
 
-/** One browser with one context, so all pages share storage rules, BroadcastChannel and cookies like tabs of one person. */
-async function openBrowser() {
+/** One browser with one context, so all pages share storage rules, BroadcastChannel and cookies like tabs of one person. options: for the context. */
+async function openBrowser(options) {
   const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'] });
-  const context = await browser.newContext({ viewport: { width: 480, height: 270 } });
+  const context = await browser.newContext({ viewport: { width: 480, height: 270 }, ...options });
   context.setDefaultTimeout(15000);
-  await context.route(/fonts\.(googleapis|gstatic)\.com/, r => r.fulfill({ contentType: 'text/css', body: '' }));
+  const { FONTS } = process.env;                 // a folder with a copy of the web fonts: css.css and the files it names; without it the pages use system fonts
+  await context.route(/fonts\.(googleapis|gstatic)\.com/, r => (!FONTS ? r.fulfill({ contentType: 'text/css', body: '' })
+    : r.fulfill({ path: path.join(FONTS, /googleapis/.test(r.request().url()) ? 'css.css' : path.basename(new URL(r.request().url()).pathname)), headers: { 'Access-Control-Allow-Origin': '*' } })));
   return { browser, context, close: () => browser.close() };
 }
 
@@ -222,9 +224,9 @@ const hold = (page, name, on) => page.game.evaluate(([n, o]) => window.__tung.in
 const fly = (page, mode, goal = null) => page.game.evaluate(([m, g]) => Object.assign(window.pilot, { mode: m, goal: g }), [mode, goal]);
 
 /** A real picture of the page, taken after a few drawn frames. */
-async function photo(page, file) {
+async function photo(page, file, wait = 2500) {
   await page.game.evaluate(() => { window.__draw = true; });
-  await sleep(2500);
+  await sleep(wait);
   await page.screenshot({ path: file, timeout: 20000 });
   await page.game.evaluate(() => { window.__draw = false; });
 }

@@ -71,7 +71,7 @@ function leanSky(seed, time) {
     rows.forEach((r, j) => { for (let i = 0; i <= columns; i++) push(point(r, i / columns * Math.PI * 2, j)); });
     for (let j = 0; j + 1 < rows.length; j++) for (let i = 0; i < columns; i++) { const a = first + j * (columns + 1) + i, b = a + columns + 1; index.push(a, b, a + 1, a + 1, b, b + 1); }
   };
-  const heights = [-0.999, -0.12, -0.02];  // never exactly straight down: that vertex would smear over the ground;           // rows close together near the horizon, where the colours change fast
+  const heights = [-1, -0.12, -0.02];           // rows close together near the horizon, where the colours change fast
   for (let i = 0; i <= 30; i++) heights.push(0.985 * (i / 30) ** 1.5);
   grid([...heights, 1], 96, (y, a) => { const r = Math.sqrt(1 - y * y); v.set(Math.cos(a) * r, y, Math.sin(a) * r); return null; });
   const spot = (r, a) => v.copy(disc).multiplyScalar(Math.cos(r)).addScaledVector(mx, Math.sin(r) * Math.cos(a)).addScaledVector(my, Math.sin(r) * Math.sin(a));
@@ -91,8 +91,11 @@ function leanSky(seed, time) {
   geometry.setIndex(index);
   const material = new THREE.ShaderMaterial({ depthWrite: true, fog: false, toneMapped: false, side: THREE.DoubleSide, uniforms: { uTime: time },
     // aStar = brightness, phase, 0: position is a direction, infinitely far away / 1: a place in the world
+    // w is never exactly 0: a corner straight beside the view (the nadir, whenever one looks level) would make its triangles cover the ground
     vertexShader: `attribute vec3 color, aStar; uniform float uTime; varying vec3 vC;${TONE}
-void main() { vC = tone(color + aStar.x * (0.65 + 0.35 * sin(uTime * 2.0 + aStar.y)) * vec3(0.85, 0.9, 1.0)); gl_Position = projectionMatrix * viewMatrix * vec4(position, aStar.z); gl_Position.z = min(gl_Position.z, gl_Position.w); }`,
+void main() { vC = tone(color + aStar.x * (0.65 + 0.35 * sin(uTime * 2.0 + aStar.y)) * vec3(0.85, 0.9, 1.0)); gl_Position = projectionMatrix * viewMatrix * vec4(position, aStar.z);
+  if (abs(gl_Position.w) < 1e-6) gl_Position.w = 1e-6;
+  gl_Position.z = min(gl_Position.z, gl_Position.w); }`,
     fragmentShader: 'precision mediump float; varying vec3 vC; void main() { gl_FragColor = vec4(vC, 1.0); }' });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false; mesh.renderOrder = 4; group.add(mesh);

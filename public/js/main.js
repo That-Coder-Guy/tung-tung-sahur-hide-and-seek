@@ -1,7 +1,7 @@
 // Page logic around the game: loading, title menu, lobby, dialogs, preferences, and joining or leaving sessions.
 import { PLAYER_COLORS, SETTING_LIMITS, MAX_PLAYERS, PHASE } from './shared/constants.js';
 import { h, ICONS, SAHUR_FACE, kidFace } from './ui/icons.js';
-import { ROLE_TEXT, thumbs } from './ui/copy.js';
+import { ROLE_TEXT, lobbyHint, roundsText, thumbs } from './ui/copy.js';
 import { Hud, keyList } from './hud.js';
 import { Input } from './input.js';
 import { AudioEngine } from './audio.js';
@@ -17,6 +17,7 @@ const prefs = loadPrefs();
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* storage blocked: preferences last for this visit */ } };
 
 let game = null, session = null, backend = null, net = null, stopRooms = null, joining = false, slowService = false, lobbyKey = '';
+let expecting = false;                                           // came with a code and has not met anybody yet
 // houses that look good behind the title: made at the first try, a lamp close to Sahur and lit windows behind him
 const TITLE_SEEDS = [252, 145, 86, 141, 183, 119, 204, 154, 51, 172, 47, 223, 62, 164, 187, 69, 167, 175, 192, 38, 207, 163, 5, 74];
 let newSeed = TITLE_SEEDS[Math.floor(Math.random() * TITLE_SEEDS.length)];       // also the first house played in, if this page hosts
@@ -51,6 +52,7 @@ function show(screen) {
   $('title').hidden = screen !== 'title';
   $('lobby').hidden = screen !== 'lobby';
   hudRoot.hidden = screen !== 'game';
+  (document.querySelector({ title: '.title-links', lobby: '.lobby-go' }[screen]) ?? document.body).append($('btn-full'));     // on small screens it takes its place among the others
   syncInput();
   wake.want(screen !== 'title');
   if (screen !== 'game') { input.releaseAll(); input.unlock(); }
@@ -72,7 +74,7 @@ function setLoading(text, { failed = false, progress = null } = {}) {
   box.classList.toggle('gone', !text);
   box.classList.toggle('failed', failed);
   if (text) { $('loading-text').textContent = failed ? 'The night is off' : text; $('loading-detail').textContent = failed ? text : ''; }
-  syncInput();
+  syncInput(); syncPause();
 }
 
 function note(text) { $('net-note').textContent = text; }
@@ -88,11 +90,13 @@ const JOIN_ERRORS = {
 async function enter(mode, code) {
   if (joining || !game) return;
   joining = true;
+  const back = wasPlaying();
   audio.unlock(); audio.play('click');
   setLoading(mode === 'solo' ? 'Setting up practice' : code ? 'Joining the game' : 'Opening a new game');
   try {
     const next = await net.createSession({ backend: mode === 'solo' ? { kind: 'none' } : backend, mode, code, name: playerName(), color: prefs.color, seed: newSeed, SimClass: PageSim, visible: () => document.visibilityState !== 'hidden' });
     session = next;
+    expecting = !!code && !back;
     session.on('error', e => { leave(JOIN_ERRORS[e.code] ?? `The connection was closed (${e.message}).`); });
     await firstSnapshot(session);
     if (session !== next) return;                             // failed or left while waiting
@@ -108,7 +112,7 @@ async function enter(mode, code) {
     note(JOIN_ERRORS[err.code] ?? 'Joining did not work. Please try again.');
   } finally {
     joining = false;
-    if (!game.busy) setLoading(null);
+    if (!game.busy) setLoading(null); else syncPause();
   }
 }
 
@@ -185,7 +189,7 @@ function renderRooms(list) {
 const RULES = [
   { key: 'hideSec', label: 'Time to hide', unit: 's', step: 5 },
   { key: 'seekSec', label: 'Time to seek', unit: 's', step: 15 },
-  { key: 'rounds', label: 'Rounds', step: 1, zero: 'Everyone seeks once' },
+  { key: 'rounds', label: 'Rounds', step: 1 },
   { key: 'bots', label: 'Bots', step: 1, zero: 'None' },
 ];
 const MODES = [['rotate', 'Take turns'], ['bot', 'A bot']];
@@ -211,13 +215,17 @@ function showRules(on) {
 }
 function ruleText(key, value) {
   const r = RULES.find(q => q.key === key), max = SETTING_LIMITS.bots[1];
-  const zero = key === 'rounds' && session?.mode === 'solo' ? 'One as each role' : r.zero;
+  const zero = key === 'rounds' ? roundsText(lobbyKind()) : r.zero;
   $(`out-${key}`).textContent = value === 0 && zero ? zero : key === 'bots' && value === max ? `Up to ${value}` : `${value}${r.unit ? ` ${r.unit}` : ''}`;
 }
 
+const lobbyKind = () => ({ solo: session?.mode === 'solo', bot: session?.snapshot?.settings.seekerMode === 'bot' });
+
 /** Redraws the lobby only when something it shows has changed. */
 function renderLobby(S) {
-  if (!session || S.phase !== PHASE.LOBBY) return;
+  if (!session) return;
+  if (S.players.filter(p => !p.bot).length > 1) expecting = false;
+  if (S.phase !== PHASE.LOBBY) return;
   const me = session.selfId, leads = S.leaderId === me, solo = session.mode === 'solo';
   const key = JSON.stringify([leads, S.settings, S.players.map(p => [p.id, p.name, p.color])]);
   if (key === lobbyKey) return;
@@ -225,7 +233,7 @@ function renderLobby(S) {
   $('lobby-kind').textContent = solo ? 'Just you and the bots' : 'Game code';
   $('lobby-code').textContent = solo ? 'Practice' : session.code;
   $('btn-copy').hidden = solo;
-  $('lobby-hint').textContent = solo ? 'You play one round as Sahur and one as a kid.' : backend.kind === 'ws' ? 'Copy the link and send it to your friends.' : 'Friends open this same page and type the code.';
+  $('lobby-hint').textContent = lobbyHint({ ...lobbyKind(), alone: expecting, link: backend?.kind === 'ws' });
   $('lobby-count').textContent = `Players, ${S.players.length} of ${MAX_PLAYERS}`;
   $('lobby-list').replaceChildren(...S.players.map(p => {
     const li = h('li', { svg: kidFace(PLAYER_COLORS[p.color]) });
@@ -265,7 +273,7 @@ async function copyInvite() {
 function buildDialogs() {
   for (const b of document.querySelectorAll('[data-close]')) { b.innerHTML = ICONS.close; b.addEventListener('click', () => b.closest('dialog').close()); }
   for (const d of document.querySelectorAll('dialog')) {
-    d.addEventListener('close', () => { if (d.id === 'pause') pauseSolo(false); syncInput(); });
+    d.addEventListener('close', () => { syncPause(); syncInput(); });
     d.addEventListener('click', e => { if (e.target === d) d.close(); });       // a click on the backdrop
   }
   buildHow();
@@ -334,8 +342,10 @@ function buildHow() {
     h('p.how-foot', {}, touch ? `${hand.move} walks: put it down anywhere on that side, and push all the way to run. ${hand.look} looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores, G fills the screen.'));
 }
 
-/** Practice games really pause. Online the night goes on without you. */
-function pauseSolo(on) { if (session?.mode === 'solo') session.transport?.runner?.setPaused(on); }
+/** Practice games really pause: for the menu, in the background, and while there is no picture. Online the night goes on without you. */
+function syncPause() {
+  if (session?.mode === 'solo') session.transport?.runner?.setPaused((loading && !joining) || document.hidden || (document.body.dataset.screen === 'game' && $('pause').open));
+}
 
 function openPause() {
   if ($('pause').open || joining) return;
@@ -348,8 +358,7 @@ function openPause() {
   input.unlock();
   $('pause').showModal();
   $('btn-resume').focus({ preventScroll: true });
-  if (inGame) pauseSolo(true);
-  syncInput();
+  syncPause(); syncInput();
 }
 
 // ---- start ----------------------------------------------------------------------------------------
@@ -397,7 +406,7 @@ async function boot() {
       input.releaseAll();
       if (document.body.dataset.screen === 'game' && session?.mode === 'solo') openPause();
     }
-    pauseSolo(document.hidden || (document.body.dataset.screen === 'game' && $('pause').open));
+    syncPause();
   });
 
   try {

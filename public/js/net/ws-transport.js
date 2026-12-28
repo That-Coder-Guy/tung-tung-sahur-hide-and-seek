@@ -1,5 +1,6 @@
 // Client side of the Node server: one WebSocket, reconnecting with exponential backoff. The token from the server's
-// welcome lets a reconnect (or a page reload) within 20 s take the same player over again.
+// welcome lets a reconnect (or a page reload) within 20 s take the same player over again. It is kept after leaving, too:
+// whoever comes back to the same match finds their score.
 import { decodeSnapshot } from '../shared/protocol.js';
 import { netError } from './host.js';
 
@@ -127,7 +128,6 @@ export class WsTransport {
 
   #fail(err) {
     this.#shutDown();
-    this.#store(null);
     if (this.settle) { this.settle.reject(err); this.settle = null; } else this.handlers.error(err);
   }
 
@@ -147,7 +147,6 @@ export class WsTransport {
   async leave() {
     if (this.closed) return;
     if (this.ws?.readyState === 1) this.ws.send('{"t":"bye"}');
-    this.#store(null);
     this.#shutDown();
   }
 }

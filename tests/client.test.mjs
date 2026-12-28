@@ -11,14 +11,17 @@ import { Coach } from '../public/js/ui/coach.js';
 import { Governor, Pacer, SCALES, guessQuality, pixelRatio } from '../public/js/ui/quality.js';
 import { assist } from '../public/js/ui/aim.js';
 import { getLevel as pageLevel, prepareLevel } from '../public/js/levels.js';
-import { ROLE_TEXT, TIPS } from '../public/js/ui/copy.js';
+import { ROLE_TEXT, TIPS, lobbyHint, roundsText } from '../public/js/ui/copy.js';
 import { CameraRig } from '../public/js/camera.js';
 import { getLevel } from '../public/js/shared/level.js';
 import { makeWorld, overlaps, raycast } from '../public/js/shared/physics.js';
 import { getOpenings } from '../public/js/shared/breakables.js';
-import { BOARD } from '../public/js/shared/constants.js';
+import { BOARD, CALL, DAMAGE, PHASE, SLAM } from '../public/js/shared/constants.js';
 import { Sim } from '../public/js/shared/sim.js';
 import { Boarding, boardProgress, boardsAhead, findOpening } from '../public/js/ui/boarding.js';
+
+globalThis.navigator ??= {};
+const { Game } = await import('../public/js/game.js');
 
 const snap = (t, p) => ({ t, players: [{ id: 'a', ep: 1, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, moving: true, ...p }] });
 
@@ -52,13 +55,14 @@ test('history drops duplicates and restarts on a new timeline', () => {
 });
 
 test('the stage is free, outdoors, in sight of the camera and the same every time', () => {
-  for (const seed of [7, 21, 99, 1234]) {
+  for (const seed of [7, 21, 99, 1234, 183, 252]) {               // the last two had a lamp post in front of Sahur
     const level = getLevel(seed), world = makeWorld(level), s = findStage(level, world);
     assert.deepEqual(s, findStage(level, world));
     assert.equal(overlaps(world, s.sahur.x, 0, s.sahur.z, 0.32, 2), null, `seed ${seed}: Sahur stands in something`);
     assert.equal(level.roomId[Math.floor(s.sahur.x * 2) + Math.floor(s.sahur.z * 2) * level.size], -1);
     const dx = s.sahur.x - s.camera.x, dz = s.sahur.z - s.camera.z, d = Math.hypot(dx, dz);
     assert.equal(raycast(world, s.camera.x, 1.45, s.camera.z, dx / d, 0, dz / d, d), null, `seed ${seed}: view blocked`);
+    for (let k = 0.8; k < d - 0.8; k += 0.3) assert.equal(overlaps(world, s.camera.x + dx / d * k, 0, s.camera.z + dz / d * k, 0.3, 2), null, `seed ${seed}: something stands in front of Sahur`);
     const spots = Array.from({ length: 10 }, (_, i) => lineUp(s, i, 10));
     for (let i = 1; i < 10; i++) assert.ok(Math.hypot(spots[i].x - spots[i - 1].x, spots[i].z - spots[i - 1].z) > 0.3);
   }
@@ -197,7 +201,7 @@ test('index.html preloads exactly the modules the game imports', () => {
 test('with a wall right behind, the camera climbs over the head and keeps the character in view', () => {
   const camera = { aspect: 16 / 9, fov: 66, updateProjectionMatrix() {}, position: { set(...p) { this.at = p; } }, rotation: { set() {} } };
   for (const seed of [1, 2, 4, 8]) {
-    const level = getLevel(seed), world = makeWorld(level), rig = new CameraRig(camera), { x, yaw } = level.seekerSpawn, z = 38.75;      // the fence is at his back
+    const level = getLevel(seed), world = makeWorld(level), rig = new CameraRig(camera), { x } = level.seekerSpawn, yaw = 0, z = 38.75;      // the fence is at his back
     let hidden;
     for (let i = 0; i < 90; i++) hidden = rig.follow(world, { x, y: 0, z }, 'seeker', yaw, 0, 1 / 60);
     const [cx, cy, cz] = camera.position.at;
@@ -226,6 +230,15 @@ test('boarding: every opening the client offers is accepted by the host, and not
     target.blocked ? blocked++ : offered++;
   }
   assert.ok(offered > openings.length * 2 && blocked > 5, `${offered} offered, ${blocked} blocked`);
+});
+
+test('boarding: not where both walls beside the hole are gone', () => {
+  const level = getLevel(3), world = makeWorld(level), [o] = getOpenings(level).filter(q => q.sides.length === 2);
+  const spot = [0.8, -0.8].map(off => ({ x: o.x + (o.axis === 'x' ? 0 : off), z: o.z + (o.axis === 'x' ? off : 0), y: 0 })).find(a => !overlaps(world, a.x, 0, a.z, 0.27, 1.2) && findOpening(world, [o], a, 0, []));
+  world.damage[o.sides[0]] = DAMAGE.BROKEN;
+  assert.ok(findOpening(world, [o], spot, 0, []));
+  world.damage[o.sides[1]] = DAMAGE.BROKEN;
+  assert.equal(findOpening(world, [o], spot, 0, []), null);
 });
 
 /** Plays the local side of nailing up against a host that hears and answers `lag` ms late. frame(t) -> { held, move }. */
@@ -293,4 +306,116 @@ test('boarding: when Sahur is told to smack the boards, that is what his bat hit
     }
   }
   assert.ok(hits / told > 0.95, `${hits} of ${told} were true, ${missed} hits came without a word`);
+});
+
+// ---- the game itself, without a page: only the parts a rule needs are there ----------------
+
+const silent = () => new Proxy({}, { get: (o, k) => (o[k] ??= () => {}) });
+/** A Game on this map with one player. calls collects what it did: ['action', ...], ['wave'], ['ping', kind], ['banner', title]. */
+function clientGame(role, S, seed = 3) {
+  const calls = [], level = getLevel(seed), me = { id: 'me', role, status: 'alive', ep: 1, spot: -1, x: 20, y: 0, z: 20, yaw: 0, stunUntil: 0, noSpotUntil: 0, callReadyAt: 0, tauntReadyAt: 0, swingAt: 0, slamAt: 0, ult: 0, planks: 0, boardOp: -1 };
+  Object.assign(S, { phase: PHASE.SEEKING, phaseStart: 0, phaseEnd: 1e6, seed, players: [me], events: [], boards: [], damage: [], leaderId: 'me', ...S });
+  const game = Object.assign(Object.create(Game.prototype), {
+    level, world: makeWorld(level), me, alive: true, now: 1000, clock: 1e5, resultsAt: 0, session: { selfId: 'me', snapshot: S, mode: 'solo', action: (...a) => calls.push(['action', ...a]), send() {} },
+    input: { yaw: 0, pitch: 0, touch: false, enabled: true, read: () => ({ mx: 0, mz: 1, yaw: 0, pitch: 0 }) }, audio: silent(), rig: silent(), settings: {}, coach: silent(), boarding: silent(),
+    fx: Object.assign(silent(), { callWave: () => calls.push(['wave']) }), hud: Object.assign(silent(), { banner: title => calls.push(['banner', title]), feed: text => calls.push(['feed', text]) }),
+  });
+  game.resetPlay();
+  return { game, me, S, calls, did: type => calls.filter(c => c[0] === type) };
+}
+
+test('a knock shows its three rings once, and a second press of E after the answer does not leave the hiding place', () => {
+  const call = { at: 1000, x: 20, z: 20, by: 'sahur', targets: ['me'], answered: [], failed: [], done: false }, { game, me, S, calls, did } = clientGame('hider', { call });
+  me.spot = 2;
+  let t = 1000;
+  const until = end => { for (; t < end; t += 16) { game.now = t; game.callBeats(S, t); } };
+  until(1000 + 2 * CALL.beatMs + CALL.answerFromMs + 200);
+  assert.equal(did('wave').length, 1, 'fx.callWave draws all three beats itself');
+  game.interact(S, me, t);
+  call.answered.push('me');
+  until(t + 180);
+  game.interact(S, me, t);
+  assert.deepEqual(did('action'), [['action', 'answer']]);
+  until(t + 700);
+  game.interact(S, me, t);
+  assert.deepEqual(calls.at(-1), ['action', 'leave'], 'a moment later E gets out again');
+});
+
+test('the skip button leaves the results and can never start a match', () => {
+  const { game, S, did } = clientGame('hider', { phase: PHASE.RESULTS });
+  game.press('skip');
+  S.phase = PHASE.LOBBY;
+  game.press('skip');
+  assert.deepEqual(did('action'), [['action', 'skip']]);
+  S.phase = PHASE.RESULTS; game.resultsAt = game.clock - 100;
+  game.press('skip');
+  assert.equal(did('action').length, 1, 'not before the board is there to read');
+});
+
+test('caught in practice one may end the round', () => {
+  const sim = { t: 5000, phaseEnd: 90000 }, { game, me, S, did } = clientGame('hider', {});
+  game.session.transport = { runner: { sim } };
+  game.press('skip');
+  assert.equal(sim.phaseEnd, 90000, 'not while free');
+  me.status = 'caught'; game.session.mode = 'online'; game.press('skip');
+  assert.equal(sim.phaseEnd, 90000, 'not online');
+  game.session.mode = 'solo'; game.press('skip');
+  assert.deepEqual([sim.phaseEnd, did('action')], [5000, []]);
+  assert.equal(S.phase, PHASE.SEEKING);
+});
+
+test('kids knocked down by the slam are pointed at while they lie there, the fence says that it holds', () => {
+  const { game, me, S, calls, did } = clientGame('seeker', { slam: { by: 'me', x: 20, z: 20, at: 900 } });
+  S.players.push({ id: 'kid', role: 'hider', status: 'alive', x: 20, z: 26 });
+  game.knocked = { n: 0, until: 5000 };
+  game.event({ type: 'knock', target: 'kid', t: 1000 }, S, me, 1000);
+  assert.deepEqual(game.pings.map(p => [p.x, p.z, p.until]), [[20, 26, 1000 + SLAM.stunMs]]);
+  assert.deepEqual(calls.at(-1), ['banner', 'One kid knocked down']);
+  game.actor = { x: 20, y: 0, z: 20 };
+  game.event({ type: 'whiff', by: 'me' }, S, me, 1000);
+  assert.equal(did('feed').length, 0, 'thin air');
+  const fence = game.level.solids.find(s => s.kind === 'fence' && s.x1 < 2 && s.z1 - s.z0 > 5);
+  Object.assign(game.actor, { x: fence.x1 + 0.6, z: (fence.z0 + fence.z1) / 2 }); game.world.damage.fill(DAMAGE.BROKEN);
+  game.input.yaw = Math.PI / 2;
+  game.event({ type: 'whiff', by: 'me' }, S, me, 1000);
+  assert.deepEqual(did('feed'), [['feed', 'The fence holds']]);
+});
+
+test('whoever comes back to a round that went on alone is told so, once', () => {
+  const { game, S, did } = clientGame('hider', {});
+  for (const role of ['hider', 'hider', 'none', 'none']) game.noteAway(S, role);
+  assert.deepEqual(did('banner'), [['banner', 'You were away too long']]);
+  game.noteAway({ ...S, seed: 4 }, 'hider'); game.noteAway({ ...S, seed: 5 }, 'none');
+  assert.equal(did('banner').length, 1, 'the end of a match is no absence');
+});
+
+test('walking keeps its speed down to three frames a second', () => {
+  const speed = fps => {
+    const { game, S, me } = clientGame('seeker', {}), { x, z } = game.level.seekerSpawn;
+    game.world.damage.fill(DAMAGE.BROKEN);
+    Object.assign(me, { x, z });
+    let walked = 0, from = null;
+    for (let k = 0; k <= fps; k++) {
+      game.predict(S, me, 1000 + k * 1000 / fps, Math.min(1 / fps, 0.4));
+      if (from) walked += Math.hypot(game.actor.x - from.x, game.actor.z - from.z);
+      from = { ...game.actor };
+    }
+    return walked;
+  };
+  const want = speed(60);
+  assert.ok(want > 2.5, `${want}`);
+  for (const fps of [10, 5, 3]) assert.ok(Math.abs(speed(fps) - want) < 0.35, `${fps} frames: ${speed(fps)} m instead of ${want}`);
+});
+
+test('the lobby says who will be Sahur, and whether anybody else is there', () => {
+  assert.match(lobbyHint({ solo: true, bot: false }), /take turns/);
+  assert.match(lobbyHint({ solo: true, bot: true }), /hide in every round/);
+  assert.notEqual(roundsText({ solo: true, bot: true }), roundsText({ solo: true, bot: false }));
+  assert.match(lobbyHint({ alone: true, link: true }), /Nobody is here/);
+  assert.match(lobbyHint({ link: true }), /Copy the link/);
+  const sim = new Sim({ seed: 3, getLevel }), roles = [];
+  sim.addPlayer('me', { name: 'me', color: 0 });
+  sim.settings.seekerMode = 'bot';
+  for (let k = 0; k < 2; k++) { sim.startRound(); roles.push(sim.players[0].role); }
+  assert.deepEqual([roles, sim.rounds], [['hider', 'hider'], 2]);
 });

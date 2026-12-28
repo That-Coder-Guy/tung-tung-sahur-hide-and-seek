@@ -137,17 +137,22 @@ void main() {
   });
 }
 
-/** Camera-facing additive glows; aWander = (roaming radius of a firefly or 0, damage tag). */
+/**
+ * Camera-facing glows; aWander = (roaming radius of a firefly or 0, damage tag). They must not hide what stands behind a lamp:
+ * they are screened onto the picture, so several of them never add up to white, and close to the camera they shrink and dim.
+ */
 function halo(time, map, damage, low) {
   return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime: time, uMap: { value: map }, ...damage.uniforms },
+    transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+    uniforms: { uTime: time, uMap: { value: map }, ...damage.uniforms },
     vertexShader: `attribute vec4 aAt; attribute vec3 aColor; attribute vec2 aWander; uniform sampler2D uDamage; uniform float uTime; varying vec2 vUv; varying vec3 vC;
 void main() {
   float s = aAt.x * 7.1 + aAt.z * 3.3, t = uTime * 0.4 + s;
   vec3 p = aAt.xyz + aWander.x * vec3(sin(t) + 0.5 * sin(t * 2.3), 0.35 * sin(t * 1.7), cos(t * 0.8) + 0.5 * sin(t * 1.9));
   float k = aWander.x > 0.0 ? pow(max(0.0, sin(uTime * 1.3 + s * 5.0)), 2.0) : 0.93 + 0.07 * sin(uTime * 7.0 + s) * sin(uTime * 4.3 + s * 2.0);
-  vC = aColor * k; vUv = position.xy + 0.5;
-  vec4 mv = viewMatrix * vec4(p, 1.0); mv.xy += position.xy * aAt.w; mv.z += min(0.3, aAt.w * 0.5);
+  vec4 mv = viewMatrix * vec4(p, 1.0); float near = clamp(-mv.z / (aAt.w * 2.5), 0.4, 1.0);
+  vC = aColor * (k * sqrt(near)); vUv = position.xy + 0.5;
+  mv.xy += position.xy * aAt.w * near; mv.z += min(0.3, aAt.w * 0.5);
   gl_Position = projectionMatrix * mv;
   int d = int(aWander.y + 0.5); if (d > 0 && texelFetch(uDamage, ivec2(d % 64, d / 64), 0).r > 0.75) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }`,

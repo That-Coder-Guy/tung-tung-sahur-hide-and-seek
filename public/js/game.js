@@ -29,6 +29,8 @@ const JUMP_CUE_MS = 650;                     // the jump prompt opens this long 
 const WAVE_MS = SLAM.radius / SLAM.speed * 1000;
 const MARKERS = { [PHASE.HIDING]: [3, 14], [PHASE.SEEKING]: [2, 8] };        // how many free hiding places are pointed out, how far away
 const RESULTS_DELAY_MS = 1800;
+const SLOWEST = 0.4;                         // seconds a frame may take before walking gets slower, too
+const STAY_MS = 600;
 const PING_SHOW_MS = 2600;
 const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, hammer: HONEY, taunt: CORAL, decoy: CORAL, ping: CORAL };
 /** Lets the browser paint; the timeout covers hidden tabs, where animation frames stop. */
@@ -88,6 +90,8 @@ export class Game {
     this.hasMoved = false;
     this.lingers = false;                    // the camera has found its place for the moment after being caught
     this.stunUntil = 0; this.charged = false;
+    this.stayUntil = 0;                      // a second press of E right after a knock must not throw one out of the hiding place
+    this.part = null; this.away = false;     // { seed, role } of this player in the running round; whether the round went on without them
     this.offset = { x: 0, y: 0, z: 0 };      // smooths host corrections out
     this.jumpQueued = false;
     this.boarding.reset();
@@ -201,7 +205,7 @@ export class Game {
     }
     if (!this.view) return;
     if (S) this.trackPhase(S);
-    if (S && S.phase !== PHASE.LOBBY) this.play(S, dt); else this.idle(S, dt);
+    if (S && S.phase !== PHASE.LOBBY) this.play(S, dt, clamp(raw / 1000, 0.001, SLOWEST)); else this.idle(S, dt);
     this.adapt(raw);                          // before drawing: resizing clears the canvas
     this.renderer.render(this.scene, this.camera);
   }
@@ -289,7 +293,7 @@ export class Game {
       Object.assign(this, { pings: [], watch: null, finalShown: false, callShown: null, spawnYaw: true, lastTick: 0, hudAt: 0 });
       this.doorGuess.clear(); this.tauntAt.clear();
       this.swing = { at: 0, readyAt: 0 };
-      this.slamAt = this.stunUntil = 0; this.charged = false; this.knocked = null; this.hasMoved = false;
+      this.slamAt = this.stunUntil = this.stayUntil = 0; this.away = false; this.charged = false; this.knocked = null; this.hasMoved = false;
       if (role === 'hider') hud.roleCard(role, me.color); else if (role === 'none') hud.banner('A round is running', 'You are watching. You join in when the next one starts.', { ms: 4500 });
     }
     if (S.phase === PHASE.SEEKING && !first) {
@@ -311,7 +315,7 @@ export class Game {
 
   // ---- one frame of a round -------------------------------------------------------------------
 
-  play(S, dt) {
+  play(S, dt, real) {
     const t = this.session.now(), rt = t - INTERP_MS, me = S.players.find(p => p.id === this.session.selfId) ?? null;
     const role = me?.role ?? 'none', alive = !!me && role !== 'none' && me.status === 'alive';
     const blind = role === 'seeker' && S.phase === PHASE.HIDING;
@@ -319,7 +323,8 @@ export class Game {
     Object.assign(this, { now: t, me, alive, blind, final });
     this.syncDoors(S, t);
     this.syncDamage(S);
-    if (me && role !== 'none') this.predict(S, me, t, dt);
+    if (me && role !== 'none') this.predict(S, me, t, real);
+    this.noteAway(S, role);
     this.works = new Map(S.players.flatMap(p => {
       const { job } = this.boarding, work = p === me ? job : p.boardOp >= 0 && p.status === 'alive' ? { op: p.boardOp, at: p.boardAt, pry: S.boards[p.boardOp] > 0 } : null;
       return work ? [[p.id, work]] : [];
@@ -338,6 +343,15 @@ export class Game {
     this.callBeats(S, t);
     if (this.clock - this.hudAt > HUD_MS) { this.hudAt = this.clock; this.showHud(S, me, alive, t, danger, final, blind, seekerPos && me ? Math.hypot(seekerPos.x - me.x, seekerPos.z - me.z) : 99); }
     this.follow(t);
+  }
+
+  /** Online nobody waits long for a page that is asleep: whoever comes back to find the round going on alone should know why. */
+  noteAway(S, role) {
+    if (this.part?.seed === S.seed && this.part.role !== 'none' && role === 'none') {
+      this.away = true;
+      this.hud.banner('You were away too long', 'The round went on without you. You join in again next time.', { ms: 5000 });
+    }
+    this.part = { seed: S.seed, role };
   }
 
   syncDoors(S, t) {
@@ -401,7 +415,7 @@ export class Game {
     this.knockDown(S, me, a);
     if (S.phase === PHASE.RESULTS && this.clock - this.resultsAt > RESULTS_DELAY_MS) mods.frozen = true;
     if (this.jumpQueued) input.jump = true;
-    this.acc = Math.min(this.acc + dt, 0.17);
+    this.acc = Math.min(this.acc + dt, SLOWEST + STEP);
     while (this.acc >= STEP) {
       Object.assign(this.prev, { x: a.x, y: a.y, z: a.z });
       stepActor(this.world, a, input, STEP, mods);
@@ -593,7 +607,10 @@ export class Game {
     if (name === 'scores') { this.showScores = true; return; }
     if (name === 'jump') { this.dropTools(); this.jumpQueued = true; return; }
     if (name === 'crouch') return this.coach.learned('crouch');
-    if (name === 'skip') { if (S.phase === PHASE.RESULTS && S.leaderId === this.session.selfId) this.session.action('start'); return; }
+    if (name === 'skip') {
+      if (S.phase === PHASE.RESULTS) { if (S.leaderId === this.session.selfId && this.clock - this.resultsAt > RESULTS_DELAY_MS) this.session.action('skip'); } else if (this.mayEnd(S)) this.endRound();
+      return;
+    }
     if (name === 'view') { this.rig.firstPerson = !this.rig.firstPerson; this.rig.cut(); return; }
     const { me, alive } = this, t = this.now;
     if (!me || t < me.stunUntil) return;
@@ -606,6 +623,10 @@ export class Game {
     if (name === 'slam' && seeks && me.ult >= 1 && !me.slamAt && !S.slam && t - this.swing.at > SWING.windupMs + SWING.activeMs && (!S.call || S.call.done)) { this.slamAt = t; this.session.action('slam'); }
     if (name === 'decoy' && hunted && me.decoys > 0 && me.spot < 0) { this.session.action('decoy'); this.coach.learned('decoy'); }
   }
+
+  /** Caught in practice, there is nobody else to wait for: the round may end right away. */
+  mayEnd(S) { return this.session.mode === 'solo' && S.phase === PHASE.SEEKING && this.me?.status === 'caught'; }
+  endRound() { const { sim } = this.session.transport.runner; sim.phaseEnd = sim.t; }
 
   /** Jumping and hiding come before hammering. */
   dropTools() { if (this.boarding.job) this.boarding.stop(this.now); }
@@ -623,7 +644,7 @@ export class Game {
   interact(S, me, t) {
     const call = this.callFor(S, me, t);
     if (call && (call.open || me.spot >= 0 || !this.target)) return this.session.action('answer');
-    if (me.spot >= 0) return this.session.action('leave');
+    if (me.spot >= 0) { if (t >= this.stayUntil || this.waveFor(S, me, t)) this.session.action('leave'); return; }
     const target = this.target;
     if (!target) return;
     this.dropTools();
@@ -705,9 +726,10 @@ export class Game {
   callBeats(S, t) {
     const c = S.call, { hud, me } = this;
     if (!c) return;
+    if (this.callFor(S, me, t)) this.stayUntil = t + STAY_MS;
     if (this.callShown && Math.abs(this.callShown.at - c.at) < 100) {
       const beat = Math.floor((t - c.at) / CALL.beatMs);
-      if (beat > this.callShown.beat && beat < CALL.beats) { this.callShown.beat = beat; this.fx.callWave(c.x, c.z, CALL.radius); if (me?.role === 'seeker') this.rig.shake(0.12); if (me?.role === 'seeker' || c.targets.includes(me?.id)) buzz('knock', this.settings); }
+      if (beat > this.callShown.beat && beat < CALL.beats) { this.callShown.beat = beat; if (me?.role === 'seeker') this.rig.shake(0.12); if (me?.role === 'seeker' || c.targets.includes(me?.id)) buzz('knock', this.settings); }
       const mine = me && c.targets.includes(me.id), verdict = c.answered.includes(me?.id) ? 'answered' : c.failed.includes(me?.id) ? 'failed' : null;
       if (mine && verdict && !this.callShown.verdict) {
         this.callShown.verdict = verdict;
@@ -723,7 +745,7 @@ export class Game {
     }
     if (c.done) return;
     this.callShown = { at: c.at, beat: 0 };
-    this.fx.callWave(c.x, c.z, CALL.radius);
+    this.fx.callWave(c.x, c.z, CALL.radius);                              // all three knocks
     this.audio.play('call', { at: me?.id === c.by ? null : { x: c.x, y: 1.4, z: c.z }, gain: 1.2, range: 45, ref: 7, beat: CALL.beatMs / 1000, skip: clamp((t - c.at) / 1000, 0, 1) });
   }
 
@@ -746,6 +768,7 @@ export class Game {
     switch (e.type) {
       case 'swing': if (!own && by) audio.play('whoosh', { at: { x: by.x, y: 1.4, z: by.z }, range: 14 }); break;
       case 'hit': return this.onHit(e, S, me);
+      case 'whiff': if (own) this.hitFence(); break;
       case 'search': {
         if (!spot) break;
         audio.play('knock', { at: { x: spot.x, y: 0.7, z: spot.z }, range: 18, gain: 1.1 });
@@ -757,7 +780,7 @@ export class Game {
       }
       case 'slam':
         audio.play('leap', { at: own ? null : { x: e.x, y: 1.5, z: e.z }, range: 34, ref: 5, gain: 1.1 });
-        if (own) this.knocked = { n: 0, until: e.t + SLAM.windupMs + WAVE_MS + 350 };
+        if (own) this.knocked = { n: 0, until: e.t + SLAM.windupMs + WAVE_MS + 900 };
         break;
       case 'impact': {
         const d = Math.hypot(e.x - this.audio.ear.x, e.z - this.audio.ear.z);
@@ -787,7 +810,12 @@ export class Game {
         const hit = S.players.find(p => p.id === e.target), self = e.target === me?.id;
         if (!hit) break;
         audio.play('oof', { at: self ? null : { x: hit.x, y: 0.8, z: hit.z }, range: 22 });
-        if (self) { hud.flash('dizzy'); this.rig.shake(0.7); buzz('down', this.settings); } else if (S.slam?.by === me?.id) { if (this.knocked) this.knocked.n++; fx.reveal(e.target, hit.x, 0.8, hit.z, SLAM.stunMs); }
+        if (self) { hud.flash('dizzy'); this.rig.shake(0.7); buzz('down', this.settings); } else if (S.slam?.by === me?.id) {
+          fx.reveal(e.target, hit.x, 0.8, hit.z, SLAM.stunMs);
+          this.ping({ x: hit.x, z: hit.z, kind: 'reveal', color: CORAL, ms: SLAM.stunMs });
+          const n = this.knocked ? ++this.knocked.n : 1;
+          hud.banner(`${n === 1 ? 'One kid' : `${n} kids`} knocked down`, 'Get them before they are up!', { ms: 2000 });
+        }
         break;
       }
       case 'dodge': if (own) { hud.banner('Dodged!', 'Now run!', { ms: 1300 }); audio.play('bell', { f: 784, gain: 0.8 }); } break;
@@ -825,6 +853,21 @@ export class Game {
       case 'decoy': if (own) hud.banner('Alarm set', 'It rings in 3 seconds.', { ms: 1500 }); break;
       case 'join': if (by && !own && !by.bot) hud.feed(`${by.name} joined`, TEAL); break;
       case 'left': hud.feed(`${e.name} left`, HONEY); break;
+    }
+  }
+
+  /** The one thing that does not break. */
+  hitFence() {
+    const { actor: a, input } = this;
+    for (const turn of [0, -0.4, 0.4]) {
+      const [fx, fz] = fwd(input.yaw + turn), hit = raycast(this.world, a.x, a.y + 1.1, a.z, fx, 0, fz, SWING.range);
+      if (hit?.solid.kind !== 'fence') continue;
+      const at = { x: a.x + fx * hit.dist, y: a.y + 1.1, z: a.z + fz * hit.dist };
+      this.fx.hit(at.x, at.y, at.z, '');
+      this.audio.play('knock', { at, gain: 1.1 });
+      this.rig.shake(0.12);
+      this.hud.feed('The fence holds', HONEY);
+      return;
     }
   }
 
@@ -875,9 +918,8 @@ export class Game {
     if (role === 'seeker' && active && me.ult >= 1 && !this.charged) { this.audio.play('charged', { gain: 0.8 }); buzz('ready', this.settings); hud.banner('Slam is ready', this.input.touch ? 'Tap Slam near a hiding kid.' : 'Press R near a hiding kid.', { ms: 2600 }); }
     this.charged = role === 'seeker' && me.ult >= 1;
     if (this.knocked && t > this.knocked.until) {
-      const { n } = this.knocked;
+      if (active && !this.knocked.n) hud.banner('No one was hit', 'Look through the holes.', { ms: 2000 });
       this.knocked = null;
-      if (active) hud.banner(n ? `${n === 1 ? 'One kid' : `${n} kids`} knocked down` : 'No one was hit', n ? 'Get them before they are up!' : 'Look through the holes.', { ms: 2000 });
     }
     // count the last seconds of either phase out loud
     const second = Math.ceil(left / 1000);
@@ -887,7 +929,7 @@ export class Game {
     const showBoard = S.phase === PHASE.RESULTS ? this.clock - this.resultsAt > RESULTS_DELAY_MS : this.showScores;
     const { status } = this.session, call = this.callFor(S, me, t), wave = this.waveFor(S, me, t), callout = active ? this.callout(me, call, wave, t) : null;
     if (hiding && (spot || job || (this.hasMoved && t - S.phaseStart > 5000))) hud.hideCard();       // read, or already doing it
-    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot, callout?.press === 'jump' && callout.open) : [], crowded = this.input.touch && !!(this.target || this.opening), tip = active && !blind && !callout && !crowded ? this.coach.pick(this.tips(S, me, t, seeking, seekerDist), t) : null;
+    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot, callout?.press === 'jump' && callout.open) : [], crowded = this.input.touch && !!(this.target || this.opening || !this.hasMoved), tip = active && !blind && !callout && !crowded ? this.coach.pick(this.tips(S, me, t, seeking, seekerDist), t) : null;
     hud.update({
       phase: S.phase, timed: true, left, total: Math.max(1, S.phaseEnd - S.phaseStart), final, round: S.round, rounds: S.rounds,
       me: { role, color: me?.color ?? 0 }, score: me?.score ?? 0, caught: me?.status === 'caught', kids,
@@ -899,7 +941,7 @@ export class Game {
       slam: active && !blind && role === 'seeker' ? { charge: me.ult, ready: me.ult >= 1 && !me.slamAt && !this.slamAt, active: !!(this.slamAt || me.slamAt) && !(S.slam && t - S.slam.at > SLAM.recoverMs) } : null,
       abilities, tip: tip && abilities.some(a => a.id === tip.id) ? tip : null,
       callout, blindfold: blind && active ? second : null,
-      watching: !active && S.phase !== PHASE.RESULTS && !(me?.status === 'caught' && t - me.caughtAt < CAUGHT_SHOW_MS) ? this.watching : null,
+      watching: !active && S.phase !== PHASE.RESULTS && !(me?.status === 'caught' && t - me.caughtAt < CAUGHT_SHOW_MS) ? this.watching : null, mayEnd: this.mayEnd(S),
     });
     this.guides = hiding && !spot && !callout ? this.nearSpots(S, me, t) : [];
     this.waveFrom = wave && active ? wave.from : null;
@@ -908,6 +950,7 @@ export class Game {
     hud.board(showBoard ? {
       results: S.phase === PHASE.RESULTS ? S.results : null, selfId: this.session.selfId, caught: kids.filter(k => k.caught).length,
       rows: S.players.map(({ id, name, color, role: r, status: st, score, roundScore }) => ({ id, name, color, role: r, status: st, score, roundScore })).sort((a, b) => b.score - a.score),
+      away: this.away,
       foot: S.phase === PHASE.RESULTS ? `${S.results?.final ? 'Lobby' : 'Next round'} in ${second}` : '',
       skip: S.phase === PHASE.RESULTS && leader ? 'Skip' : null,
     } : null);
@@ -935,7 +978,7 @@ export class Game {
     if (target?.kind === 'spot') return { key: key('E'), text: `Hide ${SPOT_NAMES[this.level.spots[target.id].type]}`, press: 'interact' };
     if (target?.kind === 'door') return { key: key('E'), text: this.world.doors[target.id] ? 'Close the door' : 'Open the door', press: 'interact' };
     if (tip?.id === 'look') return { key: null, text: tip.text, press: null };
-    if (!this.hasMoved && sincePhase > 4000 && !this.opening) return { key: key('W A S D'), text: input.touch ? `${this.settings.lefty ? 'Right' : 'Left'} thumb moves you` : 'Move', press: null };
+    if (!this.hasMoved && sincePhase > 4000 && !this.opening && !this.hud.cardOpen) return { key: key('W A S D'), text: input.touch ? `${this.settings.lefty ? 'Right' : 'Left'} thumb moves you` : 'Move', press: null };
     if (me.role !== 'hider') return null;
     const a = this.actor, [fx, fz] = fwd(input.yaw);
     const near = this.level.windows.some(w => { const dx = w.x - a.x, dz = w.z - a.z, d = Math.hypot(dx, dz); return d < 1.5 && (dx * fx + dz * fz) / (d || 1) > 0.6 && !this.openings.some(o => this.world.boards[o.index] && Math.hypot(o.x - w.x, o.z - w.z) < 1); });
@@ -989,7 +1032,7 @@ export class Game {
     if (me.role === 'seeker') return [
       { id: 'swing', slot: 'primary', icon: 'bat', label: touch ? 'Bat' : 'Swing', key: 'Click', press: 'primary', ...cool(Math.max(me.swingReadyAt, this.swing.readyAt), SWING.cooldownMs) },
       { id: 'call', slot: 's4', icon: 'call', label: 'Knock', key: 'Q', press: 'ability', ...cool(me.callReadyAt, CALL.cooldownMs) },
-      { id: 'slam', slot: 's5', icon: 'slam', label: 'Slam', key: 'R', press: 'slam', ready: me.ult, left: 0, charged: me.ult >= 1 && !me.slamAt },
+      { id: 'slam', slot: 's5', icon: 'slam', label: 'Slam', press: 'slam', touchOnly: true, ready: me.ult, left: 0, charged: me.ult >= 1 && !me.slamAt },
       { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', press: 'jump', touchOnly: true, ...always },
     ];
     const { job } = this.boarding, door = this.target?.kind === 'door', use = spot ? ['exit', 'Get out'] : door ? ['door', this.world.doors[this.target.id] ? 'Close' : 'Open'] : ['hide', 'Hide'];

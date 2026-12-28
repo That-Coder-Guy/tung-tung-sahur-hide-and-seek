@@ -114,6 +114,7 @@ export class Input {
       if (KEYS[e.code] === 'crouch' && performance.now() - this.crouchDown < 260) this.crouchToggle = !this.wasToggled;
     });
     addEventListener('blur', () => this.releaseAll());
+    matchMedia('(orientation: portrait)').addEventListener('change', () => this.releaseAll());       // a turned phone has moved away from under the thumbs
     // on the window, because a button may be gone by the time its finger moves or is lifted
     addEventListener('pointermove', e => { const look = this.looks.get(e.pointerId); if (look && this.enabled) this.moveLook(look, e); });
     for (const type of ['pointerup', 'pointercancel']) addEventListener(type, e => { this.fingers.delete(e.pointerId); this.looks.delete(e.pointerId); }, { capture: true });

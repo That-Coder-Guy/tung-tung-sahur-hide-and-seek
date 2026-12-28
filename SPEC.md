@@ -112,7 +112,7 @@ class Sim {
 }
 Snapshot {
   v: 1, term, seq, t,            // t = sim ms, monotonic, survives migration
-  phase, phaseEnd, phaseStart, round, rounds, seed, seekerId, leaderId,      // leader = longest-connected human; may change settings/start
+  phase, phaseEnd, phaseStart, round, rounds, seed, seekerId, leaderId,      // leader = longest-connected human who is not out of touch; may change settings/start
   settings { hideSec, seekSec, rounds, bots, seekerMode },
   doors: boolean[],
   players: [{ id, name, color, bot, role: 'hider'|'seeker'|'none', status: 'alive'|'caught'|'spectating',
@@ -129,14 +129,14 @@ Event types (x,z always present when positional): `swing{by}`, `hit{by,target,x,
 `noise{x,z,r,kind:'step'|'land'|'cough'|'taunt'|'decoy'|'rustle'|'ping',by}`, `call{by,x,z}`, `reveal{target,x,z}`, `answer{by}`, `taunt{by,points}`, `decoy{by,x,z}`,
 `phase{phase}`, `join{by}`, `left{name}`.
 
-Actions (client -> host), `[seq, type, ...args]`: `start`, `settings {partial}`, `lobby` (leader: abort to lobby), `door id`, `enter spotId`, `leave`, `swing yaw rt` (rt = render-time sim ms of remote players, for lag
+Actions (client -> host), `[seq, type, ...args]`: `start` (lobby only), `skip` (leader, results only), `settings {partial}`, `lobby` (leader: abort to lobby), `door id`, `enter spotId`, `leave`, `swing yaw rt` (rt = render-time sim ms of remote players, for lag
 compensation, clamped to SWING.maxRewindMs), `call`, `answer`, `taunt`, `decoy`, `chat?` not implemented. The host re-checks EVERYTHING (role, phase, status, reach with ~0.8 m latency slack, cooldowns, leader).
 
 Epochs: whenever the host moves a player (round start, spot enter/leave, caught, rejected move) it bumps `ep` and sets the position; the client must adopt position + ep, and echo
 `ep` in its uplink. The host ignores positions with a stale ep. In a spot, x/z = spot centre and movement is ignored.
 
 `protocol.js`: `encodeSnapshot(S) -> JSON-safe compact object`, `decodeSnapshot(o) -> S` (throws or returns null on malformed), `encodeClient(cs)`, `decodeClient(o) -> cs|null` (fully defensive: untrusted).
-cs = `{ name, color, ep, x, y, z, yaw, pitch, crouch, sprint, air, moving, t (latest snapshot t seen), actions: [[seq,type,...args]] }`.
+cs = `{ name, color, ep, x, y, z, yaw, pitch, crouch, sprint, air, moving, t (sim time shown on this player's screen), actions: [[seq,type,...args]] }`.
 HARD LIMIT: encoded snapshot with 10 players (22-char ids), 16 events, 20 doors <= 3000 bytes of UTF-8 JSON. Encoded client state <= 700 bytes. Quantise to cm / 0.01 rad.
 
 ## Net, `net/session.js` (client entry), `net/host.js`, `net/room-transport.js`, `net/ws-transport.js`, `server/server.js`
@@ -148,7 +148,7 @@ createSession({ backend, mode: 'solo'|'online', code, name, color, visible: ()=>
 Session (EventTarget-like .on(type, fn) -> off):
   selfId, code, mode, isHost, status: 'connecting'|'online'|'reconnecting'|'closed'
   snapshot              // latest decoded Snapshot or null
-  events: 'snapshot'(S), 'status'(status), 'migrate'(), 'error'({code,message})
+  events: 'snapshot'(S), 'status'(status), 'migrate'() (peer-hosted rooms only), 'error'({code,message})
   send(state)           // cs without actions; call every frame, throttled + latest wins inside
   action(type, ...args) // queued, resent until acked by snapshot.players[self].ack
   now()                 // estimated sim time in ms (smoothed, monotonic)
@@ -210,7 +210,7 @@ per piece with `brk` = piece id or -1), `breakDistance(piece, x, z)`, `encodeDam
 
 "Hiders can board up doorways and windows that Tung Tung will have to smack with his bat to get through." Constants: BOARD.
 
-- **Opening** = a breakable piece of kind `door` or `window`. `getOpenings(level)` in shared/breakables.js returns those pieces in piece order; opening index = position in that list (`{ index, piece, kind, x, z, box, axis }`).
+- **Opening** = a breakable piece of kind `door` or `window`. `getOpenings(level)` in shared/breakables.js returns those pieces in piece order; opening index = position in that list (`{ index, piece, kind, x, z, box, axis, sides }`, sides = the wall pieces that frame it; boards need at least one).
 - **State**: `World.boards` / `Snapshot.boards`: Uint8Array, hits left per opening (0 = none, BOARD.hp = fresh). Wire: one digit per opening. Like damage it is absolute state, so late joiners, packet loss and migration need nothing extra. Cleared every round.
 - **Building** (hiders only, hiding + seeking phase, alive, not in a spot, not stunned, on the ground): hold **B** (touch: hold the context button) within BOARD.reach of an opening. Works on open, closed and already smashed doors and on whole and smashed windows; a door leaf is shut first.
   Refused if any body stands in the opening or no barricades are left. Player fields: `planks` (left this round), `boardOp` (opening index or -1), `boardAt` (start ms). Action `board <opening>` starts, `boardStop` cancels; the client sends boardStop when the key is released or a move key is pressed.

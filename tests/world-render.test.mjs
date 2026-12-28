@@ -5,6 +5,7 @@ import * as THREE from '../public/vendor/three.module.min.js';
 import { buildWorld, buildWorldAsync } from '../public/js/render/world.js';
 import { PROP_MODELS, buildProps } from '../public/js/render/props.js';
 import { Geo, STRIDE } from '../public/js/render/world-geo.js';
+import { createSky } from '../public/js/render/world-sky.js';
 import { applyLightGrid } from '../public/js/render/lighting.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { getBreakables, getOpenings, breakDistance } from '../public/js/shared/breakables.js';
@@ -136,6 +137,50 @@ test('boards: on both faces of intact and smashed openings, plank by plank, spli
     // a late joiner sees them at once
     const late = buildWorld(THREE, level, quality); late.setBoards(full); late.update(1 / 60, 0, {});
     assert.equal(part(late, 'boards')[0].count, ops.length * 8); late.dispose();
+  }
+});
+
+test('phone sky: no corner of the dome has clip w = 0, whichever way one looks', () => {
+  // such a corner makes software GL (and maybe others) draw the sky over the ground; the nadir has it in every level view
+  const sky = createSky(3, { value: 0 }, true), { geometry, material } = sky.group.children[0], at = geometry.attributes.position, star = geometry.attributes.aStar;
+  const tail = material.vertexShader.match(/vec4\(position, aStar\.z\);([\s\S]*)\}/)[1];      // what the shader does after projecting is valid JavaScript too
+  const finish = new Function('gl_Position', 'abs', 'min', tail);
+  const cam = new THREE.PerspectiveCamera(70, 0.5, 0.1, 260), m = new THREE.Matrix4(), v = new THREE.Vector4(), corners = new Map();
+  for (let i = 0; i < at.count; i++) if (star.getZ(i) === 0) corners.set(`${at.getX(i)} ${at.getY(i)} ${at.getZ(i)}`, i);
+  let zeros = 0, wrong = 0;
+  const look = (yaw, pitch) => {
+    cam.position.set(20, 1, 20); cam.rotation.set(pitch, yaw, 0, 'YXZ'); cam.updateMatrixWorld();
+    m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    for (const i of corners.values()) {
+      v.set(at.getX(i), at.getY(i), at.getZ(i), 0).applyMatrix4(m); for (const k of 'xyzw') v[k] = Math.fround(v[k]);
+      if (v.w === 0) zeros++;
+      finish(v, Math.abs, Math.min);
+      if (v.w === 0 || v.z > v.w) wrong++;
+    }
+  };
+  for (let k = 0; k < 8; k++) for (const y of [0, 0.12, 0.999, 1, 0.4]) for (const s of [-1, 1]) look(k * Math.PI / 4, s * Math.asin(Math.sqrt(1 - y * y)));
+  for (let k = 0; k < 40; k++) look(k * 0.37, Math.sin(k * 1.7) * 1.5);
+  assert.ok(zeros > 0, 'the views include the dangerous ones');
+  assert.equal(wrong, 0);
+  sky.dispose();
+});
+
+test('the shower curtain hangs at the wall, not between the camera and somebody beside the tub', () => {
+  const p = { id: 0, type: 'bathtub', x: 0, z: 0, rot: 0, spot: 0 }, damage = { use() {}, tag: () => 0, prop: [] }, material = new THREE.MeshBasicMaterial();
+  const props = buildProps({ seed: 1, size: 80, props: [p], roomId: new Int16Array(6400).fill(-1), rooms: [] }, { g: new Geo(), glow: new Geo(), halo() {}, damage, material, leafy: material });
+  props.shake(0, true);
+  for (let i = 0; i < 60; i++) {
+    props.update(1 / 60);
+    for (const c of corners(props.group.children[0], 0)) assert.ok(c.z > -0.1 && c.z < 0.5 && c.x < -0.7 && c.x > -1.2, `${c.x.toFixed(2)}, ${c.z.toFixed(2)}`);
+  }
+  props.dispose();
+});
+
+test('glows of lamps are screened onto the picture, so that several of them do not add up to white', () => {
+  for (const quality of ['high', 'low']) {
+    const w = buildWorld(THREE, miniLevel(), quality), { material } = meshes(w).find(m => m.geometry.attributes.aAt);
+    assert.deepEqual([material.blending, material.blendSrc, material.blendDst], [THREE.CustomBlending, THREE.OneFactor, THREE.OneMinusSrcColorFactor]);
+    w.dispose();
   }
 });
 

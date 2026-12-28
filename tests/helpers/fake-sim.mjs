@@ -20,11 +20,12 @@ export class FakeSim {
     Object.assign(sim, { seq: S.seq, t: S.t, phase: S.phase, round: S.round, eid: S.eid, players: S.players.filter(p => peers.has(p.id)) });
     return sim;
   }
-  addPlayer(id, { name, color }) {
-    const p = { ...blank, id, name: cleanName(name), color: cleanColor(color) };
+  addPlayer(id, { name, color }, kept) {
+    const p = { ...blank, id, name: cleanName(name), color: cleanColor(color), ...kept };
     this.players.push(p);
     return p;
   }
+  setAway() {}
   removePlayer(id) { this.players = this.players.filter(p => p.id !== id); }
   clientState(id, cs) {
     const p = this.players.find(q => q.id === id);

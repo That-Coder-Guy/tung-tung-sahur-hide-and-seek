@@ -515,7 +515,7 @@ export function createFx(THREE, scene, opts = {}) {
         const wave = waves.reduce((a, b) => (!b.mesh.visible && a.mesh.visible ? b : b.mesh.visible === a.mesh.visible && b.age > a.age ? b : a));
         Object.assign(wave, { age: 0, life: 1.25, radius });
         wave.mesh.position.set(x, 0, z); wave.mesh.visible = true;
-        fx.ping(x, z, '#ff9a3d', radius, { beam: false, through: false, seconds: 1.25, alpha: 0.7 });
+        fx.ping(x, z, '#ff9a3d', radius, { beam: false, through: false, seconds: 1.25, alpha: 0.45 });       // up to three at once must not bleach the ground
         if (word) fx.text(x + rand(-0.45, 0.45), y + i * 0.12, z + rand(-0.45, 0.45), word, ['#ff9a3d', '#ff7a2e', '#ff4d2e'][Math.min(i, 2)], 0.62 + i * 0.1, 0.7);
       } });
     },
