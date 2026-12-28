@@ -179,3 +179,27 @@ Quality levels 'high'|'low'. Target 60 fps on an integrated GPU: < 150 draw call
 
 Third-person camera with collision (V toggles first person). Keyboard+mouse with pointer lock (drag-to-look fallback if refused), touch controls, gamepad optional. All sounds synthesised with WebAudio.
 Test hook: `window.__tung = { session, game, level, ... }`.
+
+---
+
+# Addendum: destruction and the ground slam (takes precedence over anything above)
+
+The user asked for a **destructible map**, an **ultimate that charges slowly**: Sahur slams the ground with his bat and a **shock wave of destruction runs out in all
+directions**, and for a game that is **quick to learn**. Rule of thumb for players: "hit anything and it breaks", "R when the bar is full", "jump the wave".
+
+`shared/breakables.js` (done, tested, owned by the integrator): `getBreakables(level)` -> pieces `{ id, kind, hp, x, z, box, cells, boxes, prop, door, spot }`, `collisionBoxes(level)` (level.solids split
+per piece with `brk` = piece id or -1), `breakDistance(piece, x, z)`, `encodeDamage/decodeDamage`. Constants: BREAK_HP, DAMAGE, SLAM.
+
+- **State**: `Uint8Array damage` (DAMAGE per piece), fresh every round. `World.damage` in physics, `Snapshot.damage` (decoded: Uint8Array; wire: encodeDamage string), so late joiners, packet loss and host migration need nothing extra.
+  `makeWorld(level)` collides with `collisionBoxes(level)`; a box with `damage[brk] === BROKEN` no longer exists for bodies, rays, line of sight and checkMove. A broken door has no leaf at all (treat as open for ever, no toggling).
+- **Bat**: a swing resolves in this order: hiders in arc (as before); else the nearest breakable thing in the arc within reach (not hidden behind another piece). Hiding spot: searched as before AND smashed (occupant dragged out and caught). Closed door: smashed.
+  Wall: first hit cracks, second opens a full-height hole. Everything else: one hit. The outer fence never breaks. A smashed spot can't be entered; a hider's bot must forget it. Hiders can't break things.
+- **Slam** (seeker, R / touch button, action `slam`): player field `ult` 0..1, charging in the seeking phase over SLAM.chargeMs plus SLAM.catchCharge per catch, 0 at round start. At 1: `slam` -> `slamAt = t`, charge back to 0; Sahur is rooted for windupMs, then impact:
+  `Snapshot.slam = { at (impact sim ms), x, z, by } | null` (kept until the wave has ended + 1.5 s). The front is at `(t - at)/1000 * SLAM.speed` m up to SLAM.radius; every piece whose breakDistance <= front breaks at once (walls need no second hit, roof squares too), step by step on the host.
+  Free hiders are hit when the front passes them: in the air with y >= dodgeHeight = dodged; else `stunUntil = t + stunMs`, launched outwards (client applies knockOut/knockUp to its own actor when it sees its stunUntil rise; host grants checkMove credit) and can't act.
+  Hiders in a spot that breaks are thrown out (not caught) and stunned. The slam itself never catches: Sahur has to reach them. No taunt/decoy/call state is touched. Not usable while swinging or calling. A slam survives host migration.
+  Bots: seeker bot uses it when charged and a hider was seen/heard within ~9 m or when 45 s have passed since it was ready; hider bots try to jump the wave (60%), stop trusting broken cover, use holes in walls.
+- Events: `slam {by,x,z}` at windup start, `impact {by,x,z}`, `break {piece,by}` for bat hits, `crack {piece,by}`, `knock {target}`, `dodge {by}`. Wave damage sends NO per-piece events: clients diff `damage` for debris.
+- **Rendering**: `world.setDamage(damage, { x, z } | null)` on the object returned by buildWorld: idempotent, diffed inside; the first call after build applies silently, later changes spawn debris flying away from the given origin and leave low, purely visual rubble. Holes must look like
+  real holes: broken brick/plaster edges, studs, no see-through hollow walls, roof squares gone so moonlight and sky show, no floating curtains, pictures, wall lamps or window glass. Cracked walls show cracks. fx: `slam(x,z,t0)` expanding ground wave with dust wall, flying clods, cracks/crater decal; camera shake by the client.
+- **Quick to learn**: first-run help of at most three short lines per role; every ability is an on-screen button with its key and charge ring; contextual prompts do the teaching ("Jump!" as the wave approaches, "Slam ready: R").

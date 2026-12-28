@@ -3,6 +3,7 @@ const line = (body, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke=
 
 export const ICONS = {
   bat: line('<path d="M4 20l5.2-5.6"/><path d="M8 13.200 16.300 4.200c1.200-1.300 3-1.100 3.900-.1s.9 2.700-.5 3.800L10.700 16z" fill="currentColor" fill-opacity=".35"/><path d="M3 18.800 5.200 21"/>'),
+  slam: line('<path d="M12 3v7M8.500 7 12 10.500 15.500 7"/><path d="M4 14h4l1.500 2.500L12 13l2.500 4L16 14h4"/><path d="M3 19c2.500 2 5.500 2.500 9 2.500s6.500-.5 9-2.500"/>'),
   call: line('<rect x="4" y="8" width="16" height="8" rx="4" fill="currentColor" fill-opacity=".25"/><path d="M8.500 12h7"/><path d="M7 4.500 8.500 6M12 3v2M17 4.500 15.500 6M7 19.500 8.500 18M12 21v-2M17 19.500 15.500 18"/>'),
   taunt: line('<circle cx="12" cy="12" r="8.500" fill="currentColor" fill-opacity=".2"/><path d="M7.500 9.200 9.500 10l-2 .9M16.500 9.200l-2 .8 2 .9"/><path d="M8 14h8c-.4 2.300-2 3.500-4 3.500S8.400 16.300 8 14z" fill="currentColor"/>'),
   clock: line('<circle cx="12" cy="13.500" r="6.500" fill="currentColor" fill-opacity=".2"/><path d="M12 10v3.500l2.300 1.500M4 7.500 7 4.800M20 7.500l-3-2.700M7.700 18.600 6.300 20.500M16.300 18.600l1.400 1.900"/>'),

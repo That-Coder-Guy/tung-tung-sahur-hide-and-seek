@@ -93,3 +93,16 @@ export function rng(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+// ---- destruction + ultimate --------------------------------------------------------------
+// One swing breaks one thing. Walls crack first and open on the second hit. The map's outer fence never breaks.
+export const BREAK_HP = { wall: 2, window: 1, door: 1, hedge: 1, prop: 1, roof: 1 };
+export const DAMAGE = { INTACT: 0, CRACKED: 1, BROKEN: 2 };
+// Sahur's ground slam: charges by itself while seeking, a little faster with every catch.
+export const SLAM = {
+  chargeMs: 75000, catchCharge: 0.1,          // full bar = 1
+  windupMs: 900,                              // leaps and raises the bat, cannot steer
+  radius: 11, speed: 12,                      // the shock wave runs outwards at `speed` m/s and breaks all it reaches
+  stunMs: 1500, dodgeHeight: 0.25,            // hiders it touches are knocked down, unless they are in the air
+  knockOut: 5, knockUp: 3.6, recoverMs: 700,  // Sahur is stuck for a moment after the impact
+};

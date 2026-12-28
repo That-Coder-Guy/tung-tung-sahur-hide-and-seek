@@ -1,0 +1,184 @@
+[
+ {
+  "name": "NystromDungeon",
+  "size": [
+   39,
+   39,
+   1
+  ],
+  "steps": 0,
+  "runs": [
+   {
+    "seed": 1,
+    "counter": 519,
+    "sha256": "5f544cbb681d2ae952a5c5e12d05eb2f62e9f6411f33b9f3fe256925e75e5186"
+   },
+   {
+    "seed": 777,
+    "counter": 509,
+    "sha256": "00213c3405b927bf638128d65957a137041b678a3a512e287d98946d9f5cf0ba"
+   },
+   {
+    "seed": 2147483647,
+    "counter": 506,
+    "sha256": "1b320908d94bc01e8da7ec6eadc772c4ce45b5ca33d0470650a75a979ea05697"
+   }
+  ]
+ },
+ {
+  "name": "GoToGradient",
+  "size": [
+   40,
+   40,
+   1
+  ],
+  "steps": 600,
+  "runs": [
+   {
+    "seed": 1,
+    "counter": 600,
+    "sha256": "e92ef5bf03445e301a352322844ccbb7f9d953d1e3ab32f8e9f3058d3c185f6c"
+   },
+   {
+    "seed": 777,
+    "counter": 600,
+    "sha256": "7b62540836b1b22b3cb9d7c1ec74e7a378b17fb371b481916b5d0b29c4b2ff53"
+   },
+   {
+    "seed": 2147483647,
+    "counter": 600,
+    "sha256": "4e8bde331a8578cb8e6f270d5db468c850669903d2208786c00b4b5e0a1dc185"
+   }
+  ]
+ },
+ {
+  "name": "BasicPartitioning",
+  "size": [
+   40,
+   40,
+   1
+  ],
+  "steps": 1000,
+  "runs": [
+   {
+    "seed": 1,
+    "counter": 939,
+    "sha256": "c9e966a6d0f0e008939369dbf7ff9de3abf648602db53179a45e744d83c193af"
+   },
+   {
+    "seed": 777,
+    "counter": 967,
+    "sha256": "a9c99c5e219f87ad87cb0a3cc2584058ed875ea3a31173acff9d0371e29b4720"
+   },
+   {
+    "seed": 2147483647,
+    "counter": 979,
+    "sha256": "c0513ccf5b09124e22ba8396cb1de7d8d534238620017b4815ecc461a1d8000a"
+   }
+  ]
+ },
+ {
+  "name": "BiasedGrowth",
+  "size": [
+   40,
+   40,
+   1
+  ],
+  "steps": 600,
+  "runs": [
+   {
+    "seed": 1,
+    "counter": 600,
+    "sha256": "768e89ed4d30abb452a455f1ed92647acd11ad271056977cc8bc5cc1427b4ad9"
+   },
+   {
+    "seed": 777,
+    "counter": 600,
+    "sha256": "82ac45fcceebd3473c71106967998ea7e648d93cb69524275379a098a5aa75ad"
+   },
+   {
+    "seed": 2147483647,
+    "counter": 600,
+    "sha256": "73af2695f88f9ef56b671c58af059c8bf904d345a4e0a34b3fdea9b89eb9d97c"
+   }
+  ]
+ },
+ {
+  "name": "RegularPath",
+  "size": [
+   30,
+   30,
+   1
+  ],
+  "steps": 600,
+  "runs": [
+   {
+    "seed": 1,
+    "counter": 77,
+    "sha256": "25a0a4b72a038fb985d434c2dc60ae08bbc6d8dfae84e43faf0a840c4a1f46e2"
+   },
+   {
+    "seed": 777,
+    "counter": 151,
+    "sha256": "82a5a494ec02b59dd1be4f13825d4ac119c3101e13a577d6ca78a2cebeb82117"
+   },
+   {
+    "seed": 2147483647,
+    "counter": 131,
+    "sha256": "40505615b747092c8ad790fd9b32280d0b4c1560b8c825b78d428f99f43b7089"
+   }
+  ]
+ },
+ {
+  "name": "SelfAvoidingWalk",
+  "size": [
+   10,
+   10,
+   10
+  ],
+  "steps": 600,
+  "runs": [
+   {
+    "seed": 1,
+    "counter": 45,
+    "sha256": "461e10bf1b237b0c5cebdce52ef62f5ed51ded6ad55a0e7c6d53220183209232"
+   },
+   {
+    "seed": 777,
+    "counter": 159,
+    "sha256": "35b73de5e788d0b21e8828c3fe2e2db2ac676a0842f19c7d5b259bcab02ac607"
+   },
+   {
+    "seed": 2147483647,
+    "counter": 286,
+    "sha256": "f82b0203ea9ced09e74be118fb72eaf5c7860f3a25582758ceed6b629cf942e1"
+   }
+  ]
+ },
+ {
+  "name": "BernoulliPercolation",
+  "size": [
+   40,
+   40,
+   1
+  ],
+  "steps": 600,
+  "runs": [
+   {
+    "seed": 1,
+    "counter": 27,
+    "sha256": "592317ff9bdc2158bc809e53096a8588c0be35ba1d19c6297923b54522ed1f20"
+   },
+   {
+    "seed": 777,
+    "counter": 26,
+    "sha256": "de0df21017b9c50a321a4b5304085d12d46b0b13c7b802a2388f7bf87859e32f"
+   },
+   {
+    "seed": 2147483647,
+    "counter": 25,
+    "sha256": "fd60b98f83f1fb9819195509d26a93f3f44847bb9b49b0e0549a89b98f21a62a"
+   }
+  ]
+ }
+]

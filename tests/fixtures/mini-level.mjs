@@ -1,5 +1,5 @@
 // A hand-built Level that honours the full SPEC contract: 20 x 16 m house (6 rooms + shed), yard, 11 doors,
-// 8 windows, 16 hiding spots. Used wherever a test wants a known map instead of a generated one.
+// 8 windows, 17 hiding spots. Used wherever a test wants a known map instead of a generated one.
 //   import { miniLevel } from './fixtures/mini-level.mjs';  const level = miniLevel();
 import {
   CELL, GRID, WORLD, WALL_H, DOOR_H, SILL_H, WINDOW_TOP, FENCE_H, HEDGE_H, PROPS, FLOOR, STRUCT,

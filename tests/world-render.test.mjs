@@ -1,0 +1,97 @@
+// Structure checks of the rendered world without a GPU: budgets, damage tags, light grid, disposal.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from '../public/vendor/three.module.min.js';
+import { buildWorld } from '../public/js/render/world.js';
+import { PROP_MODELS, buildProps } from '../public/js/render/props.js';
+import { Geo, STRIDE } from '../public/js/render/world-geo.js';
+import { applyLightGrid } from '../public/js/render/lighting.js';
+import { generateLevel } from '../public/js/shared/level.js';
+import { getBreakables, breakDistance } from '../public/js/shared/breakables.js';
+import { PROPS, DAMAGE, WORLD } from '../public/js/shared/constants.js';
+import { miniLevel } from './fixtures/mini-level.mjs';
+
+const meshes = w => { const out = []; w.group.traverse(o => { if (o.isMesh && o.visible) out.push(o); }); return out; };
+const triangles = m => (m.geometry.index?.count ?? m.geometry.attributes.position.count) / 3 * (m.isInstancedMesh ? m.count : m.geometry.instanceCount !== undefined && Number.isFinite(m.geometry.instanceCount) ? m.geometry.instanceCount : 1);
+const total = w => meshes(w).reduce((s, m) => s + triangles(m), 0);
+const finite = m => { const a = m.geometry.attributes.position, v = a.isInterleavedBufferAttribute ? a.data.array : a.array; return v.every(Number.isFinite); };
+
+test('every prop in the catalogue has a model that fits its footprint', () => {
+  assert.deepEqual([...PROP_MODELS].sort(), Object.keys(PROPS).sort());
+  const damage = { use() {}, tag: () => 0, prop: [] };
+  for (const type of Object.keys(PROPS)) for (const rot of [0, 1]) {
+    const g = new Geo(), p = { id: 0, type, x: 10, z: 12, rot, spot: PROPS[type].spot ? 0 : -1 };
+    buildProps({ seed: 1, size: 80, props: [p], roomId: new Int16Array(6400).fill(-1), rooms: [] }, { g, glow: new Geo(), halo() {}, damage, material: null });
+    if (type === 'tree') continue;                 // crowns may spread
+    const w = (rot ? PROPS[type].d : PROPS[type].w) / 2 + 0.08, d = (rot ? PROPS[type].w : PROPS[type].d) / 2 + 0.08;
+    for (let i = 0; i < g.n; i++) {
+      const x = g.v[i * STRIDE] - 10, z = g.v[i * STRIDE + 2] - 12;
+      assert.ok(Math.abs(x) <= w && Math.abs(z) <= d, `${type} rot ${rot} sticks out: ${x.toFixed(2)}, ${z.toFixed(2)}`);
+    }
+  }
+});
+
+test('generated levels stay inside the render budget', () => {
+  for (const seed of [1, 2, 3]) for (const quality of ['high', 'low']) {
+    const w = buildWorld(THREE, generateLevel(seed), quality), t = total(w);
+    assert.ok(meshes(w).length < 60, `${meshes(w).length} meshes`);
+    assert.ok(t < (quality === 'high' ? 400000 : 260000), `seed ${seed} ${quality}: ${t} triangles`);
+    for (const m of meshes(w)) assert.ok(finite(m), 'finite positions');
+    w.dispose();
+  }
+});
+
+test('destruction: tags follow pieces, debris settles, state can be reset', () => {
+  const level = miniLevel(), w = buildWorld(THREE, level, 'high'), pieces = getBreakables(level), damage = new Uint8Array(pieces.length), before = meshes(w).length;
+  w.setDamage(null); w.setDamage(damage);
+  assert.equal(meshes(w).length, before, 'an intact map adds nothing');
+  const at = { x: 16, z: 18.5 };
+  for (const p of pieces) if (breakDistance(p, at.x, at.z) < 5) damage[p.id] = DAMAGE.BROKEN;
+  w.setDamage(damage, at); w.setDamage(damage, at);
+  for (let i = 0; i < 200; i++) w.update(1 / 60, 0, { doors: level.doors.map(() => true), camera: { position: { x: 16, y: 2, z: 20 } }, focus: at });
+  const ruined = total(w);
+  assert.ok(meshes(w).length > before && ruined > 0);
+  for (const m of meshes(w)) if (m.isInstancedMesh) assert.ok(m.instanceMatrix.array.slice(0, m.count * 16).every(Number.isFinite));
+  // the lit room lost its roof, so it now sees the sky
+  const sky = w.lightGrid.sample(at.x, at.z).sky;
+  assert.ok(sky > 0.95, `sky ${sky}`);
+  w.setDamage(new Uint8Array(pieces.length));
+  assert.equal(meshes(w).length, before, 'reset removes rubble and ruins');
+  assert.ok(w.lightGrid.sample(at.x, at.z).sky < 0.5);
+  w.dispose();
+});
+
+test('light grid: rooms are lit, walls keep light in, edges are safe', () => {
+  const level = miniLevel(), w = buildWorld(THREE, level, 'low'), lum = (x, z) => { const s = w.lightGrid.sample(x, z); return s.r * 0.3 + s.g * 0.6 + s.b * 0.1; };
+  let dark = 0, cells = 0;
+  for (let i = 0; i < 6400; i++) if (level.roomId[i] >= 0) { cells++; if (lum((i % 80 + 0.5) / 2, (Math.floor(i / 80) + 0.5) / 2) < 0.35) dark++; }
+  assert.ok(dark / cells < 0.02, `${dark} of ${cells} indoor cells are dark`);
+  assert.ok(w.lightGrid.data.every(Number.isFinite));
+  for (const [x, z] of [[-5, -5], [0, 0], [WORLD, WORLD], [99, 3]]) assert.ok(Number.isFinite(lum(x, z)));
+  assert.equal(w.lightGrid.sample(4, 20).sky, 1);
+  w.dispose();
+});
+
+test('applyLightGrid keeps an existing onBeforeCompile and tolerates a missing grid', () => {
+  const w = buildWorld(THREE, miniLevel(), 'low'), m = new THREE.MeshStandardMaterial();
+  let called = 0;
+  m.onBeforeCompile = () => { called++; };
+  assert.equal(applyLightGrid(m, null), m);
+  applyLightGrid(m, w.lightGrid);
+  const shader = { uniforms: {}, vertexShader: 'void main(){\n#include <project_vertex>\n}', fragmentShader: 'void main(){\n#include <lights_fragment_begin>\n}' };
+  m.onBeforeCompile(shader, null);
+  assert.equal(called, 1);
+  assert.ok(shader.uniforms.uLgRadiance.value && shader.fragmentShader.includes('uLgShape'));
+  assert.match(m.customProgramCacheKey(), /lightgrid/);
+  w.dispose();
+});
+
+test('dispose releases every geometry, material and texture', () => {
+  const w = buildWorld(THREE, miniLevel(), 'high'), alive = new Set();
+  w.group.traverse(o => {
+    for (const r of [o.geometry, o.material, o.isInstancedMesh ? o : null, o.customDepthMaterial]) if (r && !alive.has(r)) { alive.add(r); r.addEventListener('dispose', () => alive.delete(r)); }
+  });
+  for (const t of [w.lightGrid.texture, w.lightGrid.shape]) { alive.add(t); t.addEventListener('dispose', () => alive.delete(t)); }
+  w.dispose();
+  assert.deepEqual([...alive].map(r => r.type ?? r.constructor.name), []);
+});

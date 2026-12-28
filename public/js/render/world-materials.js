@@ -1,0 +1,129 @@
+// The handful of materials of the static world. `time` is one shared uniform object driving wind, water and flicker.
+import * as THREE from '../../vendor/three.module.min.js';
+import { LAYER, LAYER_SIZE, createSurfaceTexture, createGlowTexture } from './world-textures.js';
+import { applyLightGrid, MOON_DIR, NIGHT } from './lighting.js';
+import { applyDamage } from './world-damage.js';
+
+const WIND = `
+#include <begin_vertex>
+vSurf = aSurf.xyz;
+#ifdef GROUND
+  vBlend = aSurf.w;
+#else
+{
+  vec3 wP = transformed;
+  #ifdef USE_INSTANCING
+    wP = (instanceMatrix * vec4(wP, 1.0)).xyz;
+  #endif
+  float wK = uTime * 1.7 + wP.x * 0.9 + wP.z * 0.7, wA = aSurf.w * (0.7 + 0.5 * sin(uTime * 0.37 + wP.x * 0.12));
+  transformed += wA * vec3(sin(wK) + 0.4 * sin(wK * 2.7 + wP.y), 0.25 * sin(wK * 1.6), cos(wK * 0.8 + 1.0));
+}
+#endif`;
+const SAMPLE = `
+#ifdef GROUND
+  vec3 gGrass = texture(uSurf, vSurf).rgb, gPath = texture(uSurf, vec3(vSurf.xy * ${(LAYER_SIZE[LAYER.GRASS] / LAYER_SIZE[LAYER.PATH]).toFixed(1)}, ${LAYER.PATH}.0)).rgb;
+  // stones win over grass first, so blades creep in between them along the edges of the path
+  float gMix = smoothstep(0.42, 0.62, vBlend + (gPath.r - 0.35) * 0.55 * step(0.001, vBlend));
+  diffuseColor.rgb = diffuse * mix(vColor * gGrass, vec3(0.62, 0.53, 0.43) * gPath, gMix);
+#else
+  diffuseColor.rgb *= texture(uSurf, vSurf).rgb;
+#endif`;
+
+/** variant: '' | 'GROUND' (grass/path blend) | 'GRASS' (two-sided blades lit as if facing up). */
+function surface(texture, time, damage, grid, low, variant = '') {
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: variant === 'GRASS' ? THREE.DoubleSide : THREE.FrontSide });
+  if (variant) m.defines = { [variant]: '' };
+  m.onBeforeCompile = shader => {
+    shader.uniforms.uSurf = { value: texture }; shader.uniforms.uTime = time;
+    shader.vertexShader = 'attribute vec4 aSurf;\nvarying vec3 vSurf;\nuniform float uTime;\n#ifdef GROUND\nvarying float vBlend;\n#endif\n'
+      + shader.vertexShader.replace('#include <begin_vertex>', WIND);
+    shader.fragmentShader = 'uniform sampler2DArray uSurf;\nvarying vec3 vSurf;\n#ifdef GROUND\nvarying float vBlend;\n#endif\n'
+      + shader.fragmentShader.replace('#include <map_fragment>', SAMPLE)
+        .replace('#include <color_fragment>', variant === 'GROUND' ? '' : '#include <color_fragment>')
+        .replace('#include <normal_fragment_begin>', variant === 'GRASS' ? 'vec3 normal = normalize(vNormal);\nvec3 nonPerturbedNormal = normal;' : '#include <normal_fragment_begin>');
+  };
+  m.customProgramCacheKey = () => `surface${variant}`;
+  if (!variant) applyDamage(m, damage, { cracks: true });
+  return grid ? applyLightGrid(m, grid, { cutMoon: low }) : m;
+}
+
+export function createMaterials(quality, grid, time, damage) {
+  const low = quality === 'low', texture = createSurfaceTexture(low ? 128 : 256), glowMap = createGlowTexture();
+  const glass = new THREE.MeshPhongMaterial({ color: '#7fa6d8', vertexColors: true, specular: '#dfe9ff', shininess: 90, transparent: true, opacity: 0.3, depthWrite: false });
+  const mats = {
+    surface: surface(texture, time, damage, grid, low),
+    ground: surface(texture, time, damage, grid, low, 'GROUND'),
+    grass: surface(texture, time, damage, grid, low, 'GRASS'),
+    roof: surface(texture, time, damage, null, low),         // lies above the light grid: moon and sky only
+    shedRoof: surface(texture, time, damage, null, low),
+    glow: applyDamage(new THREE.MeshBasicMaterial({ vertexColors: true }), damage),
+    depth: applyDamage(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), damage),      // shadow pass of the static meshes
+    glass: applyDamage(glass, damage), water: water(time, grid), halo: halo(time, glowMap, damage),
+  };
+  return { ...mats, dispose() { for (const m of Object.values(mats)) m.dispose(); texture.dispose(); glowMap.dispose(); } };
+}
+
+function water(time, grid) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, fog: true,
+    uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...grid.uniforms, uTime: time, uMoon: { value: MOON_DIR }, uSky: { value: new THREE.Color(NIGHT.fog) } },
+    vertexShader: `varying vec3 vP;
+#include <fog_pars_vertex>
+void main() { vec4 w = modelMatrix * vec4(position, 1.0); vP = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
+#include <fog_vertex>
+}`,
+    fragmentShader: `varying vec3 vP; uniform float uTime; uniform vec3 uMoon, uSky; uniform sampler2D uLgRadiance;
+#include <common>
+#include <fog_pars_fragment>
+float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), f.x), f.y); }
+float h(vec2 p) { return noise(p * 1.7 + uTime * vec2(0.22, 0.13)) + 0.5 * noise(p * 4.1 - uTime * vec2(0.3, 0.24)) + 0.22 * noise(p * 9.0 + uTime * vec2(-0.5, 0.6)); }
+void main() {
+  float c = h(vP.xz), e = 0.06;
+  vec3 n = normalize(vec3(c - h(vP.xz + vec2(e, 0.0)), 0.85, c - h(vP.xz + vec2(0.0, e))));
+  vec3 v = normalize(cameraPosition - vP), r = reflect(-v, n);
+  float f = 0.06 + 0.94 * pow(1.0 - max(dot(v, n), 0.0), 4.0), m = max(dot(r, uMoon), 0.0);
+  vec3 lamp = texture2D(uLgRadiance, vP.xz / 40.0).rgb;
+  vec3 col = vec3(0.012, 0.05, 0.075) + lamp * vec3(0.02, 0.035, 0.04) + f * (uSky * 2.4 + lamp * 0.12) + vec3(0.8, 0.88, 1.0) * (pow(m, 260.0) * 3.0 + pow(m, 24.0) * 0.12);
+  gl_FragColor = vec4(col, 0.66 + 0.3 * f);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}`,
+  });
+}
+
+/** Camera-facing additive glows; aWander = (roaming radius of a firefly or 0, damage tag). */
+function halo(time, map, damage) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime: time, uMap: { value: map }, ...damage.uniforms },
+    vertexShader: `attribute vec4 aAt; attribute vec3 aColor; attribute vec2 aWander; uniform sampler2D uDamage; uniform float uTime; varying vec2 vUv; varying vec3 vC;
+void main() {
+  float s = aAt.x * 7.1 + aAt.z * 3.3, t = uTime * 0.4 + s;
+  vec3 p = aAt.xyz + aWander.x * vec3(sin(t) + 0.5 * sin(t * 2.3), 0.35 * sin(t * 1.7), cos(t * 0.8) + 0.5 * sin(t * 1.9));
+  float k = aWander.x > 0.0 ? pow(max(0.0, sin(uTime * 1.3 + s * 5.0)), 2.0) : 0.93 + 0.07 * sin(uTime * 7.0 + s) * sin(uTime * 4.3 + s * 2.0);
+  vC = aColor * k; vUv = position.xy + 0.5;
+  vec4 mv = viewMatrix * vec4(p, 1.0); mv.xy += position.xy * aAt.w; mv.z += min(0.3, aAt.w * 0.5);
+  gl_Position = projectionMatrix * mv;
+  int d = int(aWander.y + 0.5); if (d > 0 && texelFetch(uDamage, ivec2(d % 64, d / 64), 0).r > 0.75) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}`,
+    fragmentShader: `uniform sampler2D uMap; varying vec2 vUv; varying vec3 vC;
+void main() { gl_FragColor = vec4(vC * texture2D(uMap, vUv).r, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+  });
+}
+export function buildHalos(list, material) {
+  const g = new THREE.InstancedBufferGeometry(), n = list.length;
+  g.setAttribute('position', new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  g.setAttribute('aAt', new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap(h => [h.x, h.y, h.z, h.size])), 4));
+  g.setAttribute('aColor', new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap(h => h.color)), 3));
+  g.setAttribute('aWander', new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap(h => [h.wander ?? 0, h.tag ?? 0])), 2));
+  g.instanceCount = n;
+  const mesh = new THREE.Mesh(g, material);
+  mesh.frustumCulled = false; mesh.renderOrder = 5;
+  return mesh;
+}

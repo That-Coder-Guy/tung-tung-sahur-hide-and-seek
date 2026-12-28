@@ -1,0 +1,207 @@
+// Every sound in the game, synthesised with WebAudio. Positions are resolved by hand (pan + distance + a
+// lowpass behind walls), which is cheaper than PannerNodes and lets the level geometry muffle things.
+import { FLOOR, clamp } from './shared/constants.js';
+
+const REF = 2.2;                                             // metres at which a sound has full level
+
+export class AudioEngine {
+  constructor(settings) {
+    this.settings = settings;                                // live object: { volume }
+    this.ctx = null;
+    this.ear = { x: 0, y: 1.5, z: 0, yaw: 0 };
+    this.occluded = () => false;                             // (from, to) => bool, set by the game
+    this.nextHeart = this.nextPulse = this.nextCricket = 0;
+    this.pulseStep = 0;
+  }
+
+  /** Call from a click or key press. Safe to call repeatedly. */
+  unlock() {
+    try {
+      if (!this.ctx) this.build(new (window.AudioContext ?? window.webkitAudioContext)({ latencyHint: 'interactive' }));
+      if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+    } catch { this.ctx = null; }                              // no audio device: the game stays silent
+  }
+
+  build(ctx) {
+    this.ctx = ctx;
+    const squash = new DynamicsCompressorNode(ctx, { threshold: -14, ratio: 5, attack: 0.003, release: 0.18 });
+    this.master = new GainNode(ctx, { gain: this.settings.volume });
+    this.master.connect(squash).connect(ctx.destination);
+    this.sfx = new GainNode(ctx, { gain: 1 }); this.sfx.connect(this.master);
+    this.bed = new GainNode(ctx, { gain: 0 }); this.bed.connect(this.master);
+    const n = ctx.sampleRate * 2;
+    this.noise = new AudioBuffer({ length: n, sampleRate: ctx.sampleRate });
+    const d = this.noise.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    // distant wind: slowly breathing filtered noise
+    const wind = new AudioBufferSourceNode(ctx, { buffer: this.noise, loop: true, playbackRate: 0.4 });
+    const windTone = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 260, Q: 1.5 });
+    const windLevel = new GainNode(ctx, { gain: 0.1 });
+    const breathe = new OscillatorNode(ctx, { frequency: 0.07 }), depth = new GainNode(ctx, { gain: 0.05 });
+    breathe.connect(depth).connect(windLevel.gain);
+    wind.connect(windTone).connect(windLevel).connect(this.bed);
+    wind.start(); breathe.start();
+  }
+
+  setVolume(v) { this.settings.volume = v; if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
+  suspend(yes) { if (this.ctx) (yes ? this.ctx.suspend() : this.ctx.resume()).catch(() => {}); }
+
+  /** Play a recipe. With at:{x,y,z} it is positional: full level up to `ref` metres, silent at `range`. */
+  play(name, { at, gain = 1, range = 22, ref = REF, delay = 0, ...opts } = {}) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.005 + Math.max(0, delay), out = new GainNode(this.ctx, { gain });
+    let tail = out;
+    if (at) {
+      const dx = at.x - this.ear.x, dz = at.z - this.ear.z, dist = Math.hypot(dx, dz, (at.y ?? 1) - this.ear.y);
+      if (dist > range) return;
+      const fade = (ref / Math.max(ref, dist)) * (1 - dist / range) ** 0.6, muffled = dist > 1.2 && this.occluded(this.ear, { x: at.x, y: at.y ?? 1, z: at.z });
+      out.gain.value = gain * fade * (muffled ? 0.7 : 1);
+      const side = dist < 0.3 ? 0 : (dx * Math.cos(this.ear.yaw) - dz * Math.sin(this.ear.yaw)) / dist;
+      const tone = new BiquadFilterNode(this.ctx, { type: 'lowpass', frequency: muffled ? 750 : clamp(16000 - dist * 420, 3000, 16000) });
+      tail = out.connect(tone).connect(new StereoPannerNode(this.ctx, { pan: clamp(side * 0.85, -1, 1) }));
+    }
+    tail.connect(this.sfx);
+    RECIPES[name](this, out, t, opts);
+  }
+
+  // --- building blocks ---
+  /** Oscillator with a pluck envelope and optional pitch glide. */
+  tone(out, t, { type = 'sine', f, f2 = f, dur, gain = 1, attack = 0.002, glide = dur }) {
+    const o = new OscillatorNode(this.ctx, { type, frequency: f }), g = new GainNode(this.ctx, { gain: 0 });
+    if (f2 !== f) { o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f2, t + glide); }
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.02);
+    return { o, g };
+  }
+  /** Filtered noise burst, filter sweeping f -> f2. */
+  hiss(out, t, { type = 'bandpass', f, f2 = f, q = 1, dur, gain = 1, attack = 0.002 }) {
+    const s = new AudioBufferSourceNode(this.ctx, { buffer: this.noise, loop: true }), b = new BiquadFilterNode(this.ctx, { type, frequency: f, Q: q }), g = new GainNode(this.ctx, { gain: 0 });
+    if (f2 !== f) { b.frequency.setValueAtTime(f, t); b.frequency.exponentialRampToValueAtTime(f2, t + dur); }
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(b).connect(g).connect(out); s.start(t, Math.random() * 1.5); s.stop(t + dur + 0.02);
+  }
+  /** Sung vowel: a buzzy source through moving formants. keys = [[time, pitch, formant1, formant2, level], ...] */
+  voice(out, t, keys, { type = 'sawtooth', gain = 1, vibrato = 0 } = {}) {
+    const { ctx } = this, end = keys.at(-1)[0], src = new OscillatorNode(ctx, { type }), level = new GainNode(ctx, { gain: 0 });
+    const f1 = new BiquadFilterNode(ctx, { type: 'bandpass', Q: 5 }), f2 = new BiquadFilterNode(ctx, { type: 'bandpass', Q: 8 }), g2 = new GainNode(ctx, { gain: 0.6 });
+    keys.forEach(([at, pitch, a, b, v], i) => {
+      for (const [param, value] of [[src.frequency, pitch], [f1.frequency, a], [f2.frequency, b], [level.gain, v * gain]]) param[i ? 'linearRampToValueAtTime' : 'setValueAtTime'](value, t + at);
+    });
+    if (vibrato) { const lfo = new OscillatorNode(ctx, { frequency: 5.5 }), d = new GainNode(ctx, { gain: vibrato }); lfo.connect(d).connect(src.frequency); lfo.start(t); lfo.stop(t + end); }
+    src.connect(f1).connect(level); src.connect(f2).connect(g2).connect(level); level.connect(out);
+    src.start(t); src.stop(t + end + 0.05);
+  }
+
+  /** Continuous layers. mood = { outdoors 0..1, danger 0..1, final: bool, playing: bool } */
+  update(mood) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    this.bed.gain.setTargetAtTime(0.25 + 0.75 * mood.outdoors, t, 0.4);
+    if (t > this.nextCricket) {                               // two or three chirps, then a pause
+      const f = 3900 + Math.random() * 900, pan = Math.random() * 1.6 - 0.8, out = new GainNode(this.ctx, { gain: 0.028 + 0.02 * Math.random() });
+      out.connect(new StereoPannerNode(this.ctx, { pan })).connect(this.bed);
+      const chirps = 2 + (Math.random() * 3 | 0);
+      for (let c = 0; c < chirps; c++) for (let p = 0; p < 4; p++) this.tone(out, t + c * 0.26 + p * 0.026, { f, dur: 0.022, attack: 0.006 });
+      this.nextCricket = t + chirps * 0.26 + 0.2 + Math.random() * 1.3;
+    }
+    if (mood.danger > 0.02 && t > this.nextHeart) {
+      const k = mood.danger, out = this.sfx;
+      this.tone(out, t, { f: 62, f2: 40, dur: 0.16, gain: 0.25 + 0.65 * k });
+      this.tone(out, t + 0.17, { f: 54, f2: 36, dur: 0.18, gain: 0.18 + 0.45 * k });
+      if (k > 0.45) RECIPES.tung(this, out, t + 0.34, { pitch: 0.62, level: (k - 0.45) * 0.5 });
+      this.nextHeart = t + 1.15 - 0.6 * k;
+    }
+    if (mood.final && t > this.nextPulse) {                    // 144 bpm eighths, a minor second leaning on the root
+      const step = this.pulseStep++ % 16, root = step < 8 ? 73.4 : 77.8;
+      this.tone(this.sfx, t, { type: 'triangle', f: root * (step % 4 === 2 ? 2 : 1), dur: 0.19, gain: step % 4 ? 0.16 : 0.3 });
+      if (step % 4 === 0) this.hiss(this.sfx, t, { type: 'highpass', f: 5200, dur: 0.05, gain: 0.05 });
+      if (step === 12 || step === 14) RECIPES.tung(this, this.sfx, t, { pitch: 1.3, level: 0.16 });
+      this.nextPulse = t + 60 / 144 / 2;
+    }
+  }
+}
+
+const STEP_TONE = { [FLOOR.GRASS]: [1100, 0.5, 0.09], [FLOOR.PATH]: [2100, 0.7, 0.06], [FLOOR.PATIO]: [1700, 0.7, 0.05], [FLOOR.WATER]: [700, 1.1, 0.2], [FLOOR.WOOD]: [420, 1, 0.07], [FLOOR.TILE]: [2600, 0.6, 0.035], [FLOOR.CARPET]: [300, 0.7, 0.07], [FLOOR.CONCRETE]: [1500, 0.6, 0.04] };
+// hollow log: inharmonic partials that die quickly over a longer round body
+const TUNG = [[1, 1, 0.34], [2.42, 0.42, 0.13], [4.05, 0.2, 0.06]];
+
+const RECIPES = {
+  tung(a, out, t, { pitch = 1, level = 1 }) {
+    for (const [ratio, gain, dur] of TUNG) a.tone(out, t, { f: 236 * pitch * ratio * 1.06, f2: 236 * pitch * ratio, glide: 0.05, dur, gain: gain * 0.8 * level });
+    a.hiss(out, t, { f: 1500 * pitch, q: 2, dur: 0.03, gain: 0.9 * level });
+    a.hiss(out, t, { f: 480 * pitch, q: 9, dur: 0.16, gain: 1.1 * level });
+  },
+  /** One "tung" per beat, then a low sung "sahuuur". */
+  call(a, out, t, { beat = 0.52, skip = 0 }) {
+    for (let i = 0; i < 3; i++) if (i * beat >= skip - 0.05) { RECIPES.tung(a, out, t + Math.max(0, i * beat - skip), { pitch: [1, 1, 0.84][i], level: 1.25 }); }
+    const v = t + Math.max(0, 2 * beat + 0.24 - skip);
+    a.hiss(out, v, { type: 'highpass', f: 5200, dur: 0.17, gain: 0.16, attack: 0.05 });
+    a.voice(out, v + 0.1, [[0, 98, 700, 1150, 0], [0.07, 104, 760, 1200, 1], [0.27, 106, 740, 1150, 0.9], [0.35, 104, 420, 900, 0.35], [0.45, 112, 330, 720, 1], [0.95, 92, 310, 680, 0.85], [1.35, 72, 420, 1100, 0]], { gain: 1.3, vibrato: 3 });
+  },
+  whoosh(a, out, t) {
+    a.hiss(out, t + 0.05, { f: 260, f2: 1500, q: 1.4, dur: 0.24, gain: 0.9, attack: 0.12 });
+    a.hiss(out, t + 0.17, { f: 1300, f2: 320, q: 1.2, dur: 0.2, gain: 0.5, attack: 0.03 });
+  },
+  crack(a, out, t) {
+    a.hiss(out, t, { type: 'highpass', f: 1800, dur: 0.05, gain: 1 });
+    a.tone(out, t, { f: 150, f2: 48, dur: 0.24, gain: 1.1 });
+    RECIPES.tung(a, out, t, { pitch: 1.5, level: 1 });
+    a.tone(out, t + 0.12, { type: 'triangle', f: 760, f2: 250, dur: 0.4, gain: 0.25, attack: 0.02 });   // comic falling "bonk"
+  },
+  /** What the bat does to things. kind: wall | window | door | hedge | prop | roof. */
+  smash(a, out, t, { kind = 'prop' }) {
+    if (kind === 'hedge') return RECIPES.rustle(a, out, t);
+    const stone = kind === 'wall' || kind === 'roof';
+    a.tone(out, t, { f: stone ? 95 : 150, f2: stone ? 36 : 62, dur: stone ? 0.4 : 0.25, gain: 1 });
+    a.hiss(out, t, { type: 'lowpass', f: stone ? 1500 : 3200, f2: 260, dur: stone ? 0.55 : 0.28, gain: 1 });
+    for (let i = 0; i < 7; i++) {                              // pieces landing
+      const at = t + 0.08 + i * 0.055 + Math.random() * 0.05;
+      if (kind === 'window') a.tone(out, at - 0.06, { f: 2300 + Math.random() * 3800, dur: 0.16, gain: 0.2 });
+      else a.hiss(out, at, { f: stone ? 500 + Math.random() * 700 : 1100 + Math.random() * 900, q: 5, dur: 0.05, gain: 0.7 - i * 0.07 });
+    }
+  },
+  leap(a, out, t) {
+    a.hiss(out, t, { f: 180, f2: 1900, q: 1.2, dur: 0.85, gain: 0.8, attack: 0.6 });
+    a.voice(out, t, [[0, 85, 500, 900, 0], [0.12, 95, 620, 1000, 0.8], [0.7, 190, 800, 1300, 1], [0.86, 210, 850, 1400, 0]], { gain: 1.2, vibrato: 5 });
+  },
+  boom(a, out, t) {
+    a.tone(out, t, { f: 82, f2: 24, dur: 1.3, gain: 1.6 });
+    a.hiss(out, t, { type: 'lowpass', f: 2600, f2: 90, dur: 1.4, gain: 1.4 });
+    RECIPES.tung(a, out, t, { pitch: 0.5, level: 1.6 });
+    for (let i = 0; i < 14; i++) a.hiss(out, t + 0.15 + i * 0.07 + Math.random() * 0.06, { f: 300 + Math.random() * 1500, q: 4, dur: 0.07, gain: 0.8 - i * 0.045 });
+  },
+  oof(a, out, t) { a.voice(out, t, [[0, 420, 600, 1000, 0], [0.03, 430, 600, 1000, 1], [0.2, 220, 350, 800, 0]], { type: 'triangle', gain: 2 }); a.tone(out, t, { f: 140, f2: 50, dur: 0.2, gain: 0.8 }); },
+  charged(a, out, t) { [220, 330, 440, 660].forEach((f, i) => RECIPES.bell(a, out, t + i * 0.07, { f, level: 0.9 })); },
+  knock(a, out, t) { RECIPES.tung(a, out, t, { pitch: 0.75, level: 0.6 }); a.hiss(out, t, { f: 900, q: 1, dur: 0.12, gain: 0.5 }); },
+  step(a, out, t, { floor = FLOOR.GRASS, heavy = false }) {
+    const [f, q, dur] = STEP_TONE[floor] ?? STEP_TONE[0], jitter = 0.88 + Math.random() * 0.24;
+    a.hiss(out, t, { f: f * jitter * (heavy ? 0.65 : 1), q, dur: dur * (heavy ? 1.5 : 1), gain: 1.4 });
+    if (heavy) RECIPES.tung(a, out, t, { pitch: 0.42 * jitter, level: 0.8 });
+    else if (floor === FLOOR.WOOD) a.tone(out, t, { f: 170 * jitter, f2: 95, dur: 0.07, gain: 0.7 });
+    if (floor === FLOOR.WATER) a.hiss(out, t + 0.04, { f: 900, f2: 2200, q: 2, dur: 0.2, gain: 0.9 });
+  },
+  land(a, out, t) { a.tone(out, t, { f: 120, f2: 55, dur: 0.14, gain: 0.8 }); a.hiss(out, t, { f: 500, dur: 0.1, gain: 0.5 }); },
+  jump(a, out, t) { a.tone(out, t, { type: 'triangle', f: 330, f2: 560, dur: 0.12, gain: 0.3, attack: 0.02 }); },
+  door(a, out, t, { open = true }) {
+    const f = open ? [140, 230] : [230, 120];
+    a.voice(out, t, [[0, f[0], 900, 1900, 0], [0.04, f[0], 900, 1900, 0.5], [0.16, (f[0] + f[1]) / 2 * 1.2, 1200, 2300, 0.28], [0.3, f[1], 1000, 2100, 0.45], [0.36, f[1], 1000, 2100, 0]], { gain: 1.3 });
+    if (!open) { a.tone(out, t + 0.3, { f: 120, f2: 60, dur: 0.16, gain: 0.45 }); a.hiss(out, t + 0.3, { f: 700, dur: 0.06, gain: 0.7 }); }
+    else a.hiss(out, t, { f: 2200, q: 3, dur: 0.03, gain: 0.6 });
+  },
+  rustle(a, out, t) { for (let i = 0; i < 6; i++) a.hiss(out, t + i * 0.075 + Math.random() * 0.04, { f: 2600 + Math.random() * 2600, q: 1.2, dur: 0.05 + Math.random() * 0.07, gain: 0.2 + Math.random() * 0.3, attack: 0.015 }); },
+  cough(a, out, t) {
+    for (const [at, k] of [[0, 1], [0.24, 0.8]]) {
+      a.hiss(out, t + at, { f: 1300, f2: 700, q: 1.2, dur: 0.13, gain: 0.8 * k, attack: 0.008 });
+      a.voice(out, t + at, [[0, 330, 800, 1500, 0], [0.02, 320, 800, 1500, 1], [0.13, 210, 600, 1200, 0]], { gain: 0.9 * k });
+    }
+  },
+  giggle(a, out, t) { [0, 0.12, 0.24, 0.36, 0.5].forEach((at, i) => a.voice(out, t + at, [[0, 520 + i * 26, 500, 2300, 0], [0.03, 600 + (i % 2) * 90, 480, 2400, 1], [0.1, 480, 420, 2100, 0]], { type: 'triangle', gain: 1.4 })); },
+  answer(a, out, t) { a.voice(out, t, [[0, 420, 750, 1300, 0], [0.04, 460, 800, 1400, 1], [0.16, 520, 420, 2300, 0.8], [0.34, 610, 780, 1500, 0.9], [0.44, 560, 780, 1500, 0]], { type: 'triangle', gain: 0.8 }); },
+  tick(a, out, t) { a.hiss(out, t, { f: 3400, q: 6, dur: 0.02, gain: 3 }); },
+  alarm(a, out, t) { for (let i = 0; i < 9; i++) for (const f of [2093, 2790]) a.tone(out, t + i * 0.052, { type: 'square', f, dur: 0.05, gain: 0.13 }); },
+  click(a, out, t) { a.tone(out, t, { f: 720, f2: 540, dur: 0.06, gain: 0.5 }); a.hiss(out, t, { f: 2400, q: 2, dur: 0.02, gain: 0.7 }); },
+  alert(a, out, t) { for (const [at, f] of [[0, 311], [0.13, 293], [0.26, 220]]) a.tone(out, t + at, { type: 'triangle', f, dur: 0.3, gain: 0.4, attack: 0.01 }); },
+  bell(a, out, t, { f, level = 1 }) { for (const [r, g, d] of [[1, 1, 1.1], [2.76, 0.35, 0.5], [5.4, 0.12, 0.2]]) a.tone(out, t, { f: f * r, dur: d, gain: 0.32 * g * level }); },
+  win(a, out, t) { [392, 440, 523, 587, 784, 587, 784, 1046].forEach((f, i) => RECIPES.bell(a, out, t + i * 0.13 + (i > 4 ? 0.1 : 0), { f, level: 0.6 })); RECIPES.tung(a, out, t + 1.04, { pitch: 1.1 }); },
+  lose(a, out, t) { [523, 466, 392, 311, 262].forEach((f, i) => RECIPES.bell(a, out, t + i * 0.2, { f: f / 2, level: 0.7 })); for (let i = 0; i < 3; i++) RECIPES.tung(a, out, t + 1.1 + i * 0.26, { pitch: 0.7 }); },
+};

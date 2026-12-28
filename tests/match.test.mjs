@@ -1,0 +1,247 @@
+// Whole matches at high speed on generated maps: bots only, and a client that plays through a slow, lossy connection.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import { Sim, moveMods } from '../public/js/shared/sim.js';
+import { encodeSnapshot, decodeSnapshot, encodeClient, decodeClient, SNAPSHOT_MAX_BYTES, CLIENT_MAX_BYTES, MAX_ACTIONS } from '../public/js/shared/protocol.js';
+import { createActor, stepActor, makeWorld, overlaps } from '../public/js/shared/physics.js';
+import { BotBrain } from '../public/js/shared/bots.js';
+import { generateLevel } from '../public/js/shared/level.js';
+import { WORLD, ROLE, SLAM, rng } from '../public/js/shared/constants.js';
+
+const levels = new Map();                                 // the tests share maps: generating them is the slow part
+const getLevel = seed => levels.get(seed) ?? levels.set(seed, generateLevel(seed)).get(seed);
+const STEP = 33;                                          // what HostRunner uses
+const NEXT = { lobby: ['hiding'], hiding: ['seeking', 'results'], seeking: ['results'], results: ['hiding', 'lobby'] };
+const through = o => JSON.parse(JSON.stringify(o));
+
+/** Checks what must hold after every single step. */
+class Referee {
+  constructor(sim) { this.sim = sim; this.phase = sim.phase; this.eventId = sim.eventId; this.t = sim.t; this.kinds = {}; this.maxBytes = 0; this.steps = 0; this.ms = 0; }
+  step() {
+    const { sim } = this, before = performance.now();
+    sim.step(STEP);
+    this.ms += performance.now() - before;
+    this.steps++;
+    assert.ok(sim.t > this.t);
+    this.t = sim.t;
+    if (sim.phase !== this.phase) {
+      assert.ok(NEXT[this.phase].includes(sim.phase), `${this.phase} -> ${sim.phase}`);
+      this.phase = sim.phase;
+    }
+    let last = this.eventId;
+    for (const e of sim.log) {
+      if (e.id <= this.eventId) continue;
+      assert.ok(e.id > last, 'event ids increase');
+      last = e.id;
+      this.kinds[e.type] = (this.kinds[e.type] ?? 0) + 1;
+    }
+    this.eventId = sim.eventId;
+    const active = sim.phase === 'hiding' || sim.phase === 'seeking', taken = new Set();
+    if (this.round !== `${sim.seed}/${sim.phase === 'lobby'}`) { this.round = `${sim.seed}/${sim.phase === 'lobby'}`; this.damage = new Uint8Array(sim.pieces.length); }
+    assert.ok(sim.world.damage.every((d, i) => d >= this.damage[i]), 'nothing repairs itself');
+    this.damage = sim.world.damage.slice();
+    if (active) {
+      const seekers = sim.players.filter(p => p.role === 'seeker');
+      assert.deepEqual(seekers.map(p => p.id), [sim.seekerId]);
+      assert.equal(sim.players.filter(p => p.role === 'hider').length + sim.players.filter(p => p.role === 'none').length, sim.players.length - 1);
+    }
+    for (const p of sim.players) {
+      assert.ok([p.x, p.y, p.z, p.yaw, p.pitch].every(Number.isFinite), `${p.id} has a position`);
+      assert.ok(p.x > 0 && p.z > 0 && p.x < WORLD && p.z < WORLD && p.y > -0.1 && p.y < 4, `${p.id} is on the map: ${p.x} ${p.y} ${p.z}`);
+      assert.ok(p.breath >= 0 && p.breath <= 1 && p.score >= p.roundScore && Number.isInteger(p.score));
+      if (p.spot >= 0) {
+        assert.ok(!taken.has(p.spot), 'one hider per spot');
+        taken.add(p.spot);
+        assert.ok(p.status === 'alive' && p.role === 'hider' && sim.level.spots[p.spot]);
+        assert.ok(!sim.isBroken(sim.spotPiece[p.spot]), 'nobody sits in a smashed spot');
+      }
+    }
+    if (this.steps % 10 === 0) {
+      const encoded = encodeSnapshot(sim.snapshot()), size = Buffer.byteLength(JSON.stringify(encoded));
+      this.maxBytes = Math.max(this.maxBytes, size);
+      assert.ok(size <= SNAPSHOT_MAX_BYTES, `${size} bytes`);
+      assert.ok(decodeSnapshot(through(encoded)));
+    }
+  }
+}
+
+for (const [seed, seekerMode, bots] of [[11, 'rotate', 9], [2024, 'bot', 5], [777, 'bot', 9]]) {
+  test(`bot match on seed ${seed}: ${bots} bots, two rounds, back to the lobby`, () => {
+    const sim = new Sim({ seed, getLevel });
+    Object.assign(sim.settings, { bots, seekerMode, rounds: 2, hideSec: 25, seekSec: 120 });
+    sim.syncBots();
+    sim.startMatch();
+    const ref = new Referee(sim), travelled = new Map(), results = [];
+    let prev = sim.phase, huntT = 0;
+    while (sim.phase !== 'lobby') {
+      const old = new Map(sim.players.map(p => [p.id, [p.x, p.z]]));
+      ref.step();
+      for (const p of sim.players) { const [x, z] = old.get(p.id) ?? [p.x, p.z]; travelled.set(p.id, (travelled.get(p.id) ?? 0) + Math.min(1, Math.hypot(p.x - x, p.z - z))); }
+      if (sim.phase === 'seeking' && prev !== 'seeking') huntT = sim.t;
+      if (sim.phase === 'results' && prev !== 'results') results.push(`${sim.results.reason} after ${Math.round((sim.t - huntT) / 1000)} s, ${sim.players.filter(p => p.status === 'caught').length} caught`);
+      prev = sim.phase;
+      assert.ok(sim.t < 400000, 'the match ends');
+    }
+    assert.equal(results.length, 2);
+    assert.ok([...travelled.values()].every(d => d > 10), 'every bot moves about');
+    assert.ok(['swing', 'door', 'enter', 'search', 'break', 'hit'].every(k => ref.kinds[k] > 0), JSON.stringify(ref.kinds));
+    const avg = ref.ms / ref.steps;
+    console.log(`seed ${seed}: ${results.join(' | ')}; step ${avg.toFixed(3)} ms, snapshot <= ${ref.maxBytes} B; ${JSON.stringify(ref.kinds)}`);
+    assert.ok(avg < 3, `${avg} ms per step`);
+  });
+}
+
+/** A client as the browser runs it: predicts its own movement, sees the past, resends actions until they are acked. */
+class RemotePlayer {
+  constructor(id, sim, { delayMs, loss, rand }) {
+    Object.assign(this, { id, sim, delayMs, loss, rand, down: [], up: [], S: null, actor: null, queue: [], seq: 0, seen: 0, ep: -1, corrections: 0, moves: 0 });
+    this.brain = new BotBrain(id, 4711);
+  }
+  /** One frame of dt ms. Host time is only used to time the simulated network. */
+  frame(dt) {
+    const now = this.sim.t, arrive = list => { let got = null; while (list.length && list[0].at <= now) got = list.shift().data; return got; };
+    if (this.rand() > this.loss) this.down.push({ at: now + this.delayMs * (0.7 + 0.6 * this.rand()), data: JSON.stringify(encodeSnapshot(this.sim.snapshot())) });
+    const news = arrive(this.down);
+    if (news) this.receive(decodeSnapshot(JSON.parse(news)));
+    if (this.S) this.play(dt);
+    const cs = arrive(this.up);
+    if (cs) this.sim.clientState(this.id, decodeClient(JSON.parse(cs)));
+  }
+  receive(S) {
+    if (this.S && S.t <= this.S.t) return;
+    const me = S.players.find(p => p.id === this.id), role = me.role === 'seeker' ? 'seeker' : 'hider';
+    if (S.seed !== this.level?.seed) { this.level = getLevel(S.seed); this.world = makeWorld(this.level); }
+    this.world.doors = S.doors;
+    this.world.damage.set(S.damage);
+    if (me.ep !== this.ep) {
+      const old = this.S?.players.find(p => p.id === this.id);
+      if (old && old.spot === me.spot && old.status === me.status && old.role === me.role && S.phase === this.S.phase) this.corrections++;
+      this.actor = Object.assign(createActor(role, me.x, me.z, me.yaw), { y: me.y });
+      this.ep = me.ep;
+    }
+    if (me.stunUntil > (this.stunUntil ?? 0) && S.slam) {        // knocked down: the client launches itself
+      const dx = me.x - S.slam.x, dz = me.z - S.slam.z, d = Math.hypot(dx, dz) || 1;
+      Object.assign(this.actor, { vx: dx / d * SLAM.knockOut, vz: dz / d * SLAM.knockOut, vy: SLAM.knockUp, grounded: false });
+    }
+    this.stunUntil = me.stunUntil;
+    this.queue = this.queue.filter(a => a[0] > me.ack);
+    this.S = S;
+    this.t = S.t;
+  }
+  play(dt) {
+    this.t += dt;
+    const { S, actor: a } = this, me = S.players.find(p => p.id === this.id);
+    if (me.status !== 'alive' || (S.phase !== 'hiding' && S.phase !== 'seeking')) return this.send(me);
+    const self = { ...me, actor: a }, events = S.events.filter(e => e.id > this.seen);
+    this.seen = Math.max(this.seen, S.eid);
+    const { input, actions } = this.brain.think({
+      t: this.t, world: this.world, level: this.level, self, phase: S.phase, phaseEnd: S.phaseEnd, players: S.players, events, slam: S.slam,
+      spotsTaken: new Set(S.players.filter(p => p.spot >= 0).map(p => p.spot)), call: S.call,
+    }, dt);
+    const { x, z } = a;
+    stepActor(this.world, a, input, dt / 1000, moveMods(S, me, this.t));
+    this.moves += Math.hypot(a.x - x, a.z - z);
+    for (const act of actions) this.queue.push([++this.seq, ...act]);
+    this.send(me);
+  }
+  send(me) {
+    const { actor: a } = this;
+    const data = JSON.stringify(encodeClient({ name: 'Remote', color: me.color, ep: this.ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: a.pitch, crouch: a.crouch, sprint: a.sprinting,
+      air: !a.grounded, moving: a.moving, t: this.S.t, actions: this.queue.slice(0, MAX_ACTIONS) }));
+    assert.ok(Buffer.byteLength(data) <= CLIENT_MAX_BYTES);
+    if (this.rand() > this.loss) this.up.push({ at: this.sim.t + this.delayMs * (0.7 + 0.6 * this.rand()), data });
+  }
+}
+
+test('a remote player on a 120 ms, 20 % loss link plays both roles without being rubber-banded', () => {
+  const sim = new Sim({ seed: 11, getLevel });
+  sim.addPlayer('remote', { name: 'Remote', color: 2 });
+  sim.settings = { ...sim.settings, bots: 5, rounds: 2, hideSec: 20, seekSec: 100 };
+  sim.syncBots();
+  const player = new RemotePlayer('remote', sim, { delayMs: 60, loss: 0.2, rand: rng(3) });
+  const ref = new Referee(sim), roles = [], did = {};
+  player.queue.push([++player.seq, 'start']);
+  for (let i = 0; i < 12000 && !(roles.length === 2 && sim.phase === 'lobby'); i++) {
+    const from = sim.eventId;
+    ref.step();
+    player.frame(STEP);
+    for (const e of sim.log) if (e.id > from && e.by === 'remote') did[e.type] = (did[e.type] ?? 0) + 1;
+    if (sim.phase === 'seeking' && roles.length < sim.round) roles.push(sim.player('remote').role);
+  }
+  console.log(`remote: ${JSON.stringify(did)}, ${player.moves.toFixed(0)} m walked, ${player.corrections} corrections`);
+  assert.deepEqual(roles, ['seeker', 'hider']);
+  assert.equal(sim.phase, 'lobby');
+  assert.ok(player.moves > 100 && did.swing > 0);
+  assert.ok(player.corrections <= 3, `${player.corrections} corrections`);
+  assert.equal(player.queue.length, 0, 'every action got through');
+});
+
+test('slams tear up the map mid-match: launched bots stay on it, a launched remote hider is not rubber-banded', () => {
+  const sim = new Sim({ seed: 777, getLevel });
+  sim.addPlayer('remote', { name: 'Remote', color: 2 });
+  sim.settings = { ...sim.settings, bots: 7, rounds: 1, seekerMode: 'bot', hideSec: 15, seekSec: 120 };
+  sim.syncBots();
+  const player = new RemotePlayer('remote', sim, { delayMs: 60, loss: 0.2, rand: rng(8) }), ref = new Referee(sim);
+  sim.startMatch();
+  let charged = 0, launched = 0;
+  while (sim.phase === 'hiding' || sim.phase === 'seeking') {
+    // a slam every eight seconds, right beside the remote player whenever it is out in the open
+    const me = sim.player('remote'), s = sim.seeker;
+    if (sim.phase === 'seeking' && sim.t - charged > 8000 && !sim.slam && !sim.aux.get(s.id).swing && !sim.call) {
+      charged = sim.t;
+      if (me.status === 'alive' && me.spot < 0) sim.place(s, me.x, 0, me.z);
+      s.ult = 1;
+      sim.act(s, [0, 'slam']);
+    }
+    const was = me.stunUntil;
+    ref.step();
+    launched += me.stunUntil > was;
+    player.frame(STEP);
+  }
+  const share = [...sim.world.damage].filter(d => d === 2).length / sim.pieces.length;
+  console.log(`slams: ${JSON.stringify(ref.kinds)}, ${Math.round(share * 100)} % of the map destroyed, remote launched ${launched} times, ${player.corrections} corrections, snapshot <= ${ref.maxBytes} B`);
+  assert.ok(ref.kinds.impact >= 5 && ref.kinds.knock > 0 && launched > 0 && share > 0.2);
+  assert.ok(player.corrections <= launched, `${player.corrections} corrections`);
+});
+
+test('a match survives a host migration every ten seconds', () => {
+  let sim = new Sim({ seed: 2024, getLevel });
+  sim.addPlayer('h', { name: 'H' });
+  Object.assign(sim.settings, { bots: 6, rounds: 2, hideSec: 10, seekSec: 60, seekerMode: 'bot' });
+  sim.syncBots();
+  sim.startMatch();
+  let ref = new Referee(sim), migrations = 0, rounds = new Set(), scores = new Map();
+  while (sim.phase !== 'lobby') {
+    ref.step();
+    rounds.add(sim.round);
+    if (ref.steps % 300 === 0) {
+      const S = decodeSnapshot(through(encodeSnapshot(sim.snapshot()))), old = ref;
+      sim = Sim.restore(S, { term: S.term + 1, getLevel, peers: new Set(['h']) });
+      assert.ok(sim.t >= S.t && sim.eventId >= S.eid);
+      ref = Object.assign(new Referee(sim), { steps: old.steps });
+      migrations++;
+      for (const p of sim.players) { assert.ok(p.score >= (scores.get(p.id) ?? 0), 'scores never drop'); scores.set(p.id, p.score); }
+    }
+    assert.ok(sim.t < 300000);
+  }
+  assert.deepEqual([...rounds].filter(Boolean), [1, 2]);
+  assert.ok(migrations >= 5, `${migrations} migrations`);
+});
+
+test('bots do not end up inside walls', () => {
+  const sim = new Sim({ seed: 777, getLevel });
+  Object.assign(sim.settings, { bots: 9, seekerMode: 'bot', hideSec: 25, seekSec: 60 });
+  sim.syncBots();
+  sim.startMatch();
+  let stuck = 0, checks = 0;
+  while (sim.phase === 'hiding' || sim.phase === 'seeking') {
+    sim.step(STEP);
+    for (const p of sim.players) if (p.status === 'alive' && p.spot < 0) {
+      checks++;
+      const R = ROLE[p.role];
+      if (overlaps(sim.world, p.x, p.y + 0.02, p.z, R.radius * 0.8, (p.crouch ? R.crouchHeight : R.height) - 0.04)) stuck++;
+    }
+  }
+  assert.ok(stuck / checks < 0.002, `${stuck} of ${checks} samples overlap geometry`);
+});

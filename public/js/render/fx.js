@@ -1,0 +1,429 @@
+// Effects: pooled billboards and tumbling chips (one draw call each), ground pings with beams, call waves,
+// comic text, reveal markers and the alarm-clock decoy. Everything is preallocated; nothing is created per hit
+// except the first use of a given piece of text.
+import { CALL } from '../shared/constants.js';
+import { applyLightGrid } from './lighting.js';
+import { TAU, clamp01, mix, smooth, easeOut, hashString, bake, canvas, canvasTexture } from './anim.js';
+
+const PUFF = 0, STAR = 1, DROP = 2, SPARK = 3;        // billboard shapes, see SPRITE_FRAG
+const MAX_SPRITES = 220, MAX_CHIPS = 120, MAX_PINGS = 24, MAX_WAVES = 6;
+const rand = (a, b) => a + Math.random() * (b - a);
+
+const SPRITE_VERT = `
+attribute vec3 iPos; attribute vec4 iLook; attribute vec4 iTint;   // iLook = size, spin, shape, stretch
+varying vec2 vUv; varying vec4 vTint; varying float vShape;
+void main() {
+  vUv = position.xy * 2.0; vTint = iTint; vShape = iLook.z;
+  float c = cos(iLook.y), s = sin(iLook.y);
+  vec2 p = position.xy * vec2(iLook.x, iLook.x * iLook.w);
+  vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
+  mv.xy += vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+  gl_Position = projectionMatrix * mv;
+}`;
+const SPRITE_FRAG = `
+varying vec2 vUv; varying vec4 vTint; varying float vShape;
+void main() {
+  float r = length(vUv), a;
+  if (vShape < 0.5) a = smoothstep(1.0, 0.15, r) * 0.8;                                     // soft puff
+  else if (vShape < 1.5) {                                                                  // five-pointed star
+    float t = abs(fract(atan(vUv.x, vUv.y) / 1.2566371 + 0.5) - 0.5) * 1.2566371;           // angle from the nearest tip
+    vec2 p = r * vec2(cos(t), sin(t)) - vec2(0.95, 0.0), edge = 0.42 * vec2(0.809, 0.588) - vec2(0.95, 0.0);
+    a = smoothstep(-0.04, 0.0, (p.x * edge.y - p.y * edge.x) / -length(edge));
+  } else if (vShape < 2.5) a = smoothstep(1.0, 0.85, r);                                    // round drop
+  else a = smoothstep(1.0, 0.0, abs(vUv.x) * 2.2 + abs(vUv.y));                             // tapered spark
+  if (a * vTint.a < 0.004) discard;
+  gl_FragColor = vec4(vTint.rgb, a * vTint.a);
+  #include <colorspace_fragment>
+}`;
+
+// Pings: a flat ring on the floor and an upright beam share the same per-instance data.
+const PING_VERT = `
+attribute vec4 iSpot; attribute vec4 iTint;                          // iSpot = x, z, radius, age 0..1
+varying vec2 vUv; varying vec4 vTint; varying float vAge;
+void main() {
+  vUv = uv * 2.0 - 1.0; vTint = iTint; vAge = iSpot.w;
+#ifdef BEAM
+  vec3 centre = vec3(iSpot.x, 0.0, iSpot.y), side = normalize(cross(vec3(0.0, 1.0, 0.0), cameraPosition - centre));
+  float far = clamp(distance(cameraPosition, centre) / 14.0, 1.0, 2.6);        // stays readable from across the yard
+  vec3 p = centre + side * position.x * 0.8 * far + vec3(0.0, uv.y * 7.0, 0.0);
+#else
+  vec3 p = vec3(iSpot.x + position.x * 2.0 * iSpot.z, 0.05, iSpot.y - position.y * 2.0 * iSpot.z);
+#endif
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+}`;
+const PING_FRAG = `
+varying vec2 vUv; varying vec4 vTint; varying float vAge;
+void main() {
+  float a, fade = 1.0 - smoothstep(0.55, 1.0, vAge);
+#ifdef BEAM
+  float up = vUv.y * 0.5 + 0.5, x = abs(vUv.x);
+  a = (exp(-x * x * 9.0) * 0.45 + exp(-x * x * 160.0)) * pow(1.0 - up, 1.6) * smoothstep(0.0, 0.12, vAge) * fade;
+#else
+  float r = length(vUv), grow = 1.0 - pow(1.0 - vAge, 2.5);
+  float ring = 0.0;
+  for (int i = 0; i < 3; i++) {
+    float front = grow - float(i) * 0.22;
+    if (front > 0.0) ring += smoothstep(0.075, 0.0, abs(r - front)) * (1.0 - float(i) * 0.3);
+  }
+  a = (ring + smoothstep(grow, 0.0, r) * 0.22) * fade * step(r, 1.0);
+#endif
+  if (a * vTint.a < 0.004) discard;
+  gl_FragColor = vec4(vTint.rgb, a * vTint.a);
+  #include <colorspace_fragment>
+}`;
+
+const WAVE_VERT = `
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const WAVE_FRAG = `
+uniform float uAge; uniform vec3 uColor; varying vec2 vUv;
+void main() {
+  float bands = 0.65 + 0.35 * sin(vUv.x * 6.2831853 * 24.0);
+  float a = pow(1.0 - vUv.y, 2.0) * bands * 0.6 * (1.0 - smoothstep(0.35, 1.0, uAge));
+  gl_FragColor = vec4(uColor, a);
+  #include <colorspace_fragment>
+}`;
+
+/** Jagged comic burst with slanted lettering. */
+function paintComicText(text, color) {
+  const px = 150, font = `900 italic ${px}px Impact, "Arial Black", system-ui, sans-serif`, probe = canvas(1, 1).getContext('2d');
+  probe.font = font;
+  const w = Math.ceil(probe.measureText(text).width) + 220, h = 340, el = canvas(w, h), ctx = el.getContext('2d');
+  const burst = (scale, fill) => {
+    ctx.fillStyle = fill; ctx.beginPath();
+    for (let i = 0; i < 28; i++) {
+      const r = scale * (i % 2 ? 0.72 : 0.92 + 0.08 * Math.sin(i * 5.3)), a = i / 28 * TAU;
+      ctx.lineTo(w / 2 + Math.cos(a) * r * w / 2, h / 2 + Math.sin(a) * r * h / 2);
+    }
+    ctx.closePath(); ctx.fill();
+  };
+  burst(1, '#1a1022'); burst(0.93, color); burst(0.72, '#fff3c4');
+  ctx.translate(w / 2, h / 2); ctx.rotate(-0.07);
+  ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.lineWidth = 30; ctx.strokeStyle = '#1a1022'; ctx.strokeText(text, 0, 6);
+  ctx.fillStyle = color; ctx.fillText(text, 0, 6);
+  return el;
+}
+
+/** Map-pin with a staring eye: "Sahur can see you". */
+function paintMarker() {
+  const el = canvas(256, 320), ctx = el.getContext('2d');
+  const pin = (r, tip, fill) => {
+    ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(128, 120, r, 0.82 * Math.PI, 2.18 * Math.PI); ctx.lineTo(128, tip); ctx.closePath(); ctx.fill();
+  };
+  pin(112, 312, '#1a1022'); pin(98, 288, '#ff4d2e');
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(46, 122); ctx.quadraticCurveTo(128, 34, 210, 122); ctx.quadraticCurveTo(128, 210, 46, 122); ctx.fill();
+  for (const [r, c] of [[36, '#5a270c'], [22, '#0c0402']]) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(128, 122, r, 0, TAU); ctx.fill(); }
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(114, 108, 9, 0, TAU); ctx.fill();
+  return el;
+}
+
+function buildClock(THREE) {
+  const red = '#e2402f', brass = '#f2c14e', dark = '#2a1c22', S = (r, w = 14, h = 10) => new THREE.SphereGeometry(r, w, h), flat = [Math.PI / 2, 0, 0];
+  const parts = [
+    { g: new THREE.CylinderGeometry(0.13, 0.13, 0.085, 28), at: [0, 0.18, 0], rot: flat, color: red },
+    { g: new THREE.TorusGeometry(0.045, 0.009, 7, 16, Math.PI), at: [0, 0.345, 0], color: dark },
+    { g: new THREE.CylinderGeometry(0.008, 0.008, 0.07, 8), at: [0, 0.34, 0], color: dark }, { g: S(0.018), at: [0, 0.375, 0], color: dark },
+  ];
+  for (const side of [-1, 1]) {
+    parts.push({ g: new THREE.SphereGeometry(0.056, 16, 8, 0, TAU, 0, Math.PI / 2), at: [side * 0.083, 0.292, 0], rot: [0, 0, -side * 0.55], color: brass });
+    parts.push({ g: S(0.013, 8, 6), at: [side * 0.114, 0.343, 0], color: dark });
+    parts.push({ g: new THREE.CylinderGeometry(0.012, 0.018, 0.085, 8), at: [side * 0.083, 0.04, 0], rot: [0, 0, side * 0.45], color: brass });
+  }
+  for (const face of [-1, 1]) {                 // a dial on both sides, so it reads from anywhere
+    parts.push({ g: new THREE.TorusGeometry(0.126, 0.014, 8, 28), at: [0, 0.18, face * 0.044], color: brass });
+    parts.push({ g: new THREE.CylinderGeometry(0.115, 0.115, 0.01, 28), at: [0, 0.18, face * 0.042], rot: flat, color: '#fffaf0' });
+  }
+  for (let i = 0; i < 24; i++) {
+    const a = i / 12 * TAU, long = i % 3 === 0;
+    parts.push({ g: new THREE.BoxGeometry(long ? 0.012 : 0.007, long ? 0.026 : 0.015, 0.004), at: [Math.sin(a) * 0.095, 0.18 + Math.cos(a) * 0.095, i < 12 ? -0.048 : 0.048], rot: [0, 0, -a], color: dark });
+  }
+  const hands = [-0.051, 0.051].flatMap(z => [
+    { g: new THREE.BoxGeometry(0.012, 0.08, 0.005), at: [0, 0.033, z], color: dark },
+    { g: new THREE.BoxGeometry(0.014, 0.055, 0.005), at: [0.022, 0.01, z * 0.97], rot: [0, 0, -1.2], color: dark },
+    { g: S(0.011, 8, 6), at: [0, 0, z], color: red },
+  ]);
+  return { body: bake(THREE, parts), hands: bake(THREE, hands) };
+}
+
+export function createFx(THREE, scene, opts = {}) {
+  const root = new THREE.Group();
+  scene.add(root);
+  const trash = [], keep = x => (trash.push(x), x);
+  const lit = material => (opts.patchMaterial ? opts.patchMaterial(material) : opts.lightGrid && applyLightGrid(material, opts.lightGrid), keep(material));
+  const tint = new THREE.Color();
+
+  /** A quad drawn `max` times from per-instance attributes { name: itemSize }. */
+  function instancedQuad(max, attributes, material, order) {
+    const quad = new THREE.PlaneGeometry(1, 1), g = keep(new THREE.InstancedBufferGeometry());
+    g.index = quad.index; g.setAttribute('position', quad.attributes.position); g.setAttribute('uv', quad.attributes.uv);
+    const data = {};
+    for (const name in attributes) {
+      data[name] = new THREE.InstancedBufferAttribute(new Float32Array(max * attributes[name]), attributes[name]).setUsage(THREE.DynamicDrawUsage);
+      g.setAttribute(name, data[name]);
+    }
+    g.instanceCount = 0;
+    const mesh = new THREE.Mesh(g, keep(material));
+    mesh.frustumCulled = false; mesh.renderOrder = order; mesh.visible = false;
+    root.add(mesh);
+    return { data, show(n) { g.instanceCount = n; mesh.visible = n > 0; if (n) for (const name in data) data[name].needsUpdate = true; } };
+  }
+
+  // ---- billboards ----
+  const sprites = [], spriteDraw = instancedQuad(MAX_SPRITES, { iPos: 3, iLook: 4, iTint: 4 },
+    new THREE.ShaderMaterial({ vertexShader: SPRITE_VERT, fragmentShader: SPRITE_FRAG, transparent: true, depthWrite: false }), 6);
+  /** p: { x,y,z, vx,vy,vz, life (s), size, grow, color, alpha, shape, gravity, drag, spin, stretch } */
+  const sprite = p => {
+    if (sprites.length >= MAX_SPRITES) sprites.shift();
+    tint.set(p.color);
+    sprites.push({ vx: 0, vy: 0, vz: 0, grow: 0, alpha: 1, shape: PUFF, gravity: 0, drag: 0, spin: 0, stretch: 1, angle: rand(0, TAU), ...p, age: 0, r: tint.r, g: tint.g, b: tint.b });
+  };
+  function stepSprites(dt) {
+    const { iPos, iLook, iTint } = spriteDraw.data;
+    let n = 0;
+    for (const p of sprites) {
+      if ((p.age += dt) >= p.life) continue;
+      const slow = Math.exp(-p.drag * dt), k = p.age / p.life;
+      p.vx *= slow; p.vz *= slow; p.vy = p.vy * slow - p.gravity * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.angle += p.spin * dt;
+      if (p.gravity && p.y < 0.02) { p.y = 0.02; p.vy *= -0.35; }
+      iPos.setXYZ(n, p.x, p.y, p.z);
+      iLook.setXYZW(n, p.size + p.grow * easeOut(k), p.angle, p.shape, p.stretch);
+      iTint.setXYZW(n, p.r, p.g, p.b, p.alpha * (p.shape === PUFF ? 1 - k : 1 - smooth(0.6, 1, k)));
+      sprites[n++] = p;
+    }
+    sprites.length = n;
+    spriteDraw.show(n);
+  }
+
+  // ---- wood chips and leaves ----
+  const chips = [], chipMat = lit(new THREE.MeshStandardMaterial({ roughness: 0.8 }));
+  const chipMesh = new THREE.InstancedMesh(keep(new THREE.BoxGeometry(1, 1, 1)), chipMat, MAX_CHIPS);
+  chipMesh.setColorAt(0, tint);                 // allocates instanceColor before the first compile
+  chipMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); chipMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  chipMesh.frustumCulled = false; chipMesh.visible = false; chipMesh.castShadow = false;
+  root.add(chipMesh);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), pos = new THREE.Vector3(), size = new THREE.Vector3();
+  const chip = p => {
+    if (chips.length >= MAX_CHIPS) chips.shift();
+    chips.push({ flutter: 0, ax: rand(0, TAU), ay: rand(0, TAU), wx: rand(-14, 14), wy: rand(-10, 10), age: 0, ...p });
+  };
+  function stepChips(dt) {
+    let n = 0;
+    for (const p of chips) {
+      if ((p.age += dt) >= p.life) continue;
+      if (p.flutter) {                          // leaves: slow, swaying fall
+        const slow = Math.exp(-2.6 * dt);
+        p.vx *= slow; p.vz *= slow; p.vy = Math.max(p.vy - 5 * dt, -0.8);
+        p.x += Math.sin(p.age * 6 + p.ax) * p.flutter * dt;
+      } else p.vy -= 11 * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      if (p.y < 0.015) { p.y = 0.015; p.vy = p.vy < -1 ? p.vy * -0.4 : 0; p.vx *= 0.55; p.vz *= 0.55; p.wx *= 0.4; p.wy *= 0.4; }
+      p.ax += p.wx * dt; p.ay += p.wy * dt;
+      const s = 1 - smooth(0.75, 1, p.age / p.life);
+      chipMesh.setMatrixAt(n, m.compose(pos.set(p.x, p.y, p.z), q.setFromEuler(e.set(p.ax, p.ay, 0)), size.set(p.w * s, p.h * s, p.d * s)));
+      chipMesh.setColorAt(n, tint.set(p.color));
+      chips[n++] = p;
+    }
+    chips.length = n;
+    chipMesh.count = n; chipMesh.visible = n > 0;
+    if (n) chipMesh.instanceMatrix.needsUpdate = chipMesh.instanceColor.needsUpdate = true;
+  }
+
+  // ---- pings: [ring, beam] for those seen through walls and those that are not ----
+  const pings = [], pingDraw = [true, false].map(through => ['RING', 'BEAM'].map(kind => instancedQuad(MAX_PINGS, { iSpot: 4, iTint: 4 }, new THREE.ShaderMaterial({
+    defines: { [kind]: 1 }, vertexShader: PING_VERT, fragmentShader: PING_FRAG, transparent: true, depthWrite: false, depthTest: !through,
+    side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  }), through ? 20 : 5)));
+  function stepPings(dt) {
+    const counts = [[0, 0], [0, 0]];
+    let n = 0;
+    for (const p of pings) {
+      if ((p.age += dt) >= p.life) continue;
+      pings[n++] = p;
+      const set = p.through ? 0 : 1;
+      for (const kind of p.beam ? [0, 1] : [0]) {
+        const i = counts[set][kind]++, { iSpot, iTint } = pingDraw[set][kind].data;
+        iSpot.setXYZW(i, p.x, p.z, p.radius, p.age / p.life);
+        iTint.setXYZW(i, p.r, p.g, p.b, p.alpha);
+      }
+    }
+    pings.length = n;
+    pingDraw.forEach((pair, set) => pair.forEach((draw, kind) => draw.show(counts[set][kind])));
+  }
+
+  // ---- call waves: low translucent walls racing outwards ----
+  const waveGeo = keep(new THREE.CylinderGeometry(1, 1, 1, 64, 1, true).translate(0, 0.5, 0));
+  const waves = Array.from({ length: MAX_WAVES }, () => {
+    const material = keep(new THREE.ShaderMaterial({ uniforms: { uAge: { value: 1 }, uColor: { value: new THREE.Color('#ffb04a') } }, vertexShader: WAVE_VERT, fragmentShader: WAVE_FRAG,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+    const mesh = new THREE.Mesh(waveGeo, material);
+    mesh.visible = false; mesh.renderOrder = 4;
+    root.add(mesh);
+    return { mesh, material, age: 0, life: 1, radius: 1 };
+  });
+
+  // ---- comic text ----
+  const textures = new Map(), texts = Array.from({ length: 5 }, () => {
+    const s = new THREE.Sprite(keep(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, toneMapped: false })));
+    s.visible = false; s.renderOrder = 30;
+    root.add(s);
+    return { sprite: s, age: 9, life: 1, x: 0, y: 0, z: 0, h: 1, aspect: 1, tilt: 0 };
+  });
+
+  // ---- reveal markers and clocks ----
+  const markerMap = keep(canvasTexture(THREE, paintMarker())), markers = new Map(), clocks = new Map();
+  let clockGeo = null, clockMat = null;
+  const later = [];                              // [{ in: seconds, run }]
+
+  const fx = {
+    /** Big bat hit: chips, stars, flash and "TUNG!". */
+    hit(x, y, z, word = 'TUNG!') {
+      sprite({ x, y, z, life: 0.16, size: 0.5, grow: 1.5, color: '#fff6d8', shape: STAR, alpha: 0.95, spin: 3 });
+      for (let i = 0; i < 9; i++) {
+        const a = i / 9 * TAU + rand(-0.2, 0.2), v = rand(2.5, 4.5);
+        sprite({ x, y, z, vx: Math.cos(a) * v, vy: rand(0.5, 3.5), vz: Math.sin(a) * v, life: rand(0.5, 0.85), size: rand(0.12, 0.24), color: i % 2 ? '#ffd23f' : '#fff3b0', shape: STAR, drag: 3, gravity: 3, spin: rand(-8, 8) });
+      }
+      for (let i = 0; i < 6; i++) sprite({ x: x + rand(-0.2, 0.2), y: y + rand(-0.2, 0.2), z: z + rand(-0.2, 0.2), vx: rand(-1, 1), vy: rand(0, 0.8), vz: rand(-1, 1), life: rand(0.35, 0.6), size: 0.25, grow: 0.6, color: '#cdbb9f', alpha: 0.5, drag: 3 });
+      for (let i = 0; i < 18; i++) {
+        const a = rand(0, TAU), v = rand(1.2, 4.2);
+        chip({ x, y, z, vx: Math.cos(a) * v, vy: rand(1.5, 5), vz: Math.sin(a) * v, w: rand(0.02, 0.05), h: rand(0.05, 0.14), d: rand(0.012, 0.03), life: rand(1, 1.8), color: ['#c98d4c', '#e8bd80', '#8a5528'][i % 3] });
+      }
+      if (word) fx.text(x, y + 0.75, z, word, '#ff5a2e', 0.85, 1.05);
+    },
+    text(x, y, z, word, color = '#ff5a2e', height = 0.7, seconds = 0.95) {
+      const key = `${word}|${color}`;
+      if (!textures.has(key)) textures.set(key, canvasTexture(THREE, paintComicText(word, color)));
+      const map = textures.get(key), slot = texts.reduce((a, b) => (b.age / b.life > a.age / a.life ? b : a));
+      if (slot.sprite.material.map !== map) { slot.sprite.material.map = map; slot.sprite.material.needsUpdate = true; }
+      Object.assign(slot, { age: 0, life: seconds, x, y, z, h: height, aspect: map.image.width / map.image.height, tilt: rand(-0.18, 0.18) });
+    },
+    /** Dust puffs at foot level; strength 1 = a footstep, 3 = a hard landing. */
+    dust(x, y, z, strength = 1) {
+      for (let i = 0; i < 2 + strength * 2; i++) {
+        const a = rand(0, TAU), v = rand(0.2, 0.6) * (0.6 + strength * 0.5);
+        sprite({ x: x + rand(-0.06, 0.06), y: y + 0.06, z: z + rand(-0.06, 0.06), vx: Math.cos(a) * v, vy: rand(0.1, 0.45), vz: Math.sin(a) * v, life: rand(0.4, 0.75), size: rand(0.1, 0.16), grow: 0.2 + 0.1 * strength, color: '#a8a3a0', alpha: 0.34, drag: 2.5 });
+      }
+    },
+    /** Noise marker on the floor. through = also drawn over walls (what the seeker "hears"). */
+    ping(x, z, color = '#ffd23f', radius = 2.5, { beam = true, through = true, seconds = 1.5, alpha = 1 } = {}) {
+      if (pings.length >= MAX_PINGS) pings.shift();
+      tint.set(color);
+      pings.push({ x, z, radius, beam, through, life: seconds, alpha, age: 0, r: tint.r, g: tint.g, b: tint.b });
+    },
+    /** The Sahur call: one wave per "tung", on the beats. beats/word can be overridden for a single plain wave. */
+    callWave(x, z, radius = CALL.radius, { beats = CALL.beats, word = 'TUNG!', y = 2.6 } = {}) {
+      for (let i = 0; i < beats; i++) later.push({ in: i * CALL.beatMs / 1000, run() {
+        const wave = waves.reduce((a, b) => (!b.mesh.visible && a.mesh.visible ? b : b.mesh.visible === a.mesh.visible && b.age > a.age ? b : a));
+        Object.assign(wave, { age: 0, life: 1.25, radius });
+        wave.mesh.position.set(x, 0, z); wave.mesh.visible = true;
+        fx.ping(x, z, '#ff9a3d', radius, { beam: false, through: false, seconds: 1.25, alpha: 0.7 });
+        if (word) fx.text(x + rand(-0.45, 0.45), y + i * 0.12, z + rand(-0.45, 0.45), word, ['#ff9a3d', '#ff7a2e', '#ff4d2e'][Math.min(i, 2)], 0.62 + i * 0.1, 0.7);
+      } });
+    },
+    /** A bush (or its dweller) shaking off leaves. */
+    leaves(x, y, z, count = 14) {
+      for (let i = 0; i < count; i++) {
+        const a = rand(0, TAU), v = rand(0.5, 1.9);
+        chip({ x: x + Math.cos(a) * 0.3, y: y + rand(-0.2, 0.3), z: z + Math.sin(a) * 0.3, vx: Math.cos(a) * v, vy: rand(0.8, 2.6), vz: Math.sin(a) * v, w: rand(0.05, 0.09), h: 0.006, d: rand(0.03, 0.055), flutter: rand(0.2, 0.7), life: rand(1.3, 2.3), color: ['#4f8f3a', '#6fae45', '#37702f', '#93bf56'][i % 4] });
+      }
+    },
+    splash(x, z, strength = 1) {
+      for (let i = 0; i < 10 * strength; i++) {
+        const a = rand(0, TAU), v = rand(0.4, 1.4);
+        sprite({ x: x + Math.cos(a) * 0.12, y: 0.06, z: z + Math.sin(a) * 0.12, vx: Math.cos(a) * v, vy: rand(1.2, 3), vz: Math.sin(a) * v, life: rand(0.35, 0.6), size: rand(0.03, 0.07), stretch: 1.4, angle: 0, color: '#cfeaff', alpha: 0.85, shape: DROP, gravity: 9 });
+      }
+      fx.ping(x, z, '#8fd0ff', 0.75, { beam: false, through: false, seconds: 0.8, alpha: 0.55 });
+    },
+    /** Marker over a revealed player, visible through walls. Call again with the same id to move or extend it. */
+    reveal(id, x, y, z, ms = CALL.revealMs) {
+      let mark = markers.get(id);
+      if (!mark) {
+        const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: markerMap, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+        s.renderOrder = 40; s.center.set(0.5, 0);
+        root.add(s);
+        markers.set(id, mark = { sprite: s, age: 0 });
+      }
+      Object.assign(mark, { x, y, z, left: ms / 1000 });
+    },
+    /** Alarm-clock decoy standing on the floor; shakes and rings while `ringing`. */
+    clock(id, x, z, ringing) {
+      let c = clocks.get(id);
+      if (!c) {
+        if (!clockGeo) { clockGeo = buildClock(THREE); keep(clockGeo.body); keep(clockGeo.hands); clockMat = lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45 })); }
+        const group = new THREE.Group(), body = new THREE.Mesh(clockGeo.body, clockMat), hands = new THREE.Mesh(clockGeo.hands, clockMat);
+        body.castShadow = true;
+        hands.position.y = 0.18;
+        group.add(body, hands); root.add(group);
+        clocks.set(id, c = { group, hands, yaw: hashString(String(id)) % 628 / 100, age: 0, nextArc: 0, nextWord: 0 });
+      }
+      c.ringing = !!ringing;
+      c.group.position.set(x, 0, z);
+    },
+    removeClock(id) {
+      const c = clocks.get(id);
+      if (!c) return;
+      root.remove(c.group); clocks.delete(id);
+      fx.dust(c.group.position.x, 0, c.group.position.z, 2);
+    },
+
+    update(dt, _t, camera) {
+      dt = Math.min(dt, 0.1);
+      for (let i = later.length - 1; i >= 0; i--) if ((later[i].in -= dt) <= 0) later.splice(i, 1)[0].run();
+      for (const [id, c] of clocks) {
+        c.age += dt;
+        const g = c.group, tick = Math.floor(c.age * 2), { x, z } = g.position;
+        c.hands.rotation.z = tick * TAU / 24;
+        if (!c.ringing) {
+          g.position.y = 0;
+          g.rotation.set(0, c.yaw, (tick % 2 ? 1 : -1) * 0.05 * Math.exp(-(c.age * 2 % 1) * 6));
+          continue;
+        }
+        g.position.y = 0.05 * Math.abs(Math.sin(c.age * 24));
+        g.rotation.set(0.08 * Math.sin(c.age * 71), c.yaw + 0.25 * Math.sin(c.age * 9), 0.24 * Math.sin(c.age * 58));
+        if ((c.nextArc -= dt) <= 0) {
+          c.nextArc = 0.09;
+          const a = rand(0, TAU);
+          sprite({ x: x + Math.cos(a) * 0.2, y: 0.36, z: z + Math.sin(a) * 0.2, vx: Math.cos(a) * 1.6, vy: rand(0.6, 1.6), vz: Math.sin(a) * 1.6, life: 0.4, size: 0.1, stretch: 2.2, color: '#ffe27a', shape: SPARK, drag: 2 });
+        }
+        if ((c.nextWord -= dt) <= 0) { c.nextWord = 1.5; fx.text(x, 0.85, z, hashString(String(id)) % 2 ? 'RING!' : 'KRIIING!', '#ffb52e', 0.42, 0.8); }
+      }
+      stepSprites(dt); stepChips(dt); stepPings(dt);
+      for (const w of waves) {
+        if (!w.mesh.visible) continue;
+        const k = (w.age += dt) / w.life, r = Math.max(0.05, w.radius * (1 - (1 - k) ** 2.5));
+        w.mesh.visible = k < 1;
+        w.mesh.scale.set(r, 0.5 + 0.9 * Math.sin(Math.PI * Math.min(1, k + 0.15)), r);
+        w.material.uniforms.uAge.value = k;
+      }
+      for (const t of texts) {
+        t.sprite.visible = (t.age += dt) < t.life;
+        if (!t.sprite.visible) continue;
+        const k = t.age / t.life, pop = k < 0.12 ? mix(0.2, 1.25, k / 0.12) : mix(1.25, 1, smooth(0.12, 0.28, k));
+        t.sprite.position.set(t.x, t.y + 0.35 * easeOut(k), t.z);
+        if (camera) t.sprite.position.lerp(camera.position, Math.min(0.5, 0.45 / Math.max(0.5, t.sprite.position.distanceTo(camera.position))));   // in front of the bodies
+        t.sprite.scale.set(t.h * t.aspect * pop, t.h * pop, 1);
+        t.sprite.material.rotation = t.tilt + 0.1 * Math.sin(t.age * 30) * (1 - k);
+        t.sprite.material.opacity = 1 - smooth(0.7, 1, k);
+      }
+      for (const [id, k] of markers) {
+        k.age += dt;
+        if ((k.left -= dt) <= 0) { root.remove(k.sprite); k.sprite.material.dispose(); markers.delete(id); continue; }
+        const far = camera ? camera.position.distanceTo(pos.set(k.x, k.y, k.z)) : 5;
+        const h = Math.max(0.55, far * 0.075) * (k.age < 0.2 ? mix(1.8, 1, k.age / 0.2) : 1) * (1 + 0.05 * Math.sin(k.age * 9));
+        k.sprite.position.set(k.x, k.y + 1.35 + 0.08 * Math.sin(k.age * 5), k.z);
+        k.sprite.scale.set(h * 0.8, h, 1);
+        k.sprite.material.opacity = clamp01(k.left / 0.4) * clamp01(k.age / 0.08);
+      }
+    },
+    dispose() {
+      root.removeFromParent();
+      chipMesh.dispose();
+      for (const map of textures.values()) map.dispose();
+      for (const mark of markers.values()) mark.sprite.material.dispose();
+      for (const item of trash) item.dispose();
+      markers.clear(); clocks.clear(); later.length = 0;
+    },
+  };
+  return fx;
+}
