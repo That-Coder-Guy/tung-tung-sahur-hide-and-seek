@@ -9,7 +9,7 @@ import { moveMods, nextSeed } from './shared/sim.js';
 import { buildWorldAsync } from './render/world.js';
 import { setupRenderer } from './render/lighting.js';
 import { createSeeker } from './render/characters.js';
-import { createHider } from './render/critters.js';
+import { createHider } from './render/kids.js';
 import { createFx } from './render/fx.js';
 import { CameraRig } from './camera.js';
 import { History } from './ui/history.js';
@@ -26,7 +26,7 @@ const STEP = 1 / 60, HUD_MS = 45;            // physics step; how often texts an
 const BUILD_STEPS = 430;                      // of buildWorldAsync, for the loading bar
 const CORAL = '#ff3d9a', HONEY = '#ffe11a', TEAL = '#17dccb';
 const PORTRAIT_WIDE = 1.6;                   // how much wider an upright phone sees the title and the lobby
-const CAUGHT_SHOW_MS = 2600;                 // how long a caught brainrot stays visible, and how long their own camera lingers
+const CAUGHT_SHOW_MS = 2600;                 // how long a caught kid stays visible, and how long their own camera lingers
 const JUMP_CUE_MS = 650;                     // the jump prompt opens this long before the shock wave arrives (a jump clears it for 680 ms)
 const WAVE_MS = SLAM.radius / SLAM.speed * 1000;
 const MARKERS = { [PHASE.HIDING]: [3, 14], [PHASE.SEEKING]: [2, 8] };        // how many free hiding places are pointed out, how far away
@@ -49,7 +49,7 @@ export class Game {
     this.scene.add(this.camera);
     this.rig = new CameraRig(this.camera, { reducedMotion });
     this.history = new History();
-    this.understudies = [];                  // a Sahur and a brainrot nobody sees: they keep the shaders and shapes of all others loaded
+    this.understudies = [];                  // a Sahur and a kid nobody sees: they keep the shaders and shapes of all others loaded
     this.newChar = false;                    // one was made in this frame
     this.chars = new Map();                  // player id -> { char, key, x, y, z, speed, stride, bodyYaw }
     this.session = null;
@@ -88,7 +88,7 @@ export class Game {
     this.lastEvent = -1;
     this.swing = { at: 0, readyAt: 0 };
     this.slamAt = 0;                         // when this player pressed slam, until the host confirms it
-    this.knocked = null;                     // how many brainrots this player's current slam has knocked down
+    this.knocked = null;                     // how many kids this player's current slam has knocked down
     this.hasMoved = false;
     this.lingers = false;                    // the camera has found its place for the moment after being caught
     this.stunUntil = 0; this.charged = false;
@@ -250,7 +250,7 @@ export class Game {
 
   // ---- title + lobby ------------------------------------------------------------------------
 
-  /** The title shows Sahur and the creature this player picked; in the lobby everybody who joined lines up in front of him. */
+  /** The title shows Sahur and the kid this player picked; in the lobby everybody who joined lines up in front of him. */
   idle(S, dt) {
     const { stage, camera } = this, t = this.clock, { w, h } = this;
     const cast = [{ id: 'stage', role: 'seeker', name: '', color: 0, ...stage.sahur, y: 0 }];
@@ -314,7 +314,7 @@ export class Game {
     }
     if (S.phase === PHASE.SEEKING && !first) {
       hud.hideCard();
-      if (role === 'seeker') hud.banner('Go and *cook* them', this.input.touch ? `${this.settings.lefty ? 'Right thumb walks, left' : 'Left thumb walks, right'} thumb looks.` : 'W A S D to move, Shift to run.');
+      if (role === 'seeker') hud.banner('Go and *bonk* them', this.input.touch ? `${this.settings.lefty ? 'Right thumb walks, left' : 'Left thumb walks, right'} thumb looks.` : 'W A S D to move, Shift to run.');
       else if (role === 'hider') hud.banner('Tung Tung is *coming*', 'Stay quiet. Answer when he knocks.', { alarm: true });
       audio.play('tung', { gain: 0.9 }); audio.play('tung', { gain: 0.9, delay: 0.22 }); audio.play('tung', { gain: 1, delay: 0.44, pitch: 0.84 }); audio.play('bass', { gain: 0.7, delay: 0.46 }); this.voice.say('seek', 0, 700);
     }
@@ -425,7 +425,7 @@ export class Game {
     const a = this.actor;
     if (this.input.touch) this.help(S, me, t, dt);
     const input = this.input.read();
-    if (role === 'hider') this.board(S, me, input, t);
+    if (role === 'hider') this.board(S, me, input, t); else this.opening = null;
     const mods = moveMods(S, { ...me, boardOp: this.boarding.job?.op ?? -1, swingAt: Math.max(me.swingAt, this.swing.at), slamAt: me.slamAt || this.slamAt }, t);
     if (me.slamAt || t - this.slamAt > 1000) this.slamAt = 0;
     this.hasMoved ||= Math.hypot(input.mx, input.mz) > 0.1;
@@ -447,7 +447,7 @@ export class Game {
     this.session.send({ ep: this.ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: a.pitch, crouch: a.crouch, sprint: a.sprinting, air: !a.grounded, moving: a.moving && !mods.frozen });
   }
 
-  /** Aim assist, for thumbs only: brainrots Sahur can see make his view a little stickier, and draw the bat. */
+  /** Aim assist, for thumbs only: kids Sahur can see make his view a little stickier, and draw the bat. */
   help(S, me, t, dt) {
     const { input } = this, off = me.role !== 'seeker' || S.phase !== PHASE.SEEKING || t < this.swing.at - 1;
     if (off) { input.grip = 1; return; }
@@ -500,7 +500,7 @@ export class Game {
   pruneChars(keep) { for (const id of [...this.chars.keys()]) if (!keep.has(id)) this.dropChar(id); }
 
   pose(p, extra) {
-    return { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed, crouch: false, air: false, sprint: false, swingT: -1, slamT: -1, caughtT: -1, board: -1, pry: false, ult: 0, stun: false, taunt: -1, final: false, blindfold: false, call: -1, alpha: 1, t: this.clock, ...extra };
+    return { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed, crouch: false, air: false, sprint: false, swingT: -1, slamT: -1, caughtT: -1, board: -1, pry: false, ult: 0, stun: false, taunt: -1, final: false, blindfold: false, call: -1, alpha: 1, t: this.clock, view: this.rig.yaw, ...extra };
   }
 
   /** Poses everyone who may be seen from here. Returns where Sahur is, for the danger meter. */
@@ -514,7 +514,7 @@ export class Game {
       if (p.role === 'seeker') seekerPos = at;
       const rec = this.char(p), caughtT = p.status === 'caught' ? t - p.caughtAt : -1;
       if (!rec) continue;
-      // Sahur's screen never contains hidden brainrots, nor anybody at all while he is counting.
+      // Sahur's screen never contains hidden kids, nor anybody at all while he is counting.
       const show = p.status !== 'spectating' && at.spot < 0 && p.spot < 0 && caughtT < CAUGHT_SHOW_MS && !(blind && !mine);
       rec.char.group.visible = show;
       if (rec.char.nameTag) rec.char.nameTag.visible = !mine && me?.role !== 'seeker' && p.id !== this.watch && Math.hypot(at.x - this.camera.position.x, at.z - this.camera.position.z) > 1.8;
@@ -583,7 +583,7 @@ export class Game {
       if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: 0, z: spot.z }; }
       const at = alive ? this.shown : { ...(this.history.sample(me.id, rt) ?? me), crouch: false };
       if (alive) this.lingers = false; else if (!this.lingers) { this.lingers = true; input.yaw = rig.roomiest(this.world, at, input.yaw, S.players.find(p => p.role === 'seeker')); input.pitch = -0.25; rig.dist = 9; }
-      const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson, pull: this.windup(me, t), down: t < me.stunUntil });
+      const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson, pull: this.windup(me, t), down: t < me.stunUntil, asleep: !alive });
       const own = this.chars.get(me.id);
       if (own && inside) own.char.group.visible = false;
       return at;
@@ -892,15 +892,15 @@ export class Game {
 
   onHit(e, S, me) {
     const { hud, audio, fx } = this, target = S.players.find(p => p.id === e.target), mine = e.target === me?.id;
-    fx.hit(e.x, 0.9, e.z, 'COOKED!');
+    fx.hit(e.x, 0.9, e.z, 'BONK!', (mine || e.by === me?.id) && this.camera.aspect > 1 ? 4 : 0);
     audio.play('crack', { at: mine ? null : { x: e.x, y: 1, z: e.z }, range: 40, ref: 4, gain: 1.2 });
     audio.play('bass', { at: mine || e.by === me?.id ? null : { x: e.x, y: 1, z: e.z }, range: 60, ref: 9, gain: 0.9, delay: 0.1 });
     if (target) this.voice.say('caught', target.color, 450);
-    if (target && !mine) hud.feed(`${target.name} got cooked`, PLAYER_COLORS[target.color]);
+    if (target && !mine && e.by !== me?.id) hud.feed(`${target.name} got bonked`, PLAYER_COLORS[target.color]);
     if (mine) {
       hud.flash('caught'); this.rig.shake(1); buzz('caught', this.settings); audio.play('lose', { gain: 0.45, delay: 0.55 });
-      hud.banner('You got *cooked*', 'You can watch the others now.', { alarm: true, ms: 2600, delay: 900 });   // after the comic burst
-    } else if (e.by === me?.id) { this.rig.shake(0.5); buzz('catch', this.settings); hud.banner(`${target?.name ?? 'One'} is *cooked*`, `+${SCORE.catch} aura`, { ms: 1700, delay: 1000 }); }
+      hud.banner('You got *bonked*', 'You can watch the others now.', { alarm: true, ms: 2600, delay: 900 });   // after the comic burst
+    } else if (e.by === me?.id) { this.rig.shake(0.5); buzz('catch', this.settings); hud.banner('*Bonked!*', `${target?.name ?? 'One more'}, +${SCORE.catch} aura`, { ms: 1700, delay: 1000 }); }
   }
 
   onNoise(e, me, own) {
@@ -949,6 +949,8 @@ export class Game {
     this.target = active && !spot && !blind ? this.findTarget(S, me, t) : null;
     const showBoard = S.phase === PHASE.RESULTS ? this.clock - this.resultsAt > RESULTS_DELAY_MS : this.showScores;
     const { status } = this.session, call = this.callFor(S, me, t), wave = this.waveFor(S, me, t), callout = active ? this.callout(me, call, wave, t) : null;
+    if (showBoard && S.phase === PHASE.RESULTS && !this.boardShown) hud.banner('');                         // nothing over the table
+    this.boardShown = showBoard;
     if (hiding && (spot || job || (this.hasMoved && t - S.phaseStart > 5000))) hud.hideCard();       // read, or already doing it
     const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot, callout?.press === 'jump' && callout.open) : [], crowded = this.input.touch && !!(this.target || this.opening || !this.hasMoved), tip = active && !blind && !callout && !crowded ? this.coach.pick(this.tips(S, me, t, seeking, seekerDist), t) : null;
     hud.update({

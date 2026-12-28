@@ -264,7 +264,7 @@ test('leaving and joining again in the same match brings score and turns back, a
     await until(() => row(server, b.selfId), 3000);
     a.action('settings', { bots: 0, hideSec: 30, rounds: 0 });
     a.action('start');
-    await until(() => b.snapshot.phase === 'hiding', 3000);
+    await until(() => b.snapshot?.phase === 'hiding', 3000);
     const { sim } = online(server), id = a.selfId;
     sim.player(id).score = 417;
     await a.leave();

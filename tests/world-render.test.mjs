@@ -9,6 +9,7 @@ import { createSky } from '../public/js/render/world-sky.js';
 import { applyLightGrid } from '../public/js/render/lighting.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { getBreakables, getOpenings, breakDistance } from '../public/js/shared/breakables.js';
+import { createHider, KIDS, TAUNT_MS } from '../public/js/render/kids.js';
 import { PROPS, BOARD, DAMAGE, SLAM, WORLD, CELL, WALL_H } from '../public/js/shared/constants.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
@@ -246,4 +247,68 @@ test('dispose releases every geometry, material and texture', () => {
     w.dispose();
     assert.deepEqual([...alive].map(r => r.type ?? r.constructor.name), []);
   }
+});
+
+// ---- the kids ----------------------------------------------------------------------------------
+
+const kidMesh = kid => { let mesh; kid.group.traverse(o => { if (o.isMesh) mesh = o; }); return mesh; };
+/** Runs a kid for `ms` with pose(t) and returns its corners as the shader places them: [[x, y, z, bone], ...]; from = seen from this bone. */
+function posed(kid, pose, ms, from) {
+  const mesh = kidMesh(kid), shader = { uniforms: {}, vertexShader: '' }, { position, aBone } = mesh.geometry.attributes, v = new THREE.Vector3(), m = new THREE.Matrix4();
+  for (let t = 0; t <= ms; t += 16) kid.update(0.016, { x: 0, y: 0, z: 0, yaw: 0, speed: 0, ...pose(t) });
+  mesh.customDepthMaterial.onBeforeCompile(shader);
+  const seen = new THREE.Matrix4(); if (from !== undefined) seen.fromArray(shader.uniforms.uBones.value, from * 16).invert();
+  return Array.from({ length: position.count }, (_, i) => { const b = aBone.getX(i); v.fromBufferAttribute(position, i).applyMatrix4(m.fromArray(shader.uniforms.uBones.value, b * 16)).applyMatrix4(seen); return [v.x, v.y, v.z, b]; });
+}
+const HEAD = 1, CAP = 10, FEET = [24, 25];
+const top = corners => corners.reduce((s, c) => Math.max(s, c[1]), -9);
+
+test('ten different kids, each one mesh inside the triangle budget', () => {
+  assert.equal(KIDS.length, 10);
+  for (const [lightGrid, all, one] of [[null, 5130, 5900], [{ lean: m => m }, 3980, 4700]]) {
+    const counts = KIDS.map((_, color) => {
+      const kid = createHider(THREE, { color, name: '', lightGrid }), mesh = kidMesh(kid), n = triangles(mesh);
+      let drawn = 0; kid.group.traverse(o => { if ((o.isMesh || o.isSprite) && o.visible) drawn++; });
+      assert.ok(finite(mesh) && n < one && drawn === 1, `kid ${color}: ${n} triangles, ${drawn} meshes`);
+      kid.dispose(); return n;
+    });
+    assert.ok(counts.reduce((s, n) => s + n, 0) / 10 <= all, counts.join());
+    assert.equal(new Set(counts).size, 10);
+  }
+});
+
+test('kids keep their size, and the tail of the nightcap hangs behind or on the left', () => {
+  for (let color = 0; color < 10; color++) {
+    const kid = createHider(THREE, { color, name: '', lightGrid: null });
+    const stand = posed(kid, () => ({}), 800), worn = posed(kid, () => ({}), 16, HEAD), tip = worn.filter(c => c[3] === CAP + 1), mean = i => tip.reduce((s, c) => s + c[i], 0) / tip.length;
+    assert.ok(top(stand) > 1.2 && top(stand) < 1.35, `kid ${color} stands ${top(stand).toFixed(3)} high`);
+    assert.ok(tip.length > 20 && (mean(0) < -0.15 || mean(2) > 0.2) && mean(0) < 0.05, `kid ${color}: tip at ${mean(0).toFixed(2)}, ${mean(2).toFixed(2)}`);
+    assert.ok(mean(1) < top(worn.filter(c => c[3] === HEAD)) - 0.08, `kid ${color}: the tail points up`);
+    const down = posed(kid, () => ({ crouch: true }), 900);
+    assert.ok(top(down) < 0.95, `kid ${color} crouches ${top(down).toFixed(3)} high`);
+    kid.dispose();
+  }
+});
+
+test('kids hold together in every pose', () => {
+  const poses = {
+    sprint: () => ({ speed: 4.8, sprint: true }), sneak: () => ({ speed: 1.5, crouch: true }), jump: t => ({ air: t > 200, y: t > 200 ? 0.5 : 0 }), stun: () => ({ stun: true }),
+    board: t => ({ board: t }), pry: t => ({ board: t, pry: true }), taunt: t => ({ taunt: Math.min(t, TAUNT_MS) }), caught: t => ({ caughtT: t }),
+  };
+  for (let color = 0; color < 10; color++) for (const [name, pose] of Object.entries(poses)) {
+    const kid = createHider(THREE, { color, name: '', lightGrid: null });
+    for (const ms of name === 'caught' ? [60, 350, 900, 2000] : [500, 900]) {
+      const corners = posed(kid, pose, ms);
+      assert.ok(corners.every(c => Number.isFinite(c[0] + c[1] + c[2]) && Math.hypot(c[0], c[2]) < 1.2 && c[1] > -0.2 && c[1] < 2.6), `kid ${color}, ${name} at ${ms} ms`);
+    }
+    kid.dispose();
+  }
+});
+
+test('a caught kid ends up asleep: lying down, off the floor, with letters above', () => {
+  const kid = createHider(THREE, { color: 3, name: '', lightGrid: null }), corners = posed(kid, t => ({ caughtT: t }), 1900);
+  const height = bone => { const of = corners.filter(c => bone.includes(c[3])); return of.reduce((s, c) => s + c[1], 0) / of.length; };
+  assert.ok(Math.abs(height([HEAD]) - height(FEET)) < 0.35 && height(FEET) > 0.2, `head ${height([HEAD]).toFixed(2)}, feet ${height(FEET).toFixed(2)}`);
+  assert.ok(height([29]) > height([HEAD]) && height([9]) < height([HEAD]));
+  kid.dispose();
 });

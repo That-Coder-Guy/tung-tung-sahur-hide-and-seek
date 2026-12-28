@@ -1,4 +1,4 @@
-// Tung Tung Tung Sahur, the seeker. No assets. His body is in sahur-model.js, the creatures that hide are in critters.js.
+// Tung Tung Tung Sahur, the seeker. No assets. His body is in sahur-model.js, the kids who hide are in kids.js.
 // He faces -Z at yaw 0. Limbs are solved with IK between joints, 10-11 draw calls (2 more during the slam).
 import { SWING, SLAM, CALL, clamp, angDiff } from '../shared/constants.js';
 import { applyLightGrid } from './lighting.js';
@@ -672,5 +672,5 @@ export function createSeeker(THREE, opts = {}) {
   });
 }
 
-// what critters.js shares with him
+// what kids.js shares with him
 export { createHeading, createBlink, finishCharacter };

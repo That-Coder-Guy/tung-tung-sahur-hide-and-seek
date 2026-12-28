@@ -482,7 +482,7 @@ export function createFx(THREE, scene, opts = {}) {
 
   const fx = {
     /** Big bat hit: chips, stars, flash and "TUNG!". */
-    hit(x, y, z, word = 'TUNG!') {
+    hit(x, y, z, word = 'TUNG!', far = 0) {
       sprite({ x, y, z, life: 0.16, size: 0.5, grow: 1.5, color: '#fff6d8', shape: STAR, alpha: 0.95, spin: 3 });
       for (let i = 0; i < 9; i++) {
         const a = i / 9 * TAU + rand(-0.2, 0.2), v = rand(2.5, 4.5);
@@ -493,7 +493,7 @@ export function createFx(THREE, scene, opts = {}) {
         const a = rand(0, TAU), v = rand(1.2, 4.2);
         chip({ x, y, z, vx: Math.cos(a) * v, vy: rand(1.5, 5), vz: Math.sin(a) * v, w: rand(0.02, 0.05), h: rand(0.05, 0.14), d: rand(0.012, 0.03), life: rand(1, 1.8), color: ['#c98d4c', '#e8bd80', '#8a5528'][i % 3] });
       }
-      if (word) fx.text(x, y + 0.75, z, word, HIT_COLOR, 0.95, 1.05);
+      if (word) fx.text(x, y + 0.75, z, word, HIT_COLOR, 0.95, 1.05, far);
     },
     /** Boards giving way: splinters, a few broken plank ends and a little dust. (The world throws the planks themselves.) */
     planks(x, y, z) {

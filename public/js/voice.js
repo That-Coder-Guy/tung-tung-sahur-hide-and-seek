@@ -1,21 +1,21 @@
 // The narrator: far too serious about all of this. He uses the browser's own speech, Italian if there is such a voice, and is
-// never needed to play. He only ever says the lines below and the names of creatures, never what players typed: some
+// never needed to play. He only ever says the lines below and the names of the kids, never what players typed: some
 // browsers send spoken text to a server.
-import { CRITTERS } from './shared/critters-data.js';
-import { creatureName } from './ui/faces.js';
+import { KIDS } from './shared/kids-data.js';
+import { kidName } from './ui/faces.js';
 
 // id: [Italian, English, weight]. A line only cuts off one that weighs less, and is dropped when it cannot start at once.
 const LINES = {
-  pick: i => [CRITTERS[i].line, `${creatureName(i)}! ${any('Incredible!', 'Magnificent!', 'Dramatic!', 'Nobody asked!')}`, 1],
+  pick: i => [KIDS[i].line, `${kidName(i)}! ${any('Incredible!', 'Magnificent!', 'Dramatic!', 'Nobody asked!')}`, 1],
   hello: () => ['Signore e signori... il nascondino!', 'Ladies and gentlemen... hide and seek!', 1],
-  hide: i => [`${creatureName(i)}... nasconditi!`, `${creatureName(i)}... hide!`, 2],
+  hide: i => [`${kidName(i)}... nasconditi!`, `${kidName(i)}... hide!`, 2],
   count: () => ['Tung Tung... non guardare!', 'Tung Tung... no peeking!', 2],
   seek: () => ['Sahùùùr!', 'Sahoooor!', 2],
-  caught: i => any([`${creatureName(i)}... cotto!`, `${creatureName(i)}... cooked!`, 3], [`Mamma mia! ${creatureName(i)}... cotto a puntino!`, `Mamma mia! ${creatureName(i)}... well done!`, 3]),
+  caught: i => any([`${kidName(i)}... a nanna!`, `${kidName(i)}... bedtime!`, 3], [`Mamma mia! ${kidName(i)}... buonanotte!`, `Mamma mia! ${kidName(i)}... good night!`, 3]),
   dodge: () => ['Troppo facile.', 'Too easy.', 2],
   last: () => ['Trenta secondi! Panico!', 'Thirty seconds! Panic!', 4],
-  seekerWins: () => any(['Tutti cotti. Un capolavoro.', 'Everybody is cooked. A masterpiece.', 5], ['Signori, il pranzo è servito.', 'Gentlemen, lunch is served.', 5]),
-  hidersWin: () => any(['Ancora crudi! Incredibile!', 'Still not cooked! Incredible!', 5], ['Tung Tung... che delusione.', 'Tung Tung... what a disappointment.', 5]),
+  seekerWins: () => any(['Tutti a nanna. Un capolavoro.', 'Everybody is asleep. A masterpiece.', 5], ['Signore e signori... buonanotte.', 'Ladies and gentlemen... good night.', 5]),
+  hidersWin: () => any(['Ancora svegli! Incredibile!', 'Still awake! Incredible!', 5], ['Tung Tung... che delusione.', 'Tung Tung... what a disappointment.', 5]),
   test: () => ['Io sono il narratore. Molto importante.', 'I am the narrator. Very important.', 5],
 };
 const any = (...list) => list[Math.floor(Math.random() * list.length)];
@@ -33,7 +33,7 @@ export class Narrator {
     return best('it') ?? best('en') ?? null;
   }
 
-  /** On phones the first call has to come from a tap. who = colour index, for the lines about a creature. */
+  /** On phones the first call has to come from a tap. who = colour index, for the lines about a kid. */
   say(id, who = 0, delay = 0) {
     if (!this.synth || !this.settings.narrator || !this.settings.volume || document.hidden) return;
     clearTimeout(this.waiting);

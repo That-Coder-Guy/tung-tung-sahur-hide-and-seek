@@ -3,8 +3,12 @@ import { ROLE, WORLD, SILL_H, WINDOW_TOP, fwd, clamp, angDiff } from './shared/c
 import { raycast } from './shared/physics.js';
 
 const NEAR_PAD = 0.22;                    // keep this far off surfaces so the near plane never cuts them
-/** Over the shoulder, in metres: how far behind the eyes, how far to the right (`tall`: on upright screens) and how far above them. */
-export const SHOULDER = { hider: { back: 1.7, side: 0.46, tall: 0.32, up: 0.2 }, seeker: { back: 1.9, side: 0.7, tall: 0.56, up: 0.08 } };
+/** Over the shoulder, in metres: how far behind the eyes, to the right and above them; `upright` = what differs on a screen taller than wide. */
+export const SHOULDER = {
+  hider: { back: 1.35, side: 0.42, up: 0.2, upright: { back: 1.6, side: 0.31 } },
+  seeker: { back: 1.9, side: 0.7, up: 0.08, upright: { side: 0.56 } },
+  asleep: { back: 2.8, side: 0, up: 0.25 },
+};
 const CRAMPED = 1;                        // less room than this behind the player: the camera climbs
 const SPOT_LOOK = 1.25;                   // radians the player may turn away from the opening
 
@@ -23,6 +27,7 @@ export class CameraRig {
     this.rumbleAmp = 0;                   // dies away slowly, for the ground slam
     this.tilt = 0;                        // lying on the ground tips the picture
     this.crouchK = 0;                     // smoothed 0..1 so ducking does not snap the view
+    this.squeeze = 0;                     // 0..1: no room beside the shoulder, so the camera looks over the cap
     this.lift = 0;                        // 0..1: with a wall right behind, the camera climbs and looks over the head
     this.bob = 0;
     this.yaw = 0;
@@ -36,7 +41,7 @@ export class CameraRig {
   cut() { this.dist = 0.6; }
 
   /** Follow an actor-like { x, y, z, crouch } of the given role. pull 0..1 widens the view, down = knocked over. Returns true when the camera sits inside the head. */
-  follow(world, target, role, yaw, pitch, dt, { sprinting = false, moving = false, firstPerson = this.firstPerson, pull = 0, down = false } = {}) {
+  follow(world, target, role, yaw, pitch, dt, { sprinting = false, moving = false, firstPerson = this.firstPerson, pull = 0, down = false, asleep = false } = {}) {
     const R = ROLE[role], cam = this.camera;
     this.crouchK += ((target.crouch ? 1 : 0) - this.crouchK) * Math.min(1, dt * 12);
     const eye = R.eye + (R.crouchEye - R.eye) * this.crouchK, [fx, fz] = fwd(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
@@ -49,14 +54,15 @@ export class CameraRig {
       x += fx * 0.1; z += fz * 0.1;
     } else {
       // shoulder offset, then pull back along the view until something solid is in the way
-      const tall = role === 'seeker', { back: want, up, ...at } = SHOULDER[role], side = (cam.aspect < 1 ? at.tall : at.side) * (1 - (tall ? 0.1 : 0.5) * this.lift), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+      const tall = role === 'seeker', at = SHOULDER[asleep ? 'asleep' : role], { back: want, side: out, up } = cam.aspect < 1 ? { ...at, ...at.upright } : at, side = out * (1 - (tall ? 0.1 : 0.5) * this.lift), rx = Math.cos(yaw), rz = -Math.sin(yaw);
       y += up - (tall ? 0 : 0.05 * this.crouchK);
       const free = this.probe(world, x, y, z, rx, 0, rz, side);
       x += rx * free; z += rz * free;
       const dx = -fx * cp, dy = -sp, dz = -fz * cp;
       const low = this.probe(world, x, y, z, dx, dy, dz, want), cramped = clamp((CRAMPED - low) * 1.4, 0, 1);
       this.lift += (cramped - this.lift) * Math.min(1, dt * 6);
-      y += this.probe(world, x, y, z, 0, 1, 0, (tall ? 0.45 : 0.6) * this.lift);
+      this.squeeze += ((side > 0 ? 1 - free / side : 0) - this.squeeze) * Math.min(1, dt * 8);
+      y += this.probe(world, x, y, z, 0, 1, 0, Math.max((tall ? 0.45 : 0.6) * this.lift, (tall ? 0.36 : 0.3) * this.squeeze));
       const edge = Math.min(leeway(x, dx), leeway(z, dz)), room = Math.min(edge, low < CRAMPED ? low + 0.35 : want, this.probe(world, x, y, z, dx, dy, dz, want));
       this.dist = room < this.dist ? room : this.dist + (room - this.dist) * Math.min(1, dt * 5);
       x += dx * this.dist; y += dy * this.dist; z += dz * this.dist;

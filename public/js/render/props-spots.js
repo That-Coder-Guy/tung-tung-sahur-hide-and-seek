@@ -116,7 +116,7 @@ export const SPOT_MOVERS = {
     },
     pose(o, open, shake) { o.rotation.y = s * (-open * 1.85 - Math.abs(shake) * 0.14); },
   })),
-  bathtub: [{                                     // drawn back to the wall: anywhere else it hangs between the camera and a brainrot beside the tub
+  bathtub: [{                                     // drawn back to the wall: anywhere else it hangs between the camera and a kid beside the tub
     at: [-0.97, 0, 0.41], thin: true, tint: PLAIN,
     build(g) { g.at(0, 0, 0, { ry: Math.PI / 2 }, () => { g.paint('#59e0d4', L.STRIPES); curtain(g, 0.18, 0, 0.36, 2.0, 0.34, 0.05, 6, 1); g.paint(WHITE); for (let i = 0; i < 7; i++) g.ball(0.02 + i * 0.053, 2.015, 0, 0.022, 0.026, 0.022, 5); }); },
     pose(o, open, shake) { o.scale.z = 1 - open * 0.4 + shake * 0.12; o.rotation.z = shake * 0.06; },

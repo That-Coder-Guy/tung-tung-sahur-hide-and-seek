@@ -20,7 +20,7 @@ import { createBoards } from './world-boards.js';
 import { createSky } from './world-sky.js';
 import { leanMaterial } from './lean.js';
 import { createSeeker } from './characters.js';
-import { createHider } from './critters.js';
+import { createHider } from './kids.js';
 import { TRIM, SHED, WHITE, LOUD } from './world-look.js';
 
 const DOOR_OPEN = 1.6;         // radians
@@ -241,7 +241,7 @@ function* build(level, quality) {
     /**
      * Uploads every buffer and texture and links every shader, hidden and off-screen things included, by drawing two frames
      * into a single pixel of the canvas. Call it behind the loading screen, after the group and the effects were added to the
-     * scene. One Sahur and one brainrot stay in memory from then on, never shown, so that nothing has to be prepared when the real
+     * scene. One Sahur and one kid stay in memory from then on, never shown, so that nothing has to be prepared when the real
      * ones appear, fade or are caught. After a lost WebGL context, call it again.
      */
     warmUp(renderer, scene, camera) {

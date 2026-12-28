@@ -1,20 +1,20 @@
-// Player-facing texts that are used in more than one place. The one important word of a line stands between stars: *cooked*.
+// Player-facing texts that are used in more than one place. The one important word of a line stands between stars: *bonked*.
 export const ROLE_TEXT = {
   seeker: {
-    title: 'You are *Tung Tung*', goal: 'Find every brainrot before the time is up.',
+    title: 'You are *Tung Tung*', goal: 'Find every kid before the time is up.',
     brief: [
       ['Click', 'primary', 'Swing. Whatever you hit breaks.'],
       ['Q', 'ability', 'Knock. Whoever stays silent shows up.'],
       ['R', 'slam', 'Slam the ground when the bar is full.', 'Slam the ground when this button turns pink.'],
     ],
     keys: [
-      ['Click', 'primary', 'Swing the bat. It cooks brainrots and breaks things. Boarded doors take two hits.'],
-      ['Q', 'ability', 'Knock three times. Brainrots nearby who stay silent show up.'],
+      ['Click', 'primary', 'Swing the bat. It sends kids to bed and breaks things. Boarded doors take two hits.'],
+      ['Q', 'ability', 'Knock three times. Kids nearby who stay silent show up.'],
       ['R', 'slam', 'Slam the ground once the bar is full. The wave smashes everything around you.', 'Slam the ground once this button is pink. The wave smashes everything around you.'],
     ],
   },
   hider: {
-    title: 'Hide!', goal: 'Do not get *cooked* before the time is up.',
+    title: 'Hide!', goal: 'Do not get *bonked* before the time is up.',
     brief: [
       ['W A S D', 'move', 'Move. Hold Shift to run.', 'Move. Push all the way to run.'],
       ['Mouse', 'look', 'Look around.'],
@@ -44,7 +44,7 @@ export const TIPS = {
   crouch: 'Sneaking makes no sound',
   decoy: 'Leave an alarm here to lure him away',
   taunt: 'He is close. Taunt him for aura!',
-  swing: 'Cooks brainrots, smashes the rest',
+  swing: 'Sends kids to bed, smashes the rest',
   call: 'Whoever nearby stays silent shows up',
 };
 
@@ -56,8 +56,8 @@ export const roundsText = ({ solo, bot }) => (solo ? (bot ? 'Two rounds' : 'One 
 
 export const SPOT_NAMES = { bed: 'under the bed', wardrobe: 'in the wardrobe', bathtub: 'in the bathtub', laundry: 'in the laundry basket', bush: 'in the bush', bin: 'in the bin', doghouse: 'in the doghouse' };
 export const REASON_TEXT = {
-  all_caught: ['Everybody got *cooked*', 'Tung Tung found every last brainrot.'],
-  time: ['Still *not cooked*', 'The time ran out before Tung Tung found everyone.'],
-  seeker_left: ['Tung Tung *gave up*', 'He left the game, so the hiders win.'],
-  no_hiders: ['Nobody left to *cook*', 'All the hiders left the game.'],
+  all_caught: ['Everybody got *bonked*', 'Tung Tung sent every last kid to bed.'],
+  time: ['Still *awake*', 'The time ran out before Tung Tung found everyone.'],
+  seeker_left: ['Tung Tung *gave up*', 'He left the game, so the kids win.'],
+  no_hiders: ['Nobody left to *bonk*', 'All the kids left the game.'],
 };

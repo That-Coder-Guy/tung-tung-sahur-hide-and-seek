@@ -1,12 +1,12 @@
 // In-game overlay. The game hands over a plain view model once per frame; the DOM is only touched when a value changes.
 import { h, ICONS } from './ui/icons.js';
 import { TUNG_FACE, TUNG_PEEK } from './ui/portraits.js';
-import { creatureFace, creatureName, loud } from './ui/faces.js';
+import { kidFace, kidName, loud } from './ui/faces.js';
 import { ROLE_TEXT, REASON_TEXT, keyName } from './ui/copy.js';
 import { clamp } from './shared/constants.js';
 
 const clockText = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-const PHASE_LABEL = { hiding: { hider: 'Find a *hiding place*', seeker: 'No peeking', none: 'Everybody is hiding' }, seeking: { hider: 'Tung Tung is *hunting*', seeker: '*Hunt* them down', none: 'Tung Tung is *hunting*' }, results: { hider: 'Round over', seeker: 'Round over', none: 'Round over' } };
+const PHASE_LABEL = { hiding: { hider: 'Find a *hiding place*', seeker: 'No peeking', none: 'Everybody is hiding' }, seeking: { hider: 'Tung Tung is *hunting*', seeker: '*Find* them all', none: 'Tung Tung is *hunting*' }, results: { hider: 'Round over', seeker: 'Round over', none: 'Round over' } };
 const PING_ICON = { slam: 'slam', step: 'foot', land: 'foot', cough: 'ear', taunt: 'taunt', decoy: 'clock', rustle: 'ear', hammer: 'hammer', ping: 'eye', reveal: 'eye', call: 'call' };
 
 export class Hud {
@@ -86,14 +86,14 @@ export class Hud {
     this.text(e.time, 'time', m.timed ? clockText(m.left) : '');
     this.bar(e.slitbar, 'slit', m.timed ? m.left / m.total : 0);
     this.when('final', m.final, v => e.log.classList.toggle('final', v));
-    this.loud(e.label, 'label', m.caught ? 'You got *cooked*' : m.inSpot ? '*Hidden.* Stay quiet' : PHASE_LABEL[m.phase]?.[role] ?? '');
+    this.loud(e.label, 'label', m.caught ? 'You got *bonked*' : m.inSpot ? '*Hidden.* Stay quiet' : PHASE_LABEL[m.phase]?.[role] ?? '');
     this.when('role', `${role}${m.me.color}${m.round}/${m.rounds}${m.score}${m.caught}`, () => {
-      const lines = [role === 'seeker' ? 'Tung Tung' : role === 'hider' ? creatureName(m.me.color) : 'You are watching', `Round ${m.round} of ${m.rounds}, ${m.score} aura`];
-      e.role.replaceChildren(h('b', { svg: role === 'seeker' ? TUNG_FACE : creatureFace(m.me.color) }), h('span', {}, lines[0], h('small', {}, lines[1])));
+      const lines = [role === 'seeker' ? 'Tung Tung' : role === 'hider' ? kidName(m.me.color) : 'You are watching', `Round ${m.round} of ${m.rounds}, ${m.score} aura`];
+      e.role.replaceChildren(h('b', { svg: role === 'seeker' ? TUNG_FACE : kidFace(m.me.color) }), h('span', {}, lines[0], h('small', {}, lines[1])));
     });
     this.when('kids', m.kids.map(k => `${k.color}${k.caught}`).join(), () => {
-      e.kids.setAttribute('aria-label', `${m.kids.filter(k => !k.caught).length} of ${m.kids.length} hiders left`);
-      e.kids.replaceChildren(...m.kids.map(k => h(k.caught ? 'span.out' : 'span', { svg: creatureFace(k.color), title: k.name })));
+      e.kids.setAttribute('aria-label', `${m.kids.filter(k => !k.caught).length} of ${m.kids.length} kids still awake`);
+      e.kids.replaceChildren(...m.kids.map(k => h(k.caught ? 'span.out' : 'span', { svg: kidFace(k.color), title: k.name })));
     });
     this.text(e.net, 'netText', m.net ?? ''); this.show(e.net, 'net', m.net);
 
@@ -254,7 +254,7 @@ export class Hud {
   roleCard(role, color) {
     const e = this.el, T = ROLE_TEXT[role];
     e.card.className = `rolecard mat ${role}`;
-    e.card.innerHTML = role === 'seeker' ? TUNG_FACE : creatureFace(color);
+    e.card.innerHTML = role === 'seeker' ? TUNG_FACE : kidFace(color);
     e.card.append(h('h2', {}, ...loud(T.title)), h('p', {}, ...loud(T.goal)), keyList(role, this.touch, 'brief'));
     e.card.hidden = false;
     clearTimeout(this.cardTimer);
@@ -280,14 +280,14 @@ export class Hud {
     this.when('boarding', !!m, v => this.root.classList.toggle('boarding', v));
     if (!m) return;
     this.when('boardBody', JSON.stringify([m.results, m.rows, m.selfId, m.caught, m.skip, m.away]), () => {
-      const r = m.results, [title, why] = !r ? ['Aura *so far*', ''] : m.away ? [REASON_TEXT[r.reason][0], 'You were away too long, so the round went on without you.'] : REASON_TEXT[r.reason], face = p => (p.role === 'seeker' ? TUNG_FACE : creatureFace(p.color));
+      const r = m.results, [title, why] = !r ? ['Aura *so far*', ''] : m.away ? [REASON_TEXT[r.reason][0], 'You were away too long, so the round went on without you.'] : REASON_TEXT[r.reason], face = p => (p.role === 'seeker' ? TUNG_FACE : kidFace(p.color));
       if (r) card.hidden = true;
       const winners = m.rows.slice(0, 3), podium = r?.final && winners.length > 1 && h('div.podium', {}, winners.map((p, i) => h(`div.p${i + 1}`, {}, h('span', { svg: face(p) }), h('b', {}, p.name), h('i', {}, i ? String(i + 1) : 'The W'))));
       board.replaceChildren(...[
         h('h2', {}, ...(r?.final && m.rows.length ? [m.rows[0].name, ' takes ', h('b.hot', {}, 'the\u00a0W')] : loud(title))), h('p', {}, ...(r?.final ? loud(`${title}. ${why}`) : [why])), podium,
-        h('table', {}, h('thead', {}, h('tr', {}, ...['Brainrot', 'Round', 'Aura'].map(c => h('th', { scope: 'col' }, c)))),
+        h('table', {}, h('thead', {}, h('tr', {}, ...['Player', 'Round', 'Aura'].map(c => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, m.rows.map(p => h(p.id === m.selfId ? 'tr.me' : 'tr', {},
-            h('td', {}, h('span', {}, h('i', { svg: face(p) }), h('b', {}, p.name), h(`small${p.role === 'hider' ? (p.status === 'caught' ? '.cooked' : '.raw') : ''}`, {}, note(p, m.caught)))), h('td', {}, `+${p.roundScore}`), h('td', {}, String(p.score)))))),
+            h('td', {}, h('span', {}, h('i', { svg: face(p) }), h('b', {}, p.name), h(`small${p.role === 'hider' ? (p.status === 'caught' ? '.bonked' : '.awake') : ''}`, {}, note(p, m.caught)))), h('td', {}, `+${p.roundScore}`), h('td', {}, String(p.score)))))),
         r && h('div.foot', {}, this.el.boardFoot = h('p'), m.skip && h('button.plank.small', { type: 'button', onclick: () => this.on.press('skip') }, m.skip, !this.touch && h('kbd', {}, 'Enter'))),
       ].filter(Boolean));
       this.last.delete('boardFoot');
@@ -296,7 +296,7 @@ export class Hud {
   }
 }
 
-const note = (p, caught) => (p.role === 'seeker' ? `Chef, cooked ${caught}` : p.role === 'none' ? 'Watching' : p.status === 'caught' ? 'Cooked' : 'Still not cooked');
+const note = (p, caught) => (p.role === 'seeker' ? `Bonked ${caught}` : p.role === 'none' ? 'Watching' : p.status === 'caught' ? 'Sent to bed' : 'Still awake');
 
 /** set: 'brief' = the three lines of the role screens, 'keys' = everything. A fourth entry is the wording for touch screens. */
 export function keyList(role, touch, set = 'keys') {

@@ -2,14 +2,14 @@
 import { PLAYER_COLORS, SETTING_LIMITS, MAX_PLAYERS, PHASE } from './shared/constants.js';
 import { h, ICONS } from './ui/icons.js';
 import { TUNG_FACE } from './ui/portraits.js';
-import { creatureFace, creatureName, shortName } from './ui/faces.js';
+import { kidFace, kidName, shortName } from './ui/faces.js';
 import { ROLE_TEXT, lobbyHint, roundsText, thumbs } from './ui/copy.js';
 import { Hud, keyList } from './hud.js';
 import { Input } from './input.js';
 import { AudioEngine } from './audio.js';
 import { Narrator } from './voice.js';
 import { createCaptions } from './ui/captions.js';
-import { CRITTERS } from './shared/critters-data.js';
+import { KIDS } from './shared/kids-data.js';
 import { Wake, buzz, canBuzz, canFill, isFull, isPhoneApple, toggleFull } from './ui/device.js';
 import { PageSim, prepareLevel } from './levels.js';
 import { nextSeed } from './shared/sim.js';
@@ -155,10 +155,10 @@ const hashCode = () => { const m = /^#([a-z0-9]{3,12})$/i.exec(location.hash); r
 function buildTitle() {
   $('name').value = prefs.name;
   $('name').addEventListener('input', e => { prefs.name = e.target.value; savePrefs(); });
-  const chosen = () => { $('creature').textContent = creatureName(prefs.color); $('name').placeholder = shortName(prefs.color); };
-  $('colors').append(...PLAYER_COLORS.map((c, i) => h('label', { title: creatureName(i) },
-    h('input', { type: 'radio', name: 'color', value: String(i), checked: i === prefs.color, 'aria-label': creatureName(i), onchange: () => { prefs.color = i; savePrefs(); chosen(); audio.play('tung', { pitch: 1.1 + i * 0.07, gain: 0.7 }); voice.say('pick', i); captions.show(CRITTERS[i].line); } }),
-    h('span', { svg: creatureFace(i) }))));
+  const chosen = () => { $('kid').textContent = kidName(prefs.color); $('name').placeholder = shortName(prefs.color); };
+  $('colors').append(...PLAYER_COLORS.map((c, i) => h('label', { title: kidName(i) },
+    h('input', { type: 'radio', name: 'color', value: String(i), checked: i === prefs.color, 'aria-label': kidName(i), onchange: () => { prefs.color = i; savePrefs(); chosen(); audio.play('tung', { pitch: 1.1 + i * 0.07, gain: 0.7 }); voice.say('pick', i); captions.show(KIDS[i].line); } }),
+    h('span', { svg: kidFace(i) }))));
   chosen();
   $('code').value = hashCode();
   $('btn-practice').addEventListener('click', () => enter('solo'));
@@ -244,10 +244,10 @@ function renderLobby(S) {
   $('lobby-code').textContent = solo ? 'Practice' : session.code;
   $('btn-copy').hidden = solo;
   $('lobby-hint').textContent = lobbyHint({ ...lobbyKind(), alone: expecting, link: backend?.kind === 'ws' });
-  $('lobby-count').textContent = `${S.players.length} of ${MAX_PLAYERS} brainrots`;
+  $('lobby-count').textContent = `${S.players.length} of ${MAX_PLAYERS} kids`;
   $('lobby-list').replaceChildren(...S.players.map(p => {
-    const li = h('li', { svg: creatureFace(p.color) });
-    li.append(h('span.pname', {}, p.name, h('small', {}, creatureName(p.color))), p.id === me ? h('span.tag.you', {}, 'You') : p.bot ? h('span.tag.bot', {}, 'Bot') : '');
+    const li = h('li', { svg: kidFace(p.color) });
+    li.append(h('span.pname', {}, p.name, h('small', {}, kidName(p.color))), p.id === me ? h('span.tag.you', {}, 'You') : p.bot ? h('span.tag.bot', {}, 'Bot') : '');
     if (p.id === S.leaderId && !solo) li.append(h('span.tag.lead', { svg: ICONS.crown }, 'Leader'));
     return li;
   }));
@@ -350,7 +350,7 @@ function buildFull() {
 }
 
 function buildHow() {
-  const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? TUNG_FACE : creatureFace(2) }, h('span', {}, role === 'seeker' ? 'As Tung Tung' : 'As a brainrot')), h('p', {}, ROLE_TEXT[role].goal.replaceAll('*', '')), keyList(role, touch));
+  const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? TUNG_FACE : kidFace(2) }, h('span', {}, role === 'seeker' ? 'As Tung Tung' : 'As a kid')), h('p', {}, ROLE_TEXT[role].goal.replaceAll('*', '')), keyList(role, touch));
   $('how-body').replaceChildren(h('div.roles', {}, column('hider'), column('seeker')),
     h('p.how-foot', {}, touch ? `${hand.move} walks: put it down anywhere on that side, and push all the way to run. ${hand.look} looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores, G fills the screen.'));
 }

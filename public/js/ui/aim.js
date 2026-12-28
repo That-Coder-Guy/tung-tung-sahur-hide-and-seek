@@ -1,4 +1,4 @@
-// A little help for Sahur on touch screens, where a thumb is not a mouse. It only knows brainrots he can see on his screen.
+// A little help for Sahur on touch screens, where a thumb is not a mouse. It only knows kids he can see on his screen.
 import { SWING, angDiff, clamp } from '../shared/constants.js';
 
 const REACH = 7, NEAR = 0.16, WIDE = 0.45;                   // metres; radians off the middle: where looking gets slower, how far help goes

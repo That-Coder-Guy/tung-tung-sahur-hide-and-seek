@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Narrator } from '../public/js/voice.js';
 import { PLAYER_COLORS } from '../public/js/shared/constants.js';
-import { creatureFace, creatureName, shortName } from '../public/js/ui/faces.js';
+import { KIDS } from '../public/js/shared/kids-data.js';
+import { kidFace, kidName, shortName } from '../public/js/ui/faces.js';
+import { REASON_TEXT, ROLE_TEXT, TIPS } from '../public/js/ui/copy.js';
 
 globalThis.document ??= { hidden: false };
 globalThis.SpeechSynthesisUtterance ??= class { constructor(text) { this.text = text; } };
@@ -19,13 +21,26 @@ function narrator(synth, settings = {}) {
   return n;
 }
 
-test('every colour has a creature with a face and a name that fits', () => {
+test('every colour has a kid with a face and a name that fits', () => {
   for (const i of PLAYER_COLORS.keys()) {
-    assert.match(creatureFace(i), /^<svg /);
-    assert.ok(shortName(i).length <= 16 && creatureName(i).startsWith(shortName(i)));
+    assert.match(kidFace(i), /^<svg /);
+    assert.ok(shortName(i).length <= 16 && kidName(i).startsWith(shortName(i)));
   }
-  assert.equal(new Set(PLAYER_COLORS.map((_, i) => creatureFace(i))).size, PLAYER_COLORS.length);
-  assert.equal(creatureName(99), creatureName(0));
+  assert.equal(new Set(PLAYER_COLORS.map((_, i) => kidFace(i))).size, PLAYER_COLORS.length);
+  assert.equal(new Set(PLAYER_COLORS.map((_, i) => shortName(i))).size, PLAYER_COLORS.length);       // the first word is used alone
+  assert.equal(kidName(99), kidName(0));
+  for (const { name, line } of KIDS) assert.ok(line.startsWith(`${name}!`) && line.split(' ').length <= 8, line);
+});
+
+test('kids get bonked and sent to bed, nobody is cooked', () => {
+  assert.doesNotMatch(JSON.stringify([ROLE_TEXT, TIPS, REASON_TEXT]), /cook|chef|lunch|brainrot|creature|animal/i);
+  for (const id of ['caught', 'seekerWins', 'hidersWin']) {
+    for (const lang of ['it-IT', 'en-US']) for (let i = 0; i < 20; i++) {
+      const synth = speaker([lang]);
+      narrator(synth).say(id, i % 10);
+      assert.doesNotMatch(synth.said[0].text, /\bcook|\bcott|\bcrud|pranzo|lunch|well done/i);
+    }
+  }
 });
 
 test('the narrator speaks short lines, Italian with an Italian voice and English otherwise', () => {

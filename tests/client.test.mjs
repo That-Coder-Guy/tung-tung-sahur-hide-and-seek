@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { History } from '../public/js/ui/history.js';
 import { findStage, lineUp, beside } from '../public/js/ui/stage.js';
 import { pieces } from '../public/js/ui/captions.js';
-import { CRITTERS } from '../public/js/shared/critters-data.js';
+import { KIDS } from '../public/js/shared/kids-data.js';
 import { Coach } from '../public/js/ui/coach.js';
 import { Governor, Pacer, SCALES, guessQuality, pixelRatio } from '../public/js/ui/quality.js';
 import { assist } from '../public/js/ui/aim.js';
@@ -74,7 +74,7 @@ test('the stage is free, outdoors, in sight of the camera and the same every tim
 
 test('captions: every line of the narrator in pieces of at most three words, nothing lost', () => {
   assert.deepEqual(pieces('Pronto? Nessuno risponde. Tragedia!'), ['Pronto?', 'Nessuno risponde.', 'Tragedia!']);
-  for (const { line } of CRITTERS) {
+  for (const { line } of KIDS) {
     const list = pieces(line), bare = text => text.replace(/[^\p{L}]/gu, '');
     assert.equal(bare(list.join('')), bare(line));
     for (const piece of list) assert.ok(piece.split(' ').length <= 3 && piece.length <= 24, piece);
@@ -377,7 +377,7 @@ test('caught in practice one may end the round', () => {
   assert.equal(S.phase, PHASE.SEEKING);
 });
 
-test('brainrots knocked down by the slam are pointed at while they lie there, the fence says that it holds', () => {
+test('kids knocked down by the slam are pointed at while they lie there, the fence says that it holds', () => {
   const { game, me, S, calls, did } = clientGame('seeker', { slam: { by: 'me', x: 20, z: 20, at: 900 } });
   S.players.push({ id: 'kid', role: 'hider', status: 'alive', x: 20, z: 26 });
   game.knocked = { n: 0, until: 5000 };

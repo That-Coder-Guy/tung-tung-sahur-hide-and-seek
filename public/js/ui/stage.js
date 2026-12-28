@@ -3,7 +3,7 @@ import { WORLD, fwd, rng } from '../shared/constants.js';
 import { overlaps, raycast } from '../shared/physics.js';
 
 const CAM_DIST = 4.7, CLEAR = [0.8, 1.4, 2, 2.6, 3.2, 3.8];      // metres from the camera towards Sahur that are checked for things in the way
-export const FRONT_ROW = 5;                // creatures in the first row of the lobby
+export const FRONT_ROW = 5;                // kids in the first row of the lobby
 
 /** Samples yard positions and scores the view: house front and lit windows behind Sahur, nothing in the way. Deterministic. */
 export function findStage(level, world) {
@@ -22,7 +22,7 @@ export function findStage(level, world) {
     const behind = sees(0, 24);
     if (behind < CAM_DIST + 2.5) continue;
     if (CLEAR.some(d => overlaps(world, cx + fx * d, 0, cz + fz * d, 0.45, 2))) continue;          // not even a lamp post
-    let score = behind > 23 ? -4 : 3 - Math.abs(behind - 11) * 0.35;
+    let score = (behind > 23 ? -4 : 3 - Math.abs(behind - 11) * 0.35) + 4 * (0.72 * fx - 0.69 * fz);          // the moon on their faces, see MOON_DIR
     for (const l of lights) {
       const dx = l.x - cx, dz = l.z - cz, ahead = dx * fx + dz * fz, side = Math.abs(dx * fz - dz * fx);
       if (ahead < CAM_DIST + 1 || ahead > 18 || side > ahead * 0.75) continue;
@@ -39,12 +39,12 @@ export function findStage(level, world) {
   return { sahur: { x: best.x, z: best.z, yaw: best.yaw + Math.PI }, view: best.yaw, camera: { x: best.cx, y: 1.45, z: best.cz } };
 }
 
-/** Where creature i of n stands, facing the camera: up to five in a row in front of Sahur, number 0 in the middle, the others in the gaps behind them. */
+/** Where kid i of n stands, facing the camera: up to five in a row in front of Sahur, number 0 in the middle, the others in the gaps behind them. */
 export function lineUp(stage, i, n) {
   const front = Math.min(n, FRONT_ROW), j = i - front, turn = k => (k % 2 ? 1 : -1) * Math.ceil(k / 2);
   return place(stage, j < 0 ? turn(i) * 0.72 + (front % 2 ? 0 : -0.36) : [1.08, -1.08, 1.8, -1.8, 0.36][j % 5], j < 0 ? 1.3 : 0.6);
 }
-/** Where the creature picked on the title stands: at Sahur's side, away from the menu, or, on small upright phones, under the logo. */
+/** Where the kid picked on the title stands: at Sahur's side, away from the menu, or, on small upright phones, under the logo. */
 export const beside = (stage, narrow, small = false) => (small ? place(stage, -1.3, 0.7) : place(stage, narrow ? 0.62 : 0.95, narrow ? 0.75 : 0.7));
 
 function place(stage, side, forward) {
