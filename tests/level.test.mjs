@@ -163,7 +163,7 @@ test('walkable matches the geometry and is one connected area', () => each((l, m
 test('spawns: seeker at the gate, hiders apart from each other and from the seeker', () => each((l, m) => {
   const s = l.seekerSpawn, gate = l.gates.find(g => g.kind === 'gate');
   assert.ok(free(l, s.x, s.z, ROLE.seeker.radius) && l.walkable[cellAt(s.x, s.z)], m);
-  assert.ok(Math.hypot(s.x - gate.x, s.z - gate.z) < 2, `${m}: seeker is not at the gate`);
+  assert.ok(Math.abs(s.x - gate.x) < 0.5 && gate.z - s.z > 2.3 && gate.z - s.z < 3.2, `${m}: seeker is not at the gate, with room for a camera behind him`);
   assert.ok(gate.z > WORLD - 1 && gate.w <= 3, m);
   l.hiderSpawns.forEach((h, i) => {
     assert.ok(l.walkable[cellAt(h.x, h.z)] && free(l, h.x, h.z, ROLE.hider.radius), `${m}: hider ${i}`);

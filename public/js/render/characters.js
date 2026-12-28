@@ -1,7 +1,8 @@
 // Procedural characters: Tung Tung Tung Sahur (seeker) and the pyjama kids (hiders). No assets.
 // Models face -Z at yaw 0. Limbs are solved with IK between joints and drawn as one InstancedMesh, so a
-// whole character is 11-12 draw calls (seeker, 2 more during the slam) or 6-8 (hider) and limbs can never come apart.
-import { PLAYER_COLORS, SWING, SLAM, CALL, clamp, angDiff } from '../shared/constants.js';
+// whole character is 11-12 draw calls (seeker, 2 more during the slam) or 6-8 (hider, 2 more while
+// boarding up) and limbs can never come apart.
+import { PLAYER_COLORS, SWING, SLAM, CALL, BOARD, clamp, angDiff } from '../shared/constants.js';
 import { applyLightGrid } from './lighting.js';
 import {
   TAU, clamp01, mix, smooth, easeOut, damp, gauss, hashString, acquire, release, idOf,
@@ -127,6 +128,18 @@ function createBlink() {
   };
 }
 
+/** Primitive makers with segment counts for a level of detail k (1 = close up). */
+function shapes(THREE, k) {
+  const n = (count, least = 3) => Math.max(least, Math.round(count * k));
+  return {
+    n,
+    ball: (w, h, ...arc) => new THREE.SphereGeometry(1, n(w, 5), n(h, 3), ...arc),
+    capsule: (r, length) => new THREE.CapsuleGeometry(r, length, n(4, 1), n(8, 5)),
+    torus: (r, tube, around, along, ...arc) => new THREE.TorusGeometry(r, tube, n(around, 4), n(along), ...arc),
+    lathe: (profile, segments, ...arc) => lathe(THREE, profile, n(segments), ...arc),
+  };
+}
+
 /** Assemble the public Character object around a root group. */
 function finishCharacter(THREE, group, opts, tagHeight, tagColor, parts) {
   const character = {
@@ -196,14 +209,15 @@ function carve(s, y) {
   return d;
 }
 
-function buildLog(THREE) {
-  // Denser rows and columns around the face.
+function buildLog(THREE, detailed) {
+  // Denser rows and columns around the face. Below and behind it the log is a plain cylinder.
   const angles = [], rows = [LOG.y0 - 1e-4];             // the extra first row closes the bottom
-  for (let i = 0; i <= 56; i++) angles.push(-0.95 + 1.9 * i / 56);
-  for (let i = 1; i <= 26; i++) angles.push(0.95 + (TAU - 1.9) * i / 26);
+  const [front, back, foot, belly, mouth, eyes, dome] = detailed ? [48, 18, 4, 4, 42, 24, 10] : [26, 10, 2, 2, 21, 12, 6];
+  for (let i = 0; i <= front; i++) angles.push(-0.95 + 1.9 * i / front);
+  for (let i = 1; i <= back; i++) angles.push(0.95 + (TAU - 1.9) * i / back);
   const span = (a, b, n) => { for (let i = 0; i < n; i++) rows.push(a + (b - a) * i / n); };
-  span(0.66, 0.72, 4); span(0.72, 1.16, 10); span(1.16, 1.5, 54); span(1.5, 1.8, 30);
-  for (let i = 0; i <= 14; i++) rows.push(1.8 + 0.2 * Math.sin(Math.PI / 2 * i / 14));
+  span(0.66, 0.72, foot); span(0.72, 1.17, belly); span(1.17, 1.5, mouth); span(1.5, 1.8, eyes);
+  for (let i = 0; i <= dome; i++) rows.push(1.8 + 0.2 * Math.sin(Math.PI / 2 * i / dome));
   const position = [], uv = [], index = [], cols = angles.length;
   for (const y of rows) for (const a of angles) {
     const s = (a > Math.PI ? a - TAU : a) * LOG.r;
@@ -249,8 +263,8 @@ function seededRandom(seed) {
 }
 
 /** Paint the log: `bump` false = colour map, true = matching height map. Coordinates are metres: arc from the front, height. */
-function paintLog(bump) {
-  const scale = bump ? 0.5 : 1, W = BODY_TEX.w * scale, H = BODY_TEX.h * scale;
+function paintLog(bump, detailed) {
+  const scale = (bump ? 0.5 : 1) * (detailed ? 1 : 0.5), W = BODY_TEX.w * scale, H = BODY_TEX.h * scale;
   const el = canvas(W, H), ctx = el.getContext('2d'), rnd = seededRandom(77);
   const X = s => W * (0.5 + s / (TAU * LOG.r)), Y = y => H * (1 - (y - LOG.y0) / (LOG.y1 - LOG.y0)), U = W / (TAU * LOG.r);
   const tone = (color, height) => (bump ? height : color);
@@ -347,59 +361,60 @@ function paintEye() {
 }
 
 /** Bone-like limb of unit length and radius: knobbly ends, slimmer middle. capRatio = radius / length of a typical use. */
-function unitLimb(THREE, capRatio, waist, segments) {
+function unitLimb(THREE, capRatio, waist, segments, cap) {
   const profile = [[0.001, -capRatio]];
-  for (let i = 1; i <= 4; i++) profile.push([Math.sin(i / 4 * Math.PI / 2), -capRatio * Math.cos(i / 4 * Math.PI / 2)]);
-  profile.push([mix(1, waist, 0.7), 0.16], [waist, 0.4], [waist, 0.65], [mix(1, waist, 0.7), 0.86]);
-  for (let i = 0; i <= 4; i++) profile.push([Math.max(0.001, Math.cos(i / 4 * Math.PI / 2)), 1 + capRatio * Math.sin(i / 4 * Math.PI / 2)]);
+  for (let i = 1; i <= cap; i++) profile.push([Math.sin(i / cap * Math.PI / 2), -capRatio * Math.cos(i / cap * Math.PI / 2)]);
+  if (waist < 0.9) profile.push([mix(1, waist, 0.7), 0.16], [waist, 0.4], [waist, 0.65], [mix(1, waist, 0.7), 0.86]);
+  else profile.push([waist, 0.5]);
+  for (let i = 0; i <= cap; i++) profile.push([Math.max(0.001, Math.cos(i / cap * Math.PI / 2)), 1 + capRatio * Math.sin(i / cap * Math.PI / 2)]);
   return lathe(THREE, profile, segments);
 }
 
 const LIMB_WOOD = '#9d6a3d', HAND_WOOD = '#ab7443', NAIL = '#e0b283';
 
-function buildFist(THREE) {
-  const parts = [{ g: new THREE.SphereGeometry(1, 12, 9), scale: [0.036, 0.055, 0.032], at: [0.004, 0, 0.032], color: HAND_WOOD }];
+function buildFist(THREE, { ball, capsule, torus }) {
+  const parts = [{ g: ball(12, 9), scale: [0.036, 0.055, 0.032], at: [0.004, 0, 0.032], color: HAND_WOOD }];
   for (let i = 0; i < 4; i++) {              // fingers curl from the palm (+Z) around the front of the grip
     const y = -0.039 + i * 0.026, start = 2.5, arc = 4.3, r = 0.0325, tube = 0.0148;
-    parts.push({ g: new THREE.TorusGeometry(r, tube, 8, 14, arc), rot: [Math.PI / 2, 0, start], at: [0, y, 0], color: HAND_WOOD, uv: [1, 0.2] });
-    parts.push({ g: new THREE.SphereGeometry(tube, 8, 6), at: [Math.cos(start + arc) * r, y, Math.sin(start + arc) * r], color: HAND_WOOD });
+    parts.push({ g: torus(r, tube, 7, 14, arc), rot: [Math.PI / 2, 0, start], at: [0, y, 0], color: HAND_WOOD, uv: [1, 0.2] });
+    parts.push({ g: ball(8, 6), scale: tube, at: [Math.cos(start + arc) * r, y, Math.sin(start + arc) * r], color: HAND_WOOD });
   }
-  parts.push({ g: new THREE.CapsuleGeometry(0.0145, 0.05, 4, 8), rot: [0.5, 0, 1.2], at: [0.012, 0.06, -0.022], color: HAND_WOOD });
+  parts.push({ g: capsule(0.0145, 0.05), rot: [0.5, 0, 1.2], at: [0.012, 0.06, -0.022], color: HAND_WOOD });
   return bake(THREE, parts);
 }
 
 /** Left hand hanging from the wrist: fingers along -Y, palm towards +X, thumb towards -Z. */
-function buildOpenHand(THREE) {
-  const parts = [{ g: new THREE.SphereGeometry(1, 12, 9), scale: [0.021, 0.056, 0.045], at: [0, -0.05, 0], color: HAND_WOOD }];
+function buildOpenHand(THREE, { ball, capsule }) {
+  const parts = [{ g: ball(12, 9), scale: [0.021, 0.056, 0.045], at: [0, -0.05, 0], color: HAND_WOOD }];
   const finger = (y, z, len, spread) => {
     const x2 = 0.016, y2 = y - len * 0.86;
-    parts.push({ g: new THREE.CapsuleGeometry(0.0125, len * 0.5, 4, 8), at: [0.004, y - len * 0.33, z + spread * 0.33], rot: [-spread * 8, 0, 0.12], color: HAND_WOOD });
-    parts.push({ g: new THREE.CapsuleGeometry(0.0115, len * 0.42, 4, 8), at: [x2, y2, z + spread], rot: [-spread * 8, 0, 0.42], color: HAND_WOOD });
-    parts.push({ g: new THREE.SphereGeometry(1, 6, 5), scale: [0.006, 0.012, 0.008], at: [x2 + 0.003, y2 - len * 0.17, z + spread], rot: [0, 0, 0.42], color: NAIL });
+    parts.push({ g: capsule(0.0125, len * 0.5), at: [0.004, y - len * 0.33, z + spread * 0.33], rot: [-spread * 8, 0, 0.12], color: HAND_WOOD });
+    parts.push({ g: capsule(0.0115, len * 0.42), at: [x2, y2, z + spread], rot: [-spread * 8, 0, 0.42], color: HAND_WOOD });
+    parts.push({ g: ball(6, 5), scale: [0.006, 0.012, 0.008], at: [x2 + 0.003, y2 - len * 0.17, z + spread], rot: [0, 0, 0.42], color: NAIL });
   };
   finger(-0.088, -0.033, 0.085, -0.008); finger(-0.096, -0.011, 0.097, -0.002);
   finger(-0.094, 0.012, 0.09, 0.003); finger(-0.084, 0.032, 0.07, 0.009);
-  parts.push({ g: new THREE.CapsuleGeometry(0.0145, 0.05, 4, 8), at: [0.006, -0.055, -0.052], rot: [0.75, 0, 0.15], color: HAND_WOOD });
+  parts.push({ g: capsule(0.0145, 0.05), at: [0.006, -0.055, -0.052], rot: [0.75, 0, 0.15], color: HAND_WOOD });
   return bake(THREE, parts);
 }
 
 /** Big humanlike foot. Origin at the ankle (ANKLE above the sole), toes towards -Z; side 1 = right foot. */
-function buildFoot(THREE, side) {
+function buildFoot(THREE, { ball }, side) {
   const wood = HAND_WOOD, sole = y => y - ANKLE;
   const parts = [
-    { g: new THREE.SphereGeometry(1, 14, 10), scale: [0.046, 0.05, 0.058], at: [0, sole(0.05), 0.022], color: wood },
-    { g: new THREE.SphereGeometry(1, 16, 10), scale: [0.05, 0.047, 0.125], at: [0, sole(0.05), -0.06], rot: [-0.13, 0, 0], color: wood },
-    { g: new THREE.SphereGeometry(1, 16, 10), scale: [0.064, 0.032, 0.062], at: [0, sole(0.033), -0.135], color: wood },
+    { g: ball(14, 10), scale: [0.046, 0.05, 0.058], at: [0, sole(0.05), 0.022], color: wood },
+    { g: ball(16, 10), scale: [0.05, 0.047, 0.125], at: [0, sole(0.05), -0.06], rot: [-0.13, 0, 0], color: wood },
+    { g: ball(16, 10), scale: [0.064, 0.032, 0.062], at: [0, sole(0.033), -0.135], color: wood },
   ];
   [[-0.043, 0.024, 0.037, -0.2], [-0.012, 0.018, 0.03, -0.207], [0.012, 0.0165, 0.027, -0.2], [0.034, 0.0155, 0.025, -0.189], [0.053, 0.0145, 0.022, -0.173]]
     .forEach(([x, r, len, z]) => {
-      parts.push({ g: new THREE.SphereGeometry(1, 10, 8), scale: [r, r, len], at: [x * side, sole(r), z], color: wood });
-      parts.push({ g: new THREE.SphereGeometry(1, 8, 6), scale: [r * 0.62, r * 0.35, r * 0.62], at: [x * side, sole(r * 1.75), z - len * 0.6], rot: [-0.5, 0, 0], color: NAIL });
+      parts.push({ g: ball(10, 8), scale: [r, r, len], at: [x * side, sole(r), z], color: wood });
+      parts.push({ g: ball(8, 6), scale: [r * 0.62, r * 0.35, r * 0.62], at: [x * side, sole(r * 1.75), z - len * 0.6], rot: [-0.5, 0, 0], color: NAIL });
     });
   return bake(THREE, parts);
 }
 
-function buildBat(THREE) {
+function buildBat(THREE, { lathe, n }) {
   const outline = [[0.001, -0.115], [0.026, -0.113], [0.034, -0.102], [0.034, -0.092], [0.02, -0.08], [0.0175, -0.06], [0.0175, 0.02], [0.018, 0.1],
     [0.02, 0.19], [0.0245, 0.28], [0.032, 0.38], [0.041, 0.5], [0.0465, 0.61], [0.048, 0.7], [0.0465, 0.76], [0.041, 0.795], [0.028, 0.815], [0.001, BAT_TIP]];
   // painted bands [from, to, colour]; their edges become rings of the lathe so they stay crisp
@@ -411,18 +426,26 @@ function buildBat(THREE) {
     return mix(r0, r1, (y - y0) / (y1 - y0));
   };
   return bake(THREE, [{
-    g: lathe(THREE, heights.map(y => [radius(y), y]), 18),
+    g: lathe(heights.map(y => [radius(y), y]), 18),
     color: (x, y) => bands.find(([from, to]) => y > from && y < to)?.[2] ?? (y < -0.08 ? '#c98d4c' : y < 0.165 ? '#c4443a' : '#f0c07a'),
   }]);
 }
 
-function buildSeekerParts(THREE) {
+/** The eyeball without the part that never leaves the log. The iris looks along -Z, at u = 0.75 of a full sphere. */
+function buildEye(THREE, n) {
+  const g = new THREE.SphereGeometry(EYE.r, n(26), n(22), Math.PI * 0.8, Math.PI * 1.4), uv = g.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setX(i, 0.4 + 0.7 * uv.getX(i));
+  return g;
+}
+
+function buildSeekerParts(THREE, detailed) {
+  const to = shapes(THREE, detailed ? 0.85 : 0.5), { ball, torus, lathe, n } = to;
   const lidR = EYE.r * 1.055, lids = [], tie = '#b3262b', tieDark = '#7f171d';
   for (const side of [-1, 1]) {
-    lids.push({ g: new THREE.SphereGeometry(lidR, 26, 12, 0, TAU, 0, Math.PI / 2), at: [side * EYE.x, 0, 0], color: '#bb8350', uv: [1, 0.5] });
-    lids.push({ g: new THREE.TorusGeometry(lidR - 0.003, 0.0065, 7, 30), at: [side * EYE.x, 0, 0], rot: [Math.PI / 2, 0, 0], color: '#6e3a18', uv: [2, 0.1] });
+    lids.push({ g: ball(24, 9, 0, TAU, 0, Math.PI / 2), scale: lidR, at: [side * EYE.x, 0, 0], color: '#bb8350', uv: [1, 0.5] });
+    lids.push({ g: torus(lidR - 0.003, 0.0065, 6, 30), at: [side * EYE.x, 0, 0], rot: [Math.PI / 2, 0, 0], color: '#6e3a18', uv: [2, 0.1] });
   }
-  const brow = new THREE.SphereGeometry(1, 16, 10), P = brow.attributes.position;
+  const brow = ball(16, 10), P = brow.attributes.position;
   for (let i = 0; i < P.count; i++) {          // arched, tapering bean
     const x = P.getX(i), taper = 1 - 0.35 * x * x;
     P.setXYZ(i, x * 0.058, P.getY(i) * 0.0155 * taper - 0.016 * x * x, P.getZ(i) * 0.017 * taper + 0.014 * x * x);
@@ -430,19 +453,19 @@ function buildSeekerParts(THREE) {
   brow.computeVertexNormals();
   const band = [[0.293, -0.062], [0.304, -0.05], [0.308, 0], [0.304, 0.05], [0.29, 0.062]];
   const cloth = [
-    { g: lathe(THREE, band, 40), scale: [1, 1, 1.09], color: (x, y) => (Math.abs(y) > 0.045 ? tieDark : tie) },
-    { g: new THREE.SphereGeometry(1, 10, 8), scale: [0.05, 0.042, 0.035], at: [0, 0, 0.345], color: tieDark },
-    { g: new THREE.SphereGeometry(1, 10, 8), scale: [0.075, 0.036, 0.022], at: [-0.075, 0.03, 0.345], rot: [0, 0.2, -0.45], color: tie },
-    { g: new THREE.SphereGeometry(1, 10, 8), scale: [0.075, 0.036, 0.022], at: [0.075, 0.03, 0.345], rot: [0, -0.2, 0.45], color: tie },
+    { g: lathe(band, 40), scale: [1, 1, 1.09], color: (x, y) => (Math.abs(y) > 0.045 ? tieDark : tie) },
+    { g: ball(10, 8), scale: [0.05, 0.042, 0.035], at: [0, 0, 0.345], color: tieDark },
+    { g: ball(10, 8), scale: [0.075, 0.036, 0.022], at: [-0.075, 0.03, 0.345], rot: [0, 0.2, -0.45], color: tie },
+    { g: ball(10, 8), scale: [0.075, 0.036, 0.022], at: [0.075, 0.03, 0.345], rot: [0, -0.2, 0.45], color: tie },
     { g: new THREE.BoxGeometry(0.06, 0.3, 0.012), at: [-0.05, -0.16, 0.345], rot: [0.1, 0, -0.22], color: tie },
     { g: new THREE.BoxGeometry(0.055, 0.24, 0.012), at: [0.055, -0.13, 0.35], rot: [0.15, 0, 0.28], color: tieDark },
   ];
-  const logMap = canvasTexture(THREE, paintLog(false)), logBump = canvasTexture(THREE, paintLog(true), false);
+  const logMap = canvasTexture(THREE, paintLog(false, detailed)), logBump = canvasTexture(THREE, paintLog(true, detailed), false);
   logMap.wrapS = logBump.wrapS = THREE.RepeatWrapping;
   return {
-    log: buildLog(THREE), eye: new THREE.SphereGeometry(EYE.r, 32, 24), lids: bake(THREE, lids), brow, blindfold: bake(THREE, cloth),
-    limb: unitLimb(THREE, 0.1, 0.78, 14), fist: buildFist(THREE), hand: buildOpenHand(THREE),
-    footL: buildFoot(THREE, -1), footR: buildFoot(THREE, 1), bat: buildBat(THREE),
+    log: buildLog(THREE, detailed), eye: buildEye(THREE, n), lids: bake(THREE, lids), brow, blindfold: bake(THREE, cloth),
+    limb: unitLimb(THREE, 0.1, 0.78, n(14), n(4)), fist: buildFist(THREE, to), hand: buildOpenHand(THREE, to),
+    footL: buildFoot(THREE, to, -1), footR: buildFoot(THREE, to, 1), bat: buildBat(THREE, to),
     logMap, logBump,
     wood: canvasTexture(THREE, paintPlainWood()), eyeMap: canvasTexture(THREE, paintEye()),
   };
@@ -556,8 +579,12 @@ void main() {
   gl_FragColor = vec4(gl_FragColor.rgb, 0.6) * min(alpha, 1.0);              // premultiplied: part paint, part light, so it stays red on any floor
 }`;
 
+/**
+ * opts: { lightGrid, name, quality, detailed }. detailed (default: unless quality is 'low') = fine carving and large textures,
+ * about 22000 triangles; otherwise about 8000, which looks the same from three metres away.
+ */
 export function createSeeker(THREE, opts = {}) {
-  const geo = acquire('seeker-parts', () => buildSeekerParts(THREE));
+  const detailed = opts.detailed ?? opts.quality !== 'low', partsKey = `seeker-parts:${detailed}`, geo = acquire(partsKey, () => buildSeekerParts(THREE, detailed));
   const group = new THREE.Group(), rig = new THREE.Group(), torso = new THREE.Group();
   group.add(rig); rig.add(torso);
   torso.rotation.order = 'YXZ';
@@ -887,7 +914,7 @@ export function createSeeker(THREE, opts = {}) {
     dispose() {
       skin.dispose(); quad.dispose();
       for (const item of [trailGeo, trailMat, glowGeo, glowMat, warnMat]) item.dispose();
-      release('seeker-parts', set => { for (const key in set) set[key].dispose(); });
+      release(partsKey, set => { for (const key in set) set[key].dispose(); });
     },
   });
 }
@@ -898,7 +925,7 @@ export function createSeeker(THREE, opts = {}) {
 
 const SKIN = ['#f0bf94', '#dca06f', '#b97849', '#8f5933'], HAIR = ['#1f1512', '#2d1d15', '#3f2415', '#15131c'];
 const KID = { hip: 0.3, shoulderX: 0.135, shoulderY: 0.27, arm: 0.135, leg: 0.123, ankle: 0.045, neck: 0.33, head: 0.19 };
-const HEAD_R = 0.25;
+const HEAD_R = 0.25, KID_DETAIL = 0.6;
 const VARIANTS = { hat: ['peci', 'bun', 'nightcap'], outfit: ['sarong', 'pyjama'] };
 export const TAUNT_MS = 2000, CAUGHT_GHOST_MS = 1250;
 
@@ -918,81 +945,82 @@ function lookFor(THREE, color, name) {
 }
 
 function buildKidBody(THREE, look) {
+  const { ball, torus, lathe } = shapes(THREE, KID_DETAIL);
   const sarong = look.outfit === 'sarong', { main, dark, deep, pale } = look, cream = '#fff6e3';
   const parts = [];
   // shirt: bell-shaped, with a yoke at the shoulders
   const hem = sarong ? 0.02 : -0.13;
   const shirt = [[0.001, hem + 0.01], [sarong ? 0.16 : 0.182, hem], [sarong ? 0.166 : 0.19, hem + 0.015]];
-  for (let i = 1; i <= 10; i++) { const k = i / 10; shirt.push([mix(sarong ? 0.166 : 0.19, 0.115, k ** 1.5), mix(hem + 0.015, 0.31, k)]); }
+  for (let i = 1, rows = sarong ? 4 : 10; i <= rows; i++) { const k = i / rows; shirt.push([mix(sarong ? 0.166 : 0.19, 0.115, k ** 1.5), mix(hem + 0.015, 0.31, k)]); }
   shirt.push([0.085, 0.345], [0.001, 0.36]);
   const stripe = (0.295 - hem) / 10;
   parts.push({
-    g: lathe(THREE, shirt, 24), scale: [1.06, 1, 0.94],
+    g: lathe(sarong ? shirt.slice(2) : shirt, 24), scale: [1.06, 1, 0.94],
     color: (x, y) => (y > 0.312 ? cream : !sarong && y > hem + 0.015 && Math.floor((y - hem - 0.015) / stripe) % 2 ? pale : main),
   });
-  parts.push({ g: lathe(THREE, shirt.slice(2, -2), 3, Math.PI - 0.13, 0.26), scale: [1.07, 1, 0.955], color: cream });      // button placket
+  parts.push({ g: lathe(shirt.slice(2, -2), 3, Math.PI - 0.13, 0.26), scale: [1.07, 1, 0.955], color: cream });      // button placket
   for (let i = 0; i < 3; i++) {
     const y = 0.235 - i * 0.075, k = (y - hem - 0.015) / (0.295 - hem);
-    parts.push({ g: new THREE.SphereGeometry(0.0125, 8, 6), at: [0, y, -0.965 * mix(sarong ? 0.166 : 0.19, 0.115, k ** 1.5)], color: dark });
+    parts.push({ g: ball(8, 6), scale: 0.0125, at: [0, y, -0.965 * mix(sarong ? 0.166 : 0.19, 0.115, k ** 1.5)], color: dark });
   }
   if (sarong) {
     // plaid wrap with a knotted, rolled waist and a front fold
     const cloth = [[0.001, -0.17], [0.182, -0.172], [0.19, -0.16]];
     for (let i = 1; i <= 9; i++) cloth.push([mix(0.19, 0.172, i / 9), mix(-0.16, 0.055, i / 9)]);
     parts.push({
-      g: lathe(THREE, cloth, 32), scale: [1.06, 1, 0.98],
+      g: new THREE.LatheGeometry(cloth.map(([r, y]) => new THREE.Vector2(r, y)), 24), scale: [1.06, 1, 0.98],
       color: (x, y, z) => {
-        const col = Math.floor((Math.atan2(x, z) + Math.PI) / TAU * 32), row = Math.floor((y + 0.172) / 0.024);
+        const col = Math.floor((Math.atan2(x, z) + Math.PI) / TAU * 24), row = Math.floor((y + 0.172) / 0.024);
         if (y < -0.165) return deep;
-        const a = col % 4 === 0, b = row % 4 === 1;
+        const a = col % 3 === 0, b = row % 4 === 1;
         return a && b ? cream : a || b ? pale : deep;
       },
     });
-    parts.push({ g: new THREE.TorusGeometry(0.17, 0.022, 8, 24), rot: [Math.PI / 2, 0, 0], scale: [1.06, 0.98, 1], at: [0, 0.055, 0], color: dark });
-    parts.push({ g: new THREE.SphereGeometry(1, 8, 6), scale: [0.034, 0.026, 0.022], at: [0.03, 0.05, -0.185], color: pale });
+    parts.push({ g: torus(0.17, 0.022, 6, 24), rot: [Math.PI / 2, 0, 0], scale: [1.06, 0.98, 1], at: [0, 0.055, 0], color: dark });
+    parts.push({ g: ball(8, 6), scale: [0.034, 0.026, 0.022], at: [0.03, 0.05, -0.185], color: pale });
   }
-  parts.push({ g: new THREE.CylinderGeometry(0.06, 0.07, 0.07, 12), at: [0, 0.35, 0], color: look.skin });
+  parts.push({ g: new THREE.CylinderGeometry(0.06, 0.07, 0.07, 8, 1, true), at: [0, 0.35, 0], color: look.skin });
   return bake(THREE, parts);
 }
 
 /** Head around its own centre. Peci, topknot or nightcap on top. */
 function buildKidHead(THREE, look) {
-  const { skin, hair, main, dark, pale } = look, blush = '#f08a7c', S = (w = 12, h = 9, ...rest) => new THREE.SphereGeometry(1, w, h, ...rest);
+  const { skin, hair, main, dark, pale } = look, blush = '#f08a7c', { ball: S, capsule, torus, lathe } = shapes(THREE, KID_DETAIL);
   const parts = [
-    { g: S(30, 22), scale: [HEAD_R * 1.05, HEAD_R * 0.94, HEAD_R], color: skin },
+    { g: S(36, 17, 0, TAU, Math.PI * 0.2, Math.PI * 0.8), scale: [HEAD_R * 1.05, HEAD_R * 0.94, HEAD_R], color: skin },     // the crown is under the hair
     { g: S(12, 9), scale: [0.032, 0.026, 0.03], at: [0, -0.035, -0.252], color: shadeCss(THREE, skin, -0.05) },
   ];
   for (const side of [-1, 1]) {
     parts.push({ g: S(12, 9), scale: [0.032, 0.05, 0.042], at: [side * 0.26, -0.01, 0.015], color: skin });
     parts.push({ g: S(10, 7), scale: [0.042, 0.027, 0.014], at: [side * 0.158, -0.075, -0.188], rot: [0.2, side * -0.72, 0], color: blush });
-    parts.push({ g: new THREE.CapsuleGeometry(0.0095, 0.05, 4, 8), at: [side * 0.095, 0.112, -0.214], rot: [0.25, 0, Math.PI / 2 - side * 0.16], color: hair });
-    if (look.freckles) for (const [x, y] of [[0.05, -0.06], [0.075, -0.045], [0.078, -0.072]]) parts.push({ g: S(6, 4), scale: [0.006, 0.006, 0.005], at: [side * x, y, -0.24], color: shadeCss(THREE, skin, -0.2) });
+    parts.push({ g: capsule(0.0095, 0.05), at: [side * 0.095, 0.112, -0.214], rot: [0.25, 0, Math.PI / 2 - side * 0.16], color: hair });
+    if (look.freckles) for (const [x, y] of [[0.05, -0.06], [0.075, -0.045], [0.078, -0.072]]) parts.push({ g: new THREE.OctahedronGeometry(1), scale: [0.007, 0.007, 0.005], at: [side * x, y, -0.24], color: shadeCss(THREE, skin, -0.2) });
   }
   // hair shell, tipped back so the forehead stays free
   const crown = look.hat === 'bun' ? 1 : 0.94;                                // stays inside the hats
-  parts.push({ g: S(26, 12, 0, TAU, 0, Math.PI * 0.5), scale: [HEAD_R * 1.1, HEAD_R * crown, HEAD_R * 1.07], at: [0, 0.012, 0.012], rot: [0.62, 0, 0], color: hair });
+  parts.push({ g: S(36, 10, 0, TAU, 0, Math.PI * 0.5), scale: [HEAD_R * 1.1, HEAD_R * crown, HEAD_R * 1.07], at: [0, 0.012, 0.012], rot: [0.62, 0, 0], color: hair });
   if (look.hat === 'peci') {
     const felt = main === '#f4f1de' ? '#3a2350' : '#1c1a2b';
     const shape = [[0.2, 0], [0.203, 0.012], [0.196, 0.105], [0.186, 0.122], [0.14, 0.128], [0.001, 0.124]];
-    parts.push({ g: lathe(THREE, shape, 28), scale: [1, 1, 1.1], at: [0, 0.135, 0.022], rot: [0.12, 0, 0.05], color: (x, y) => (y < 0.158 ? main : felt) });
+    parts.push({ g: lathe(shape, 28), scale: [1, 1, 1.1], at: [0, 0.135, 0.022], rot: [0.12, 0, 0.05], color: (x, y) => (y < 0.158 ? main : felt) });
     for (const x of [-0.05, 0, 0.05]) parts.push({ g: new THREE.OctahedronGeometry(0.016), scale: [1, 1.3, 0.4], at: [x, 0.2, -0.197 + x * x * 1.2], color: '#ffd873' });
   } else if (look.hat === 'bun') {
     parts.push({ g: S(16, 12), scale: [0.092, 0.084, 0.092], at: [0, 0.3, 0.05], color: hair });
-    parts.push({ g: new THREE.TorusGeometry(0.058, 0.024, 8, 18), at: [0, 0.248, 0.045], rot: [Math.PI / 2 + 0.2, 0, 0], color: main });
+    parts.push({ g: torus(0.058, 0.024, 6, 18), at: [0, 0.248, 0.045], rot: [Math.PI / 2 + 0.2, 0, 0], color: main });
     for (const side of [-1, 1]) parts.push({ g: S(12, 8), scale: [0.062, 0.042, 0.022], at: [side * 0.06, 0.256, -0.045], rot: [-0.25, 0, side * 0.45], color: pale });
     parts.push({ g: S(8, 6), scale: 0.022, at: [0, 0.25, -0.056], color: dark });
     for (const x of [-0.13, -0.045, 0.045, 0.13]) parts.push({ g: S(12, 8), scale: [0.056, 0.03, 0.022], at: [x, 0.172 - x * x * 1.9, -0.206 + x * x * 2.4], rot: [-0.75, 0, -x * 4], color: hair });
   } else {
     const cone = [];
     for (let i = 0; i <= 12; i++) cone.push([Math.max(0.001, 0.236 * (1 - (i / 12) ** 1.7)), i / 12 * 0.36]);
-    const g = lathe(THREE, cone, 22), P = g.attributes.position;
+    const g = lathe(cone, 26), P = g.attributes.position;
     for (let i = 0; i < P.count; i++) {        // flop the tip over to one side
       const k = P.getY(i) / 0.36;
       P.setX(i, P.getX(i) + 0.27 * k ** 2.1); P.setY(i, 0.36 * (k - 0.62 * k ** 2.6)); P.setZ(i, P.getZ(i) + 0.05 * k * k);
     }
     g.computeVertexNormals();
     parts.push({ g, at: [0, 0.115, 0.022], rot: [0.16, 0, 0], color: (x, y) => (Math.floor((y + x * 0.35) / 0.045) % 2 ? main : dark) });
-    parts.push({ g: new THREE.TorusGeometry(0.218, 0.032, 9, 26), scale: [1, 1.03, 1], at: [0, 0.12, 0.022], rot: [Math.PI / 2 + 0.16, 0, 0], color: '#fff6e3' });
+    parts.push({ g: torus(0.218, 0.032, 9, 32), scale: [1, 1.03, 1], at: [0, 0.12, 0.022], rot: [Math.PI / 2 + 0.16, 0, 0], color: '#fff6e3' });
     parts.push({ g: S(12, 9), scale: 0.052, at: [0.285, 0.236, 0.05], color: '#fff6e3' });
   }
   return bake(THREE, parts);
@@ -1000,12 +1028,12 @@ function buildKidHead(THREE, look) {
 
 /** Geometry shared by all hiders. */
 function buildKidCommon(THREE) {
-  const eyes = [], S = (w, h) => new THREE.SphereGeometry(1, w, h);
+  const eyes = [], { ball: S, lathe, n } = shapes(THREE, KID_DETAIL);
   for (const side of [-1, 1]) {
     // offsets are in the tilted plane of the eye
     const yaw = -side * 0.38, rot = [0, yaw, 0], at = (x, y, z) => [side * 0.09 + x * Math.cos(yaw) + z * Math.sin(yaw), y, z * Math.cos(yaw) - x * Math.sin(yaw)];
-    eyes.push({ g: S(18, 12), scale: [0.06, 0.075, 0.022], at: at(0, 0, 0), rot, color: '#ffffff' });
-    eyes.push({ g: S(18, 10), scale: [0.041, 0.054, 0.008], at: at(-side * 0.006, -0.004, -0.0195), rot, color: '#1d100c' });
+    eyes.push({ g: S(14, 12, Math.PI * 0.9, Math.PI * 1.2), scale: [0.06, 0.075, 0.022], at: at(0, 0, 0), rot, color: '#ffffff' });
+    eyes.push({ g: S(16, 7), scale: [0.041, 0.054, 0.008], at: at(-side * 0.006, -0.004, -0.0195), rot, color: '#1d100c' });
     eyes.push({ g: S(8, 6), scale: [0.0145, 0.018, 0.004], at: at(-0.012, 0.02, -0.0265), rot, color: '#ffffff' });
     eyes.push({ g: S(6, 5), scale: [0.007, 0.009, 0.004], at: at(0.012, -0.021, -0.0265), rot, color: '#ffffff' });
   }
@@ -1022,15 +1050,45 @@ function buildKidCommon(THREE) {
   }));
   const tail = [];                        // replaces the legs of a ghost
   for (let i = 0; i <= 8; i++) tail.push([0.185 * (1 - i / 8) ** 0.75 + 0.002, -0.14 - i * 0.045]);
+  // boarding up: a crooked plank along X, and a mallet held at the origin that strikes towards -Z
+  const box = (...size) => new THREE.BoxGeometry(...size), plank = [
+    { g: box(0.96, 0.14, 0.03), color: '#d3a066' }, { g: box(0.74, 0.012, 0.032), at: [0.1, 0.028, 0], color: '#a87442' }, { g: box(0.6, 0.01, 0.032), at: [-0.16, -0.03, 0], color: '#a87442' },
+    { g: box(0.02, 0.15, 0.026), at: [-0.485, 0.004, 0], rot: [0, 0, 0.12], color: '#8f5f31' }, { g: box(0.02, 0.15, 0.026), at: [0.485, -0.004, 0], rot: [0, 0, 0.16], color: '#8f5f31' },
+    ...[[-0.41, 0.03], [-0.4, -0.035], [0.22, 0.004], [0.42, -0.02]].map(([x, y]) => ({ g: new THREE.OctahedronGeometry(0.014), at: [x, y, 0.017], color: '#4b505c' })),
+  ];
+  const mallet = [
+    { g: new THREE.CylinderGeometry(0.014, 0.018, 0.29, 6), at: [0, 0.085, 0], color: '#e3b77c' },
+    { g: new THREE.CylinderGeometry(0.056, 0.056, 0.12, 10), at: [0, 0.2, 0], rot: [Math.PI / 2, 0, 0], color: '#8a4f28' },
+    ...[-1, 1].map(end => ({ g: new THREE.CylinderGeometry(0.06, 0.06, 0.03, 10), at: [0, 0.2, end * 0.07], rot: [Math.PI / 2, 0, 0], color: '#e0c08a' })),
+  ];
   return {
-    eyes: bake(THREE, eyes),
+    eyes: bake(THREE, eyes), plank: bake(THREE, plank), mallet: bake(THREE, mallet),
     mouth: bake(THREE, [
       { g: new THREE.ShapeGeometry(moon, 10), rot: [0, Math.PI, 0], color: '#5a1620' },
       { g: new THREE.ShapeGeometry(tongue, 10), rot: [0, Math.PI, 0], at: [0, 0, -0.004], color: '#f2736f' },
     ]),
-    stars: bake(THREE, stars), tail: lathe(THREE, tail.reverse(), 20),
-    limb: unitLimb(THREE, 0.33, 0.92, 12), blob: new THREE.SphereGeometry(1, 14, 10),
+    stars: bake(THREE, stars), tail: lathe(tail.reverse(), 20),
+    limb: unitLimb(THREE, 0.33, 0.92, n(12), 2), blob: S(14, 10),
   };
+}
+
+/**
+ * Hammering `ms` after the start: the mallet lands exactly on every multiple of BOARD.knockEveryMs.
+ * out = { lift: 0 (on the plank) .. 1 (raised), hit: 1 at a blow, fading }
+ */
+function hammerAt(ms, out) {
+  const beat = ms / BOARD.knockEveryMs, p = beat % 1;
+  out.lift = beat < 1 ? 1 : 0.18 * Math.sin(Math.PI * clamp01(p / 0.16)) + smooth(0.16, 0.56, p);
+  out.lift *= 1 - clamp01((p - 0.8) / 0.2) ** 2;
+  out.hit = beat < 1 ? 0 : Math.exp(-p * BOARD.knockEveryMs / 70);
+  return out;
+}
+/** Prying `ms` after the start: two heaves, then the plank comes off. out = { pull: 0..1, free: 0..1 } */
+function pryAt(ms, out) {
+  const k = ms / BOARD.pryMs, heave = Math.sin(Math.PI * clamp01((k * 2.5) % 1)) ** 0.7;
+  out.free = smooth(0.82, 0.97, k);
+  out.pull = k < 0.8 ? heave * (k < 0.4 ? 0.7 : 1) : smooth(0.8, 0.95, k);
+  return out;
 }
 
 export function createHider(THREE, opts = {}) {
@@ -1049,7 +1107,8 @@ export function createHider(THREE, opts = {}) {
   const eyes = make.mesh(common.eyes, 'eye', head, false), mouth = make.mesh(common.mouth, 'eye', head, false);
   const limbs = make.instanced(common.limb, 'limb', 8, rig), mitts = make.instanced(common.blob, 'limb', 4, rig);
   const tail = make.mesh(common.tail, 'limb', torso, false), stars = make.mesh(common.stars, 'eye', group, false);
-  tail.visible = stars.visible = false;
+  const plank = make.mesh(common.plank, 'kid', rig), mallet = make.mesh(common.mallet, 'kid', rig);
+  tail.visible = stars.visible = plank.visible = mallet.visible = false;
   eyes.position.set(0, 0.02, -0.222);
 
   let lookKey = null;
@@ -1077,9 +1136,9 @@ export function createHider(THREE, opts = {}) {
   const heading = createHeading(), blink = createBlink(), place = limbPlacer(THREE), step = {};
   const hands = [V(), V()], hip = V(), foot = V(), knee = V(), shoulder = V(), elbow = V(), pole = V(), size = V(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   const zero = new THREE.Matrix4().makeScale(0, 0, 0);
-  const w = { move: 0, run: 0, crouch: 0, air: 0, ghost: 0, taunt: 0 };
+  const w = { move: 0, run: 0, crouch: 0, air: 0, ghost: 0, taunt: 0, board: 0 }, blow = {}, heave = {}, grip = V(), shift = V();
   const seed = Math.random() * 100;
-  let clock = seed, phase = 0, flyY = 0, lastY = null, vy = 0, lastYaw = null, turn = 0, land = 0, wasAir = false, gaze = 0, gazeIn = 1, open = 0.2;
+  let clock = seed, phase = 0, flyY = 0, lastY = null, vy = 0, lastYaw = null, turn = 0, land = 0, wasAir = false, gaze = 0, gazeIn = 1, open = 0.2, boardT = 0, prying = false;
   /** Blend a hand target (torso space); x is outwards from the body. */
   const reach = (i, k, x, y, z) => { const h = hands[i], side = i ? 1 : -1; h.set(mix(h.x, side * x, k), mix(h.y, y, k), mix(h.z, z, k)); };
 
@@ -1093,10 +1152,20 @@ export function createHider(THREE, opts = {}) {
 
     w.move = damp(w.move, launched ? 0 : smooth(0.1, 0.8, speed), 14, dt);
     w.run = damp(w.run, pose.sprint && speed > 2.5 && !pose.crouch ? 1 : 0, 10, dt);
-    w.crouch = damp(w.crouch, pose.crouch && !ghost ? 1 : 0, 14, dt);
+    const boarding = (pose.board ?? -1) >= 0 && !ghost && !launched;
+    if (boarding) { boardT = pose.board; prying = !!pose.pry; }
+    else {                                                                    // finish the blow that is on its way, then no more
+      const stop = prying ? BOARD.pryMs : (Math.floor(boardT / BOARD.knockEveryMs + 0.2) + 0.7) * BOARD.knockEveryMs;
+      boardT = Math.max(boardT, Math.min(boardT + dt * 1000, stop));
+    }
+    w.board = launched || ghost ? 0 : damp(w.board, boarding ? 1 : 0, boarding ? 16 : 11, dt);
+    if (w.board < 0.004) w.board = 0;
+    const B = w.board, build = prying ? 0 : B, pry = B - build;
+    hammerAt(boardT, blow); pryAt(boardT, heave);
+    w.crouch = damp(w.crouch, pose.crouch && !ghost && !boarding ? 1 : 0, 14, dt);
     w.air = damp(w.air, pose.air && !ghost ? 1 : 0, 16, dt);
     w.ghost = ghost ? damp(w.ghost, 1, 3, dt) : 0;
-    w.taunt = tauntT >= 0 && tauntT < TAUNT_MS && !ghost && !launched ? clamp01(tauntT / 120) * (1 - smooth(TAUNT_MS - 220, TAUNT_MS, tauntT)) : 0;
+    w.taunt = tauntT >= 0 && tauntT < TAUNT_MS && !ghost && !launched && !boarding ? clamp01(tauntT / 120) * (1 - smooth(TAUNT_MS - 220, TAUNT_MS, tauntT)) : 0;
     if (dt > 0) {
       vy = damp(vy, lastY === null ? 0 : (pose.y - lastY) / dt, 14, dt);
       turn = damp(turn, lastYaw === null ? 0 : clamp(angDiff(pose.yaw, lastYaw) / dt, -8, 8), 8, dt);
@@ -1113,26 +1182,27 @@ export function createHider(THREE, opts = {}) {
     // ---- gait ----
     const half = mix(mix(0.135, 0.2, w.run), 0.1, w.crouch), duty = mix(mix(0.44, 0.32, w.run), 0.55, w.crouch);
     phase = (phase + speed * dt * duty / (2 * half)) % 1;
-    const swingLegs = Math.sin(phase * TAU), bob = Math.cos(phase * 2 * TAU), calm = (1 - w.move) * (1 - w.taunt);
+    const swingLegs = Math.sin(phase * TAU), bob = Math.cos(phase * 2 * TAU), calm = (1 - w.move) * (1 - w.taunt) * (1 - B);
     const breathe = Math.sin(clock * 2.3), fidget = smooth(0.7, 0.95, Math.sin(clock * 0.62)) * calm * (1 - w.crouch);
     const groove = tauntT / 1000 * TAU * 2.1, hips = Math.sin(groove);        // taunt beat
 
     // ---- body, neck, head ----
     const crouchDrop = 0.1 * w.crouch;
     const hipY = KID.hip - crouchDrop - 0.03 * w.move * (1 - w.crouch) * (0.5 + 0.5 * bob) - 0.055 * land - 0.03 * w.taunt * Math.abs(hips) + 0.004 * breathe * calm
-      + w.ghost * (0.24 + 0.05 * Math.sin(clock * 1.8));
-    const lean = -0.1 * w.move - 0.32 * w.run - 0.42 * w.crouch + 0.14 * w.air * (vy > 0 ? -1 : 1) + 0.12 * w.ghost - 0.16 * w.taunt;
+      + w.ghost * (0.24 + 0.05 * Math.sin(clock * 1.8)) + build * (0.022 * blow.lift - 0.02 * blow.hit) - pry * 0.05 * (1 - heave.free);
+    const lean = -0.1 * w.move - 0.32 * w.run - 0.42 * w.crouch + 0.14 * w.air * (vy > 0 ? -1 : 1) + 0.12 * w.ghost - 0.16 * w.taunt
+      - build * (0.17 - 0.12 * blow.lift) + pry * (-0.12 + 0.5 * heave.pull);
     const squash = (1 - 0.42 * w.crouch) * (1 - 0.16 * land) * (1 + 0.02 * breathe * calm) * (1 + 0.07 * w.air);
-    torso.position.set(0.045 * hips * w.taunt + 0.012 * Math.sin(clock * 0.9) * calm, hipY, 0.07 * w.crouch + 0.03 * w.run);
+    torso.position.set(0.045 * hips * w.taunt + 0.012 * Math.sin(clock * 0.9) * calm, hipY, 0.07 * w.crouch + 0.03 * w.run - 0.05 * build + pry * (0.1 * heave.pull - 0.03));
     const spinT = clamp01((tauntT - 900) / 520), pirouette = w.taunt > 0 ? smooth(0, 1, spinT) * TAU : 0;
-    torso.rotation.set(lean, swingLegs * 0.16 * w.move + 0.3 * fidget * Math.sin(clock * 1.1), swingLegs * 0.07 * w.move + 0.24 * hips * w.taunt);
+    torso.rotation.set(lean, swingLegs * 0.16 * w.move + 0.3 * fidget * Math.sin(clock * 1.1) + build * (0.2 - 0.42 * blow.lift), swingLegs * 0.07 * w.move + 0.24 * hips * w.taunt);
     torso.scale.set(1 / Math.sqrt(squash), squash, 1 / Math.sqrt(squash));
     torso.updateMatrix();
     head.position.set(0, KID.neck, 0).applyMatrix4(torso.matrix);
     head.position.y += KID.head - 0.085 * w.crouch; head.position.z -= 0.03 * w.run + 0.035 * w.crouch;
     const look = clamp((pose.pitch || 0) * 0.5, -0.5, 0.5);
-    head.rotation.set(look * 0.7 - 0.05 * w.run + 0.06 * bob * w.move + 0.2 * w.taunt * Math.abs(hips) + 0.1 * w.crouch, clamp(turn * 0.07, -0.4, 0.4) + 0.55 * fidget * Math.sin(clock * 1.7),
-      -swingLegs * 0.07 * w.move - 0.22 * hips * w.taunt + 0.03 * Math.sin(clock * 1.3) * calm);
+    head.rotation.set(look * 0.7 - 0.05 * w.run + 0.06 * bob * w.move + 0.2 * w.taunt * Math.abs(hips) + 0.1 * w.crouch - build * (0.12 + 0.1 * blow.hit) - pry * 0.25 * heave.pull * (1 - heave.free), clamp(turn * 0.07, -0.4, 0.4) + 0.55 * fidget * Math.sin(clock * 1.7) - 0.24 * build,
+      -swingLegs * 0.07 * w.move - 0.22 * hips * w.taunt + 0.03 * Math.sin(clock * 1.3) * calm + 0.1 * build * blow.lift);
 
     // whole-body tricks: taunt spin, cartoon launch when batted
     rig.position.set(0, w.taunt * 0.16 * Math.sin(Math.PI * spinT), 0);
@@ -1154,6 +1224,25 @@ export function createHider(THREE, opts = {}) {
       stars.scale.setScalar(smooth(60, 260, caughtT) * (1.25 + 0.15 * Math.sin(clock * 14)) * smooth(CAUGHT_GHOST_MS, CAUGHT_GHOST_MS - 200, caughtT));
     }
 
+    // ---- plank and mallet, held out in front (whole-body space, so the blows land where the plank is) ----
+    const shown = smooth(0.15, 0.6, B);
+    plank.visible = shown > 0.01; mallet.visible = shown > 0.01 && !prying;
+    if (plank.visible) {
+      const { pull, free } = heave;
+      if (prying) {
+        plank.position.set(0, 0.55 + 0.24 * free, -0.4 + 0.07 * pull - 0.02 * free);
+        plank.rotation.set(-0.5 * free, 0.16 * pull, 0.08 - 0.2 * pull + 0.03 * Math.sin(clock * 60) * pull * (1 - free));
+      } else {
+        plank.position.set(0, 0.54 - 0.008 * blow.hit, -0.4 - 0.02 * blow.hit);
+        plank.rotation.set(0, 0, -0.09 + 0.05 * blow.hit * Math.sin(boardT * 0.09));
+        const tilt = mix(0.5, -0.85, blow.lift);
+        mallet.position.set(mix(0.21, 0.37, blow.lift), mix(0.375, 0.76, blow.lift), mix(-0.225, -0.03, blow.lift));
+        mallet.rotation.set(-tilt, 0, -0.25 * blow.lift);
+        mallet.scale.setScalar(shown);
+      }
+      plank.scale.setScalar(shown);
+    }
+
     // ---- arms ----
     const flail = clock * 21;
     for (let i = 0; i < 2; i++) {
@@ -1169,11 +1258,20 @@ export function createHider(THREE, opts = {}) {
       if (launched) reach(i, 1, 0.33, 0.44 + 0.08 * f, 0.05);
       shoulder.set((i ? 1 : -1) * KID.shoulderX, KID.shoulderY, 0).applyMatrix4(torso.matrix);
       const h = hands[i].applyMatrix4(torso.matrix);
+      if (B) {
+        if (i && !prying) grip.copy(mallet.position);
+        else grip.set(prying ? (i ? 0.24 : -0.24) : -0.27, prying ? 0 : -0.045, 0.065).applyEuler(plank.rotation).add(plank.position);
+        h.lerp(grip, B);
+        if (i && !prying) mallet.position.copy(h);                                                       // both follow the hands in and out
+        else if (!i) shift.subVectors(h, grip).setX(prying ? 0 : h.x - grip.x);
+      }
       bend(elbow, shoulder, h, KID.arm, KID.arm, pole.set((i ? 1 : -1) * 0.8, -0.6, 0.5));
       place(limbs, i * 2, shoulder, elbow, 0.052);
       place(limbs, i * 2 + 1, elbow, h, 0.045);
       mitts.setMatrixAt(i, m.compose(h, q.identity(), size.setScalar(0.055)));
     }
+
+    if (B) plank.position.add(shift);
 
     // ---- legs ----
     const dir = heading(pose, dt);
@@ -1189,6 +1287,8 @@ export function createHider(THREE, opts = {}) {
       tilt -= 0.28 * w.move * (1 - w.run) * (1 - w.crouch) * (step.lift > 0 ? 0 : 1);                      // up on tiptoe
       lift += w.taunt * 0.09 * Math.max(0, hips * side);
       fz = mix(fz, i ? 0.1 : -0.1, w.air); lift = mix(lift, i ? 0.05 : 0.11, w.air); tilt = mix(tilt, -0.5, w.air);
+      fx += side * B * mix(0.03, 0.06, pry); fz += build * (i ? 0.07 : -0.08) + pry * (i ? 0.13 : -0.1);       // a firm stand
+      tilt += build * (i ? -0.3 * blow.lift : 0) + pry * (i ? -0.2 : 0.35) * heave.pull;
       if (launched) { fx = side * 0.2; fz = 0.05 * Math.sin(flail + i * 3); lift = 0.05; tilt = 0.4; }
       const lever = tilt < 0 ? 0.1 : -0.05, a = Math.abs(tilt), cos = Math.cos(a), sin = Math.sin(a);
       foot.set(fx, lift + KID.ankle * cos + Math.abs(lever) * sin, fz - lever + lever * cos + (tilt < 0 ? -1 : 1) * KID.ankle * sin);
@@ -1208,9 +1308,9 @@ export function createHider(THREE, opts = {}) {
     // ---- face ----
     if ((gazeIn -= dt) < 0) { gazeIn = 0.5 + Math.random() * 2; gaze = (Math.random() - 0.5) * 2; }
     const scared = Math.max(w.run, w.air * 0.7, launched ? 1 : 0), wide = 1 + 0.16 * scared;
-    eyes.scale.set(wide, Math.max(0.06, wide * (1 - blink(dt)) * (1 - 0.3 * w.crouch) * (1 - 0.35 * w.taunt)), 1);
+    eyes.scale.set(wide, Math.max(0.06, wide * (1 - blink(dt)) * (1 - 0.3 * w.crouch) * (1 - 0.35 * w.taunt) * (1 - 0.75 * build * blow.hit) * (1 - 0.7 * pry * heave.pull * (1 - heave.free))), 1);
     eyes.position.x = 0.01 * (gaze * calm - clamp(turn * 0.3, -1, 1));
-    const yell = launched ? 1 : Math.max(w.run * (0.75 + 0.25 * Math.sin(clock * 15)), w.taunt * 0.75, w.air * 0.55, w.ghost * 0.5);
+    const yell = launched ? 1 : Math.max(w.run * (0.75 + 0.25 * Math.sin(clock * 15)), w.taunt * 0.75, w.air * 0.55, w.ghost * 0.5, build * 0.5 * blow.hit, pry * (0.35 + 0.5 * heave.pull));
     open = damp(open, yell, 20, dt);
     mouth.scale.set(mix(0.05, 0.06, open), mix(0.022, 0.064, open), 1);
     mouth.position.set(0, mix(-0.092, -0.076, open), -0.2415);

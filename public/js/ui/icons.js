@@ -10,6 +10,8 @@ export const ICONS = {
   hide: line('<rect x="5" y="3" width="14" height="17" rx="1.500" fill="currentColor" fill-opacity=".2"/><path d="M12 3v17M9.500 11v2M14.500 11v2M7 20v1.500M17 20v1.500"/>'),
   door: line('<path d="M5 21V4.500A1.500 1.500 0 0 1 6.500 3H15l3 2v16z" fill="currentColor" fill-opacity=".2"/><path d="M3 21h18M14.500 12v1.500"/>'),
   exit: line('<path d="M10 4H6.500A1.500 1.500 0 0 0 5 5.500v13A1.500 1.500 0 0 0 6.500 20H10M11 12h9M16.500 8.500 20 12l-3.500 3.500"/>'),
+  planks: line('<path d="M3 6.500 20.500 4.500l.4 3.800L3.400 10.300z" fill="currentColor" fill-opacity=".35"/><path d="M3.300 12.200l17.500 1.300-.3 3.800L3 16z" fill="currentColor" fill-opacity=".35"/><path d="M7 3v1M7 20v1M17 3v1M17 20v1M6.500 8v.01M17.500 6.500v.01M6.500 14.200v.01M17.500 15.300v.01"/>'),
+  hammer: line('<path d="M13 8.500 4.500 17.500l2.300 2.200L15.300 11"/><path d="M10 6c2-2.300 5.200-3 8-1.500l-1.200 1.700 3.700 3.600-3 3.100-6-5.700z" fill="currentColor" fill-opacity=".35"/>'),
   jump: line('<path d="M12 14V4M8 8l4-4 4 4M5 20c2-3 4-4 7-4s5 1 7 4"/>'),
   crouch: line('<path d="M12 4v8M8 8.500l4 4 4-4M5 19h14M5 16h14"/>'),
   eye: line('<path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="3" fill="currentColor"/>'),

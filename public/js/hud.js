@@ -5,10 +5,10 @@ import { PLAYER_COLORS, clamp } from './shared/constants.js';
 
 const clockText = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const PHASE_LABEL = { hiding: { hider: 'Find a hiding place', seeker: 'No peeking', none: 'The kids are hiding' }, seeking: { hider: 'Sahur is hunting', seeker: 'Hunt them down', none: 'Sahur is hunting' }, results: { hider: 'The night is over', seeker: 'The night is over', none: 'The night is over' } };
-const PING_ICON = { slam: 'slam', step: 'foot', land: 'foot', cough: 'ear', taunt: 'taunt', decoy: 'clock', rustle: 'ear', ping: 'eye', reveal: 'eye', call: 'call' };
+const PING_ICON = { slam: 'slam', step: 'foot', land: 'foot', cough: 'ear', taunt: 'taunt', decoy: 'clock', rustle: 'ear', hammer: 'hammer', ping: 'eye', reveal: 'eye', call: 'call' };
 
 export class Hud {
-  /** on: { press(name), menu() } */
+  /** on: { press(name), hold(pointerId, name), menu() } */
   constructor(root, on) {
     this.root = root;
     this.on = on;
@@ -36,7 +36,8 @@ export class Hud {
       e.banner = h('div.banner', { role: 'status' }),
       e.stick = h('div.stick', { hidden: true }, e.knob = h('i')),
       e.bottom = h('div.hud-bottom', {},
-        e.hint = h('button.hint', { type: 'button', tabIndex: -1, hidden: true, onpointerdown: ev => { ev.preventDefault(); this.on.press(this.hintPress); } }),
+        e.work = h('div.work', { hidden: true }, e.workDisc = h('div.disc', { svg: ICONS.hammer }), e.workText = h('span')),
+        e.hints = h('div.hints'),
         e.breath = h('div.meter', { hidden: true }, e.breathText = h('span'), h('div.bamboo.air', {}, e.breathBar = h('i'))),
         e.stamina = h('div.meter', { hidden: true }, h('div.bamboo', {}, e.staminaBar = h('i'))),
         e.slam = h('button.slam', { type: 'button', tabIndex: -1, hidden: true, onpointerdown: ev => { ev.preventDefault(); this.on.press('slam'); } }, h('span', {}, e.slamBar = h('i')), e.slamText = h('b'), h('kbd', {}, 'R'))),
@@ -50,6 +51,7 @@ export class Hud {
       e.card = h('div', { hidden: true }),
       e.board = h('div.board.mat', { hidden: true }),
       e.hurt = h('div.hurt'));
+    this.root.addEventListener('contextmenu', ev => ev.preventDefault());           // a long press is how planks are held
     e.hurt.addEventListener('animationend', () => e.hurt.classList.remove('on'));
   }
 
@@ -65,8 +67,8 @@ export class Hud {
     const e = this.el;
     this.last.clear();
     this.root.classList.remove('blind', 'boarding');
-    for (const el of [e.callout, e.blindfold, e.spectate, e.card, e.board, e.slit, e.reticle, e.hint, e.breath, e.stamina, e.slam, e.net, e.stick]) el.hidden = true;
-    e.banner.replaceChildren(); e.feed.replaceChildren(); e.pointers.replaceChildren(); e.kids.replaceChildren(); e.abilities.replaceChildren(); e.markers.replaceChildren();
+    for (const el of [e.callout, e.blindfold, e.spectate, e.card, e.board, e.slit, e.reticle, e.work, e.breath, e.stamina, e.slam, e.net, e.stick]) el.hidden = true;
+    e.banner.replaceChildren(); e.feed.replaceChildren(); e.pointers.replaceChildren(); e.kids.replaceChildren(); e.abilities.replaceChildren(); e.markers.replaceChildren(); e.hints.replaceChildren();
     this.pointers.clear(); this.abilityEls.clear();
     clearTimeout(this.bannerTimer); clearTimeout(this.cardTimer);
   }
@@ -98,13 +100,13 @@ export class Hud {
       this.when('breathLow', m.breath < 0.25, v => e.breathBar.parentElement.classList.toggle('low', v));
       this.text(e.breathText, 'breathText', m.breath <= 0 ? 'Too stuffy. You are coughing!' : m.breath < 0.25 ? 'Getting stuffy' : 'Air');
     }
-    this.when('hint', m.hint ? `${m.hint.key}|${m.hint.text}|${m.hint.press}` : '', v => {
-      e.hint.hidden = !v;
-      if (!v) return;
-      this.hintPress = m.hint.press;
-      e.hint.classList.toggle('soft', !m.hint.press);
-      e.hint.replaceChildren(...[m.hint.key && h('kbd', {}, m.hint.key), h('span', {}, m.hint.text)].filter(Boolean));
-    });
+    this.when('hints', m.hints.map(q => `${q.key}|${q.text}|${q.press ?? q.hold}`).join('||'), () => e.hints.replaceChildren(...m.hints.map(q => {
+      const el = h(q.press || q.hold ? 'button.hint' : 'button.hint.soft', { type: 'button', tabIndex: -1 }, q.key && h('kbd', {}, q.key), h('span', {}, q.text));
+      this.wire(el, q);
+      return el;
+    })));
+    this.show(e.work, 'work', m.work);
+    if (m.work) { this.text(e.workText, 'workText', m.work.text); this.when('workK', Math.round(m.work.k * 90), v => e.workDisc.style.setProperty('--p', v / 90)); }
     this.updateSlam(m.slam);
     this.updateAbilities(m.abilities);
     this.updateTip(m.tip);
@@ -113,6 +115,11 @@ export class Hud {
     this.updateBlindfold(m.blindfold);
     this.show(e.spectate, 'spectate', m.watching); this.text(e.watching, 'watching', m.watching ?? '');
     this.updatePointers(m.pointers);
+  }
+
+  /** A tap fires `press`, a finger or mouse button that stays down keeps `hold` held. */
+  wire(el, { press, hold }) {
+    el.addEventListener('pointerdown', ev => { ev.preventDefault(); if (hold) this.on.hold(ev.pointerId, hold); else if (press) this.on.press(press); });
   }
 
   /** Sahur's charge meter: null | { charge 0..1, ready, active } */
@@ -146,28 +153,29 @@ export class Hud {
     });
   }
 
-  /** list: [{ id, slot, icon, label, key, ready 0..1, left ms, used, on, press, touchOnly }] */
+  /** list: [{ id, slot, icon, label, key, ready 0..1, left ms, used, on, press or hold, count (left to use), touchOnly }] */
   updateAbilities(list) {
     this.when('abilitySet', `${this.touch}${list.map(a => a.id + a.label).join()}`, () => {
       this.abilityEls.clear();
       for (const key of [...this.last.keys()]) if (key === 'tip' || key.startsWith('ab:')) this.last.delete(key);
       this.el.abilities.replaceChildren(...list.map(a => {
-        const num = h('b'), icon = h('span'), disc = h('div.disc', {}, icon, num);
-        const el = h(`button.ability.${a.slot}${a.touchOnly ? '.touch-only' : ''}`, { type: 'button', tabIndex: -1, 'aria-label': a.label }, disc, h('em', {}, a.label), a.key && h('kbd', {}, a.key));
-        el.addEventListener('pointerdown', ev => { ev.preventDefault(); this.on.press(a.press); });
-        this.abilityEls.set(a.id, { el, disc, icon, num });
+        const num = h('b'), icon = h('span'), count = h('u'), disc = h('div.disc', {}, icon, num);
+        const el = h(`button.ability.${a.slot}${a.touchOnly ? '.touch-only' : ''}`, { type: 'button', tabIndex: -1, 'aria-label': a.label }, disc, h('em', {}, a.label), a.key && h('kbd', {}, a.key), a.count !== undefined && count);
+        this.wire(el, a);
+        this.abilityEls.set(a.id, { el, disc, icon, num, count });
         return el;
       }));
     });
     for (const a of list) {
-      const { el, disc, icon, num } = this.abilityEls.get(a.id);
+      const { el, disc, icon, num, count } = this.abilityEls.get(a.id);
       this.when(`ab:icon:${a.id}`, a.icon, v => { icon.innerHTML = ICONS[v]; });
       this.when(`ab:p:${a.id}`, Math.round(a.ready * 60), v => disc.style.setProperty('--p', v / 60));
-      this.when(`ab:c:${a.id}`, a.ready < 1, v => el.classList.toggle('cooling', v));
+      this.when(`ab:c:${a.id}`, a.ready < 1 && !a.on, v => el.classList.toggle('cooling', v));
       this.when(`ab:r:${a.id}`, !!a.charged, v => el.classList.toggle('charged', v));
       this.when(`ab:u:${a.id}`, !!a.used, v => el.classList.toggle('used', v));
       this.when(`ab:i:${a.id}`, !!a.idle, v => el.classList.toggle('idle', v));
       this.when(`ab:o:${a.id}`, !!a.on, v => el.classList.toggle('on', v));
+      if (a.count !== undefined) this.text(count, `ab:q:${a.id}`, String(a.count));
       this.text(num, `ab:n:${a.id}`, a.left > 1500 ? String(Math.ceil(a.left / 1000)) : '');
     }
   }

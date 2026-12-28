@@ -3,7 +3,7 @@
 import {
   WORLD, CELL, GRID, ROLE, GRAVITY, STEP_UP, ACCEL, AIR_ACCEL, STAMINA, WATER_SLOW, FINAL_SPEEDUP, FLOOR, DAMAGE, clamp,
 } from './constants.js';
-import { getBreakables, collisionBoxes } from './breakables.js';
+import { getBreakables, getOpenings, collisionBoxes } from './breakables.js';
 
 const EPS = 1e-4;
 const SUBSTEP = 1 / 120;            // longest integration step, seconds
@@ -18,22 +18,28 @@ export const JUMP_REACH = ROLE.hider.jump ** 2 / (2 * GRAVITY) + AIR_STEP;    //
 
 /**
  * Collision world. `world.doors[i] === true` means door i is open (no collision), `world.damage[piece] === DAMAGE.BROKEN` that a
- * piece of the map (see breakables.js) is gone. Mutate or replace both freely.
- * Entries of the hash are the boxes of collisionBoxes(level): { kind, door, brk, prop, x0 ... z1 }.
+ * piece of the map (see breakables.js) is gone, `world.boards[i] > 0` that opening i (see getOpenings) is boarded up from the
+ * floor to the ceiling. Mutate or replace them freely.
+ * Entries of the hash are the boxes of collisionBoxes(level) and one per opening, kind 'boards': { kind, door, brk, prop, board, x0 ... z1 }.
  */
 export function makeWorld(level) {
-  const items = collisionBoxes(level);
+  const openings = getOpenings(level);
+  const items = openings.map(o => ({ ...o.box, kind: 'boards', prop: -1, door: -1, brk: -1, board: o.index }));      // first: rays hit them before the wall
+  for (const s of collisionBoxes(level)) items.push({ ...s, board: -1 });
   const hash = Array.from({ length: BUCKETS * BUCKETS }, () => []);
   for (const it of items) {
-    // Bodies treat fences, walls and roofs as endlessly tall, so no chain of furniture leads out of the map or onto a roof.
-    it.top = it.kind === 'fence' || it.kind === 'roof' || (it.kind === 'wall' && it.y0 <= 0) ? Infinity : it.y1;
+    // Bodies treat fences, walls, boards and roofs as endlessly tall, so no chain of furniture leads out of the map or onto a roof.
+    it.top = it.kind === 'fence' || it.kind === 'roof' || it.kind === 'boards' || (it.kind === 'wall' && it.y0 <= 0) ? Infinity : it.y1;
     it.seen = 0;
     const [x0, x1] = [bucket(it.x0), bucket(it.x1)], [z0, z1] = [bucket(it.z0), bucket(it.z1)];
     for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) hash[x + z * BUCKETS].push(it);
   }
-  return { level, doors: level.doors.map(() => false), damage: new Uint8Array(getBreakables(level).length), hash, stamp: 0 };
+  return {
+    level, doors: level.doors.map(() => false), damage: new Uint8Array(getBreakables(level).length), boards: new Uint8Array(openings.length), hash, stamp: 0,
+  };
 }
-const isGone = (world, s, doors) => (s.brk >= 0 && world.damage[s.brk] === DAMAGE.BROKEN) || (s.door >= 0 && (!doors || world.doors[s.door]));
+const isGone = (world, s, doors, boards) => (s.board >= 0 ? !boards || !world.boards[s.board]
+  : (s.brk >= 0 && world.damage[s.brk] === DAMAGE.BROKEN) || (s.door >= 0 && (!doors || world.doors[s.door])));
 const bucket = v => clamp(Math.floor(v / BUCKET), 0, BUCKETS - 1);
 
 export function floorAt(level, x, z) {
@@ -43,7 +49,7 @@ export function floorAt(level, x, z) {
 
 const near = [];
 /** Collects solids whose footprint is closer than r to (x, z) into the shared `near` array. */
-function gather(world, x, z, r, doors = true) {
+function gather(world, x, z, r, doors = true, boards = true) {
   near.length = 0;
   const stamp = ++world.stamp;
   const x1 = bucket(x + r), z0 = bucket(z - r), z1 = bucket(z + r);
@@ -51,7 +57,7 @@ function gather(world, x, z, r, doors = true) {
     for (const s of world.hash[bx + bz * BUCKETS]) {
       if (s.seen === stamp) continue;
       s.seen = stamp;
-      if (isGone(world, s, doors)) continue;
+      if (isGone(world, s, doors, boards)) continue;
       if (distSq(s, x, z) < r * r) near.push(s);
     }
   }
@@ -63,9 +69,9 @@ function distSq(s, x, z) {
 }
 const inHeight = (s, y, h) => s.top > y + EPS && s.y0 < y + h - EPS;
 
-/** First solid that intersects a cylinder standing at (x, y, z), or null. Touching does not count. */
+/** First solid that intersects a cylinder standing at (x, y, z), or null. Touching does not count. opts.doors / opts.boards === false ignores those. */
 export function overlaps(world, x, y, z, radius, height, opts) {
-  for (const s of gather(world, x, z, radius - EPS, opts?.doors !== false)) if (inHeight(s, y, height)) return s;
+  for (const s of gather(world, x, z, radius - EPS, opts?.doors !== false, opts?.boards !== false)) if (inHeight(s, y, height)) return s;
   return null;
 }
 
@@ -231,7 +237,7 @@ const inMap = (x, z, r) => x >= r - EPS && z >= r - EPS && x <= WORLD - r + EPS 
 
 // ---- rays ----------------------------------------------------------------------------------------------------
 
-/** Nearest solid along a normalised direction within maxDist (closed doors block unless opts.doors === false), or null. */
+/** Nearest solid along a normalised direction within maxDist, or null. Closed doors block unless opts.doors === false, boards always do. */
 export function raycast(world, ox, oy, oz, dx, dy, dz, maxDist, opts) {
   const doors = opts?.doors !== false, stamp = ++world.stamp;
   const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz;
@@ -246,7 +252,7 @@ export function raycast(world, ox, oy, oz, dx, dy, dz, maxDist, opts) {
       for (const s of world.hash[bx + bz * BUCKETS]) {
         if (s.seen === stamp) continue;
         s.seen = stamp;
-        if (isGone(world, s, doors)) continue;
+        if (isGone(world, s, doors, true)) continue;
         const d = raySlab(s, ox, oy, oz, dx, dy, dz, ix, iy, iz);
         if (d < best) { best = d; solid = s; }
       }
@@ -281,7 +287,7 @@ const PROBE = 0.25;                 // grid of the detour search
 /**
  * Would a legitimate client have been able to move from -> to ({x, y, z}) in dtMs (host time since the last call for this player)?
  * `credit` is the distance budget in metres: pass back what the previous call returned, undefined for a fresh player/epoch.
- * On { ok: false } keep the player at `from`. opts.doors === false ignores door leaves (say, right after one was toggled).
+ * On { ok: false } keep the player at `from`. opts.doors === false ignores door leaves.
  */
 export function checkMove(world, role, from, to, dtMs, credit, opts) {
   const R = ROLE[role], top = R.sprint * (role === 'seeker' ? FINAL_SPEEDUP : 1) * TOLERANCE, cap = top * BURST;

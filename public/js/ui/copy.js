@@ -8,7 +8,7 @@ export const ROLE_TEXT = {
       ['R', 'slam', 'Slam the ground when the bar is full.'],
     ],
     keys: [
-      ['Click', 'primary', 'Swing the bat. It catches kids, and anything else you hit breaks.'],
+      ['Click', 'primary', 'Swing the bat. It catches kids and breaks things. Boarded doors take two hits.'],
       ['Q', 'ability', 'Knock three times. Kids nearby who stay silent give themselves away.'],
       ['R', 'slam', 'Slam the ground once the bar is full. The wave smashes everything around you.'],
     ],
@@ -22,6 +22,7 @@ export const ROLE_TEXT = {
     ],
     keys: [
       ['E', 'interact', 'Hide in furniture and bushes, and open doors.'],
+      ['B', 'board', 'Hold it at a door or window to nail it shut. Three times a round.'],
       ['E', 'answer', 'When Sahur knocks three times, answer after the third knock.'],
       ['Space', 'jump', 'When he slams the ground, jump over the wave.'],
       ['C', 'crouch', 'Sneak without a sound. Running is loud.'],
@@ -30,13 +31,14 @@ export const ROLE_TEXT = {
     ],
   },
 };
-const TOUCH_KEYS = { move: 'Left thumb', look: 'Right thumb', primary: 'Bat', ability: 'Knock', slam: 'Slam', interact: 'Big button', answer: 'Tap', jump: 'Jump', crouch: 'Sneak', decoy: 'Alarm' };
+const TOUCH_KEYS = { move: 'Left thumb', look: 'Right thumb', primary: 'Bat', ability: 'Knock', slam: 'Slam', interact: 'Big button', answer: 'Tap', jump: 'Jump', crouch: 'Sneak', decoy: 'Alarm', board: 'Planks' };
 /** What to call a control on this device, e.g. "E" or "Big button". */
 export const keyName = (key, control, touch, role) => (touch ? (control === 'ability' && role === 'hider' ? 'Taunt' : TOUCH_KEYS[control]) : key);
 
 /** Shown once each, the first time they matter. */
 export const TIPS = {
   look: 'Drag to look around',
+  board: 'Nail it shut. Sahur has to smash it',
   crouch: 'Sneaking makes no sound',
   decoy: 'Leave an alarm here to lure Sahur away',
   taunt: 'He is close. Taunt him for points!',

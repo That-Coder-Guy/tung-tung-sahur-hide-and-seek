@@ -466,6 +466,16 @@ export function createFx(THREE, scene, opts = {}) {
       }
       if (word) fx.text(x, y + 0.75, z, word, '#ff5a2e', 0.85, 1.05);
     },
+    /** Boards giving way: splinters, a few broken plank ends and a little dust. (The world throws the planks themselves.) */
+    planks(x, y, z) {
+      const ends = rich ? 6 : 4, splinters = rich ? 16 : 9;
+      for (let i = 0; i < ends + splinters; i++) {
+        const big = i < ends, a = rand(0, TAU), v = big ? rand(0.8, 2.4) : rand(1.5, 4.5);
+        chip({ x: x + rand(-0.3, 0.3), y: y + rand(-0.35, 0.35), z: z + rand(-0.3, 0.3), vx: Math.cos(a) * v, vy: rand(1, big ? 3 : 4.5), vz: Math.sin(a) * v,
+          w: big ? rand(0.07, 0.12) : rand(0.012, 0.03), h: big ? rand(0.16, 0.34) : rand(0.07, 0.2), d: big ? 0.025 : rand(0.008, 0.02), life: big ? rand(1.4, 2.2) : rand(0.8, 1.5), color: PLANK[i % 4] });
+      }
+      for (let i = 0; i < (rich ? 5 : 3); i++) sprite({ x: x + rand(-0.3, 0.3), y: y + rand(-0.3, 0.3), z: z + rand(-0.2, 0.2), vx: rand(-0.8, 0.8), vy: rand(0.1, 0.8), vz: rand(-0.8, 0.8), life: rand(0.4, 0.75), size: 0.25, grow: 0.6, color: '#cdbb9f', alpha: 0.42, drag: 3 });
+    },
     /** far > 0: `height` counts at that many metres and the text keeps its size on screen and shows through walls. */
     text(x, y, z, word, color = '#ff5a2e', height = 0.7, seconds = 0.95, far = 0) {
       const map = textMap(word, color), slot = texts.reduce((a, b) => (b.age / b.life > a.age / a.life ? b : a));

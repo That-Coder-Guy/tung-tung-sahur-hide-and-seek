@@ -1,20 +1,20 @@
 // Wire format. Everything that arrives here is untrusted: decoders validate every field and return null when
 // anything is off. Snapshots are arrays of small integers: players are referenced by index, positions are in
 // centimetres, angles in 1/100 rad, and times are relative to the snapshot's own clock.
-import { MAX_PLAYERS, PHASE, PLAYER_COLORS, SEEKER_MODES, SETTING_LIMITS, DEFAULT_SETTINGS, NOISE, DECOY, clamp } from './constants.js';
+import { MAX_PLAYERS, PHASE, PLAYER_COLORS, SEEKER_MODES, SETTING_LIMITS, DEFAULT_SETTINGS, NOISE, DECOY, BOARD, clamp } from './constants.js';
 import { encodeDamage, decodeDamage } from './breakables.js';
 
 export const SNAPSHOT_MAX_BYTES = 3000, CLIENT_MAX_BYTES = 700;
 export const MAX_EVENTS = 16;                 // events per snapshot
 export const MAX_ACTIONS = 8;                 // actions per uplink (oldest first; the rest follow once these are acked)
-const MAX_DOORS = 48, MAX_PIECES = 2000, NAME_LEN = 16, ID_LEN = 64;
+const MAX_DOORS = 48, MAX_OPENINGS = 62, MAX_PIECES = 2000, NAME_LEN = 16, ID_LEN = 64;
 
 const PHASES = Object.values(PHASE);
 const ROLES = ['none', 'hider', 'seeker'];
 const STATUS = ['alive', 'caught', 'spectating'];
 const WINNERS = ['seeker', 'hiders'];
 const REASONS = ['all_caught', 'time', 'seeker_left', 'no_hiders'];
-const NOISES = ['step', 'land', 'cough', 'taunt', 'decoy', 'rustle', 'ping'];
+const NOISES = ['step', 'land', 'cough', 'taunt', 'decoy', 'rustle', 'ping', 'hammer'];
 
 // ---- sanitising -------------------------------------------------------------------------
 
@@ -68,6 +68,7 @@ const EVENT_FIELDS = {
   door: ['door', 'open', 'by', 'x', 'z'], enter: ['by', 'spot'], leave: ['by', 'spot'], noise: ['x', 'z', 'r', 'kind', 'by'],
   call: ['by', 'x', 'z'], reveal: ['target', 'x', 'z'], answer: ['by'], taunt: ['by', 'points'], decoy: ['by', 'x', 'z'],
   slam: ['by', 'x', 'z'], impact: ['by', 'x', 'z'], break: ['piece', 'by'], crack: ['piece', 'by'], knock: ['target'], dodge: ['by'],
+  boardUp: ['op', 'by'], boardHit: ['op', 'by', 'left'], boardOff: ['op', 'by'],
   phase: ['phase'], join: ['by'], left: ['name'],
 };
 const EVENT_TYPES = Object.keys(EVENT_FIELDS);
@@ -78,7 +79,7 @@ const small = { enc: Math.round, dec: v => int(v, -1, MAX_PIECES) };
 const flag = { enc: v => (v ? 1 : 0), dec: v => int(v, 0, 1) === 1 };
 const oneOf = list => ({ enc: v => list.indexOf(v), dec: v => pick(list, v) });
 const FIELD = {
-  by: player, target: player, x: metres, z: metres, r: small, spot: small, door: small, piece: small, points: small,
+  by: player, target: player, x: metres, z: metres, r: small, spot: small, door: small, piece: small, points: small, op: small, left: small,
   found: flag, open: flag, kind: oneOf(NOISES), phase: oneOf(PHASES), name: { enc: cleanName, dec: cleanName },
 };
 
@@ -104,7 +105,7 @@ export function encodeSnapshot(S) {
       idx(S.seekerId), idx(S.leaderId), S.eid ?? lastId],
     g: [g.hideSec, g.seekSec, g.rounds, g.bots, SEEKER_MODES.indexOf(g.seekerMode)],
     d: S.doors.map(o => (o ? 1 : 0)).join(''),
-    b: [S.damage.length, encodeDamage(S.damage)],
+    b: [S.damage.length, encodeDamage(S.damage), S.boards.join('')],
     w: w ? [age(w.at, t), cm(w.x), cm(w.z), idx(w.by)] : 0,
     p: S.players.map(p => [
       p.id, p.name, p.color,
@@ -112,8 +113,9 @@ export function encodeSnapshot(S) {
       p.ep, cm(p.x), cm(p.y), cm(p.z), angle(p.yaw), angle(p.pitch), p.spot, Math.round(p.breath * 100),
       t - p.swingAt < SWING_MEMORY ? age(p.swingAt, t) : 0,          // an old swing is of no interest to anyone
       until(p.swingReadyAt, t), until(p.callReadyAt, t), until(p.tauntReadyAt, t),
-      p.decoys, until(p.revealUntil, t), p.score, p.roundScore, p.seeks, p.catches, age(p.caughtAt, t), p.ack, until(p.noSpotUntil, t),
-      Math.floor(p.ult * 100 + 1e-6), age(p.slamAt, t), until(p.stunUntil, t),       // ult rounds down: 1 means ready
+      p.decoys + p.planks * 10 + (p.boardOp + 1) * 100, until(p.revealUntil, t), p.score, p.roundScore, p.seeks, p.catches, age(p.caughtAt, t), p.ack, until(p.noSpotUntil, t),
+      Math.floor(p.ult * 100 + 1e-6), age(p.slamAt, t),       // ult rounds down: 1 means ready
+      p.boardOp >= 0 ? age(p.boardAt, t) : until(p.stunUntil, t),       // nobody hammers while knocked down
     ]),
     c: c ? [age(c.at, t), idx(c.by), cm(c.x), cm(c.z), here(c.answered), here(c.failed), here(c.targets), c.done ? 1 : 0] : 0,
     k: S.decoys.map(d => [d.id, cm(d.x), cm(d.z), rel(d.ringAt), idx(d.by)]),
@@ -128,7 +130,7 @@ function decodePlayer(a, t) {
   arr(a, 28, 28);
   const id = typeof a[0] === 'string' && a[0].length > 0 && a[0].length <= ID_LEN ? a[0] : fail();
   if (typeof a[1] !== 'string') fail();
-  const f = int(a[3], 0, 511);
+  const f = int(a[3], 0, 511), kit = int(a[16], 0, MAX_OPENINGS * 100 + 99), boardOp = Math.floor(kit / 100) - 1, building = boardOp >= 0;
   return {
     id, name: cleanName(a[1]), color: int(a[2], 0, PLAYER_COLORS.length - 1),
     bot: !!(f & 1), role: pick(ROLES, (f >> 5) & 3), status: pick(STATUS, f >> 7),
@@ -137,10 +139,10 @@ function decodePlayer(a, t) {
     crouch: !!(f & 2), sprint: !!(f & 4), air: !!(f & 8), moving: !!(f & 16),
     spot: int(a[10], -1, 1000), breath: int(a[11], 0, 100) / 100,
     swingAt: fromAge(int(a[12], 0, SWING_MEMORY), t), swingReadyAt: fromNow(a[13], t), callReadyAt: fromNow(a[14], t), tauntReadyAt: fromNow(a[15], t),
-    decoys: int(a[16], 0, 99), revealUntil: fromNow(a[17], t),
+    decoys: kit % 10, planks: Math.floor(kit / 10) % 10, boardOp, boardAt: building ? moment(fromAge(a[27], t)) : 0, revealUntil: fromNow(a[17], t),
     score: int(a[18], 0, 1e7), roundScore: int(a[19], 0, 1e7), seeks: int(a[20], 0, 1e4), catches: int(a[21], 0, 1e4),
     caughtAt: fromAge(a[22], t), ack: int(a[23], 0, 1e9), noSpotUntil: fromNow(a[24], t),
-    ult: int(a[25], 0, 100) / 100, slamAt: fromAge(a[26], t), stunUntil: fromNow(a[27], t),
+    ult: int(a[25], 0, 100) / 100, slamAt: fromAge(a[26], t), stunUntil: building ? 0 : fromNow(a[27], t),
   };
 }
 
@@ -180,7 +182,10 @@ export function decodeSnapshot(o) {
       call = { at: fromAge(int(c[0], 1, MAX_AGE), t), by: who(c[1]) ?? '', x: metres.dec(c[2]), z: metres.dec(c[3]),
         answered: whoList(c[4]), failed: whoList(c[5]), targets: whoList(c[6]), done: flag.dec(c[7]) };
     }
-    const [pieces, damaged] = arr(o.b, 2, 2), damage = decodeDamage(damaged, int(pieces, 0, MAX_PIECES)) ?? fail();
+    const [pieces, damaged, nailed] = arr(o.b, 3, 3), damage = decodeDamage(damaged, int(pieces, 0, MAX_PIECES)) ?? fail();
+    if (typeof nailed !== 'string' || nailed.length > MAX_OPENINGS || /\D/.test(nailed)) fail();
+    const boards = Uint8Array.from(nailed, Number);
+    if (boards.some(n => n > BOARD.hp) || players.some(p => p.boardOp >= boards.length)) fail();
     let slam = null;
     if (o.w !== 0) {
       const w = arr(o.w, 4, 4);
@@ -202,7 +207,7 @@ export function decodeSnapshot(o) {
       phaseEnd: int(h[2], -MAX_AGE, MAX_AGE) === -MAX_AGE ? 0 : moment(t + h[2]),
       round: int(h[3], 0, 1e4), rounds: int(h[4], 0, 1e4), seed: int(h[5], 0, 0xffffffff),
       seekerId: who(h[6]), leaderId: who(h[7]), eid: int(h[8], 0, 2e9),
-      settings, doors: [...o.d].map(ch => ch === '1'), damage, slam, players,
+      settings, doors: [...o.d].map(ch => ch === '1'), damage, boards, slam, players,
       decoys: arr(o.k, 0, 20).map(d => {
         arr(d, 5, 5);
         const ringAt = moment(t + int(d[3], -MAX_AGE, MAX_AGE));
@@ -220,7 +225,7 @@ const integer = v => (Number.isInteger(v) && v >= 0 && v <= 1000 ? v : undefined
 const ACTION_ARGS = {
   start: [], lobby: [], leave: [], call: [], slam: [], answer: [], taunt: [], decoy: [],
   settings: [v => (v && typeof v === 'object' && !Array.isArray(v) ? cleanSettings(v, {}) : undefined)],
-  door: [integer], enter: [integer],
+  door: [integer], enter: [integer], board: [integer], boardStop: [],
   swing: [
     v => (Number.isFinite(v) && Math.abs(v) < 1e4 ? Math.round(Math.atan2(Math.sin(v), Math.cos(v)) * 1000) / 1000 : undefined),
     v => (Number.isFinite(v) && Math.abs(v) <= MAX_T ? Math.round(v) : undefined),

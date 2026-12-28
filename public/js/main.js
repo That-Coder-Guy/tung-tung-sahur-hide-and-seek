@@ -12,12 +12,13 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const prefs = loadPrefs();
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* storage blocked: preferences last for this visit */ } };
 
-let game = null, session = null, backend = null, net = null, stopRooms = null, joining = false, lobbyKey = '';
+let game = null, session = null, backend = null, net = null, stopRooms = null, joining = false, slowService = false, lobbyKey = '';
 const canvas = $('view'), hudRoot = $('hud');
 const audio = new AudioEngine(prefs);
 const input = new Input(canvas, prefs);
 const hud = new Hud(hudRoot, {
   press: name => input.press(name),
+  hold: (pointerId, name) => input.holdWith(pointerId, name),
   menu: () => openPause(),
 });
 
@@ -151,7 +152,7 @@ function announceBackend() {
   const invited = online && !!hashCode();                       // the one button this visitor needs is red
   $('menu').classList.toggle('invited', invited);
   $('btn-join').classList.toggle('coral', invited); $('btn-create').classList.toggle('coral', online && !invited); $('btn-practice').classList.toggle('coral', !online);
-  if (!backend) note('Looking for the online game service. Practice is ready now.');
+  if (!backend) note(slowService ? 'The online game service has not answered yet. You can practise with bots meanwhile.' : 'Looking for the online game service. Practice is ready now.');
   else if (!online) note('Online play is not available on this page, but you can practise with bots.');
   else note(hashCode() ? `You were invited to game ${hashCode()}. Press Join to go in.` : 'Create a game and share its code. 2 to 10 players.');
   stopRooms?.(); stopRooms = null;
@@ -295,6 +296,7 @@ function openPause() {
   $('btn-to-lobby').hidden = !(inGame && S?.leaderId === session?.selfId);
   input.unlock();
   $('pause').showModal();
+  $('btn-resume').focus();
   if (inGame) pauseSolo(true);
   syncInput();
 }
@@ -339,12 +341,19 @@ async function boot() {
   findBackend();
 }
 
+/** The page was reloaded in the middle of a game on a server that still knows this tab. */
+function wasPlaying() {
+  try { return backend.kind === 'ws' && !session && !!hashCode() && performance.getEntriesByType('navigation')[0]?.type === 'reload' && !!sessionStorage.getItem(`tung-token-${hashCode()}`); } catch { return false; }
+}
+
 /** On claude.ai the answer can take a minute. A plain server that was too busy to answer in time gets a few more chances. */
 async function findBackend() {
+  setTimeout(() => { slowService = true; if (!backend && !session) announceBackend(); }, 15000);
   for (let tries = 0; tries < 4; tries++) {
     backend = await net.detectBackend().catch(() => ({ kind: 'none' }));
     resetCopy();
     if (!session) announceBackend();
+    if (wasPlaying()) enter('online', hashCode());               // Sahur is only waited for a few seconds
     if (backend.kind !== 'none') return;
     await new Promise(done => setTimeout(done, 6000));
   }

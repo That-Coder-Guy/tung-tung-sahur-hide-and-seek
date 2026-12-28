@@ -7,7 +7,7 @@ import { encodeSnapshot, decodeSnapshot, encodeClient, decodeClient, SNAPSHOT_MA
 import { createActor, stepActor, makeWorld, overlaps } from '../public/js/shared/physics.js';
 import { BotBrain } from '../public/js/shared/bots.js';
 import { generateLevel } from '../public/js/shared/level.js';
-import { WORLD, ROLE, SLAM, rng } from '../public/js/shared/constants.js';
+import { WORLD, ROLE, SLAM, BOARD, rng } from '../public/js/shared/constants.js';
 
 const levels = new Map();                                 // the tests share maps: generating them is the slow part
 const getLevel = seed => levels.get(seed) ?? levels.set(seed, generateLevel(seed)).get(seed);
@@ -41,6 +41,7 @@ class Referee {
     if (this.round !== `${sim.seed}/${sim.phase === 'lobby'}`) { this.round = `${sim.seed}/${sim.phase === 'lobby'}`; this.damage = new Uint8Array(sim.pieces.length); }
     assert.ok(sim.world.damage.every((d, i) => d >= this.damage[i]), 'nothing repairs itself');
     this.damage = sim.world.damage.slice();
+    assert.ok(sim.openings.every(o => sim.world.boards[o.index] <= BOARD.hp && (!sim.world.boards[o.index] || o.door < 0 || !sim.world.doors[o.door] || sim.isBroken(o.piece))), 'doors are shut behind boards');
     if (active) {
       const seekers = sim.players.filter(p => p.role === 'seeker');
       assert.deepEqual(seekers.map(p => p.id), [sim.seekerId]);
@@ -49,6 +50,7 @@ class Referee {
     for (const p of sim.players) {
       assert.ok([p.x, p.y, p.z, p.yaw, p.pitch].every(Number.isFinite), `${p.id} has a position`);
       assert.ok(p.x > 0 && p.z > 0 && p.x < WORLD && p.z < WORLD && p.y > -0.1 && p.y < 4, `${p.id} is on the map: ${p.x} ${p.y} ${p.z}`);
+      assert.ok(p.planks >= 0 && p.planks <= BOARD.perRound && (p.boardOp < 0 || (active && p.role === 'hider' && p.status === 'alive' && p.spot < 0)), `${p.id} may hammer`);
       assert.ok(p.breath >= 0 && p.breath <= 1 && p.score >= p.roundScore && Number.isInteger(p.score));
       if (p.spot >= 0) {
         assert.ok(!taken.has(p.spot), 'one hider per spot');
@@ -114,6 +116,7 @@ class RemotePlayer {
     if (S.seed !== this.level?.seed) { this.level = getLevel(S.seed); this.world = makeWorld(this.level); }
     this.world.doors = S.doors;
     this.world.damage.set(S.damage);
+    this.world.boards.set(S.boards);
     if (me.ep !== this.ep) {
       const old = this.S?.players.find(p => p.id === this.id);
       if (old && old.spot === me.spot && old.status === me.status && old.role === me.role && S.phase === this.S.phase) this.corrections++;
@@ -175,6 +178,37 @@ test('a remote player on a 120 ms, 20 % loss link plays both roles without being
   assert.ok(player.moves > 100 && did.swing > 0);
   assert.ok(player.corrections <= 3, `${player.corrections} corrections`);
   assert.equal(player.queue.length, 0, 'every action got through');
+});
+
+test('a remote carpenter on the same bad link gets every barricade up once, without being rubber-banded', () => {
+  const sim = new Sim({ seed: 11, getLevel });
+  sim.addPlayer('remote', { name: 'Remote', color: 2 });
+  sim.settings = { ...sim.settings, bots: 2, rounds: 1, seekerMode: 'bot', hideSec: 60 };
+  sim.syncBots();
+  const player = new RemotePlayer('remote', sim, { delayMs: 60, loss: 0.2, rand: rng(5) }), ref = new Referee(sim), { level } = sim;
+  for (const p of sim.players) if (p.bot) sim.aux.get(p.id).brain.pickChore = () => null;
+  // three doors one after the other, then the last one is pulled open again (and any other that blocks the way back)
+  const stand = o => [-0.9, 0.9].map(d => (o.axis === 'x' ? { x: o.x, z: o.z + d } : { x: o.x + d, z: o.z })).find(p => level.roomId[Math.floor(p.x * 2) + Math.floor(p.z * 2) * 80] >= 0);
+  const jobs = sim.openings.filter(o => o.door >= 0 && stand(o)).filter((o, i) => i % 3 === 0).slice(0, 3).map(o => ({ ...stand(o), op: o.index, up: true })), up = [], off = [];
+  jobs.push({ ...jobs[2], up: false });
+  const plan = jobs.map(j => j.op);
+  player.brain.hide = function () {
+    const job = jobs[0];
+    if (this.me.boardOp >= 0 || !job || !this.goTo(job, { sprint: true, windows: true, within: 0.3 })) return;
+    if (this.world.boards[job.op] > 0 === job.up) jobs.shift();
+    else if (this.t > this.boardT) { this.actions.push(['board', job.op]); this.boardT = this.t + 1500; }
+  };
+  sim.startMatch();
+  while (sim.phase === 'hiding') {
+    const from = sim.eventId;
+    ref.step();
+    player.frame(STEP);
+    for (const e of sim.log) if (e.id > from && e.by === 'remote') { if (e.type === 'boardUp') up.push(e.op); if (e.type === 'boardOff') off.push(e.op); }
+    assert.equal(sim.player('remote').planks, BOARD.perRound - up.length, 'one set per barricade');
+  }
+  console.log(`carpenter: up ${up}, off ${off}, ${player.moves.toFixed(0)} m walked, ${player.corrections} corrections`);
+  assert.deepEqual([...up, off.at(-1)], plan);
+  assert.equal(player.corrections, 0);
 });
 
 test('slams tear up the map mid-match: launched bots stay on it, a launched remote hider is not rubber-banded', () => {

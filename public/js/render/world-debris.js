@@ -29,7 +29,7 @@ export function createDebris(material, { high, blocked, looks }) {
     if (!flake) { mesh.onBeforeShadow = () => geometry.setDrawRange(12, 6); mesh.onAfterShadow = () => geometry.setDrawRange(0, Infinity); }      // the underside is shadow enough
     return { mesh, cap, next: 0, bits: new Array(cap), live: new Set() };
   });
-  const group = new THREE.Group(); group.add(...pools.map(p => p.mesh));
+  const group = new THREE.Group(); group.name = 'debris'; group.add(...pools.map(p => p.mesh));
   const color = new THREE.Color(), pos = new THREE.Vector3(), scale = new THREE.Vector3(), q = new THREE.Quaternion(), spin = new THREE.Quaternion(), m = new THREE.Matrix4(), e = new THREE.Euler();
 
   function place(pool, i, b) {
@@ -69,6 +69,18 @@ export function createDebris(material, { high, blocked, looks }) {
         const size = type ? [0.15 + rnd() * 0.13, 0, 0.2 + rnd() * 0.12] : block(rnd, rnd() < planks).map(s => (chips ? s * 0.5 : s));
         add(type, rnd, from, [Math.cos(a) * v, Math.sin(a) * v], chips ? 0.8 : (kind === 'roof' ? 1 : 2.2) * (0.3 + rnd()), size, pick(colors), silent);
       }
+    },
+    /**
+     * One nailed-up plank comes off at `at` (its look = { len, h, color }): push = vector away from the blow breaks it into
+     * pieces, null just drops it, chips = true only knocks splinters off it.
+     */
+    plank(id, at, axis, look, push, chips = false) {
+      const rnd = rng(id * 6151 + 29), d = push && Math.hypot(push.x, push.z), hex = `#${look.color.getHexString()}`, pieces = chips ? 1 : push ? 2 : 1;
+      const speed = () => (push ? (d < 0.05 ? 0 : 1 / d) : 0) * (chips ? 0.7 : 1.3 + rnd() * 1.6), off = () => (rnd() - 0.5) * look.len * 0.6, jitter = () => (rnd() - 0.5) * 0.7;
+      const spot = () => { const o = off(); return [at.x + (axis === 'x' ? o : 0), Math.max(0.1, at.y + jitter() * 0.2), at.z + (axis === 'x' ? 0 : o)]; };
+      const toss = () => { const v = speed(); return [(push?.x ?? 0) * v + jitter(), (push?.z ?? 0) * v + jitter()]; };
+      for (let k = 0; k < pieces; k++) add(0, rnd, spot(), toss(), push ? 0.8 + rnd() * 1.8 : 0.3, [chips ? 0.16 : look.len * (push ? 0.3 + rnd() * 0.25 : 0.9), 0.035, chips ? 0.05 : look.h * (push ? 0.6 : 0.8)], hex, false);
+      if (push) for (let k = 0; k < (high ? 3 : 1); k++) add(1, rnd, spot(), toss(), 1 + rnd() * 1.5, [0.05 + rnd() * 0.05, 0, 0.12 + rnd() * 0.12], '#e8c48c', false);
     },
     update(dt) {
       for (const pool of pools) {

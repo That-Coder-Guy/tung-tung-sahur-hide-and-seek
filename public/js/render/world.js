@@ -1,5 +1,5 @@
 // The visible environment of one level: assembles house, yard, props, lamps, sky and lights into a few draw calls.
-//   buildWorld(THREE, level, quality) -> { group, update, setDamage, doorPulse, spotShake, spotOpen, warmUp, detail, dispose, lightGrid, sky }
+//   buildWorld(THREE, level, quality) -> { group, update, setDamage, setBoards, doorPulse, spotShake, spotOpen, warmUp, detail, dispose, lightGrid, sky }
 import * as THREE from '../../vendor/three.module.min.js';
 import { CELL, WALL_H, DOOR_H, WORLD, rng } from '../shared/constants.js';
 import { LAYER as L } from './world-textures.js';
@@ -13,6 +13,7 @@ import { createDamage } from './world-damage.js';
 import { createDebris, wallTest } from './world-debris.js';
 import { buildRuins, buildRoofRuins } from './world-ruins.js';
 import { buildProps } from './props.js';
+import { createBoards } from './world-boards.js';
 import { createSky } from './world-sky.js';
 
 const DOOR_OPEN = 1.6;         // radians
@@ -93,7 +94,7 @@ export function buildWorld(_THREE, level, quality = 'high') {
   group.add(doors.group);
   const sky = createSky(level.seed, time), lights = createNightLights(quality);
   group.add(sky.group, lights.group);
-  props.update(0); doors.update(0, []);
+  props.update(0); doors.update(0, [], () => false);
   damage.seal();
 
   const paintOf = i => { for (const d of [1, -1, level.size, -level.size]) if (level.roomId[i + d] >= 0) return survey.roomPaint(level.roomId[i + d]).bands.at(-1)[2]; return survey.paint.wall; };
@@ -107,6 +108,8 @@ export function buildWorld(_THREE, level, quality = 'high') {
     roof: p => [[inShed(p) ? '#77808f' : survey.paint.roof, '#8d6a52', '#a97c58'], 7, [inShed(p) ? '#8b6547' : '#fbeedb', inShed(p) ? '#77808f' : survey.paint.roof], 4, 0.5],
   } });
   group.add(debris.group);
+  const boards = createBoards(level, survey, damage, mats.surface, debris, high);
+  group.add(boards.group);
   const ruin = ruinMesh(mats.surface);
   const spend = (ms, work) => { const end = performance.now() + ms; do if (work()) return true; while (performance.now() < end); return false; };      // true = finished
   let started = false, stale = false, ruinJob = null, relight = 0, waiting = [], untrimmed = [], odd = false;
@@ -124,6 +127,7 @@ export function buildWorld(_THREE, level, quality = 'high') {
     started = true;
     if (!change) return;
     if (change.healed) { debris.clear(); waiting = []; }
+    boards.settle(change.healed);
     for (const p of damage.pieces) {
       const broken = damage.isBroken(p.id);
       if (p.kind === 'prop') props.setBroken(p.prop, broken);
@@ -131,7 +135,7 @@ export function buildWorld(_THREE, level, quality = 'high') {
       if (change.healed && broken) debris.burst(p, null, { silent: true });
     }
     if (silent) for (const id of change.broken) debris.burst(damage.pieces[id], null, { silent });
-    else if (!change.healed) for (const [ids, chips] of [[change.broken, false], [change.cracked, true]]) for (const id of ids) waiting.push([damage.pieces[id], origin, { chips }]);
+    else if (!change.healed) for (const [ids, chips] of [[change.broken, false], [change.cracked, true]]) for (const id of ids) waiting.push(() => debris.burst(damage.pieces[id], origin, { chips }));
     if (silent || change.healed) { for (const _ of rebuildRuins()); ruinJob = null; stale = false; chunks.forEach(trim); untrimmed = []; rebake(true); } else if (change.broken.length) { stale = true; relight = 0.5; }
   }
 
@@ -140,14 +144,17 @@ export function buildWorld(_THREE, level, quality = 'high') {
     group, lightGrid, sky: sky.group, moon: lights.moon,
     /** 0..1, may change at any time without a rebuild: less than 1 thins out the grass and redraws the shadow map every other frame. */
     detail: 1,
-    /** dt in seconds. The clock argument is unused: animation time is accumulated from dt. */
-    update(dt, _t, { doors: open = [], camera, focus } = {}) {
+    /**
+     * dt in seconds. The clock argument is unused: animation time is accumulated from dt.
+     * building = [[opening index, share of its planks that is up, 0..1], ...] while someone nails (0 to 1) or pries (1 to 0).
+     */
+    update(dt, _t, { doors: open = [], camera, focus, building } = {}) {
       time.value += dt;
       // a shock wave breaks something every tick, so all of its follow-up work is spread over frames
-      if (waiting.length) spend(BUDGET_MS, () => { debris.burst(...waiting.shift()); return !waiting.length; });
+      if (waiting.length) spend(BUDGET_MS, () => { waiting.shift()(); return !waiting.length; });
       if (stale && !ruinJob) { ruinJob = rebuildRuins(); stale = false; }
       if (ruinJob && spend(BUDGET_MS, () => ruinJob.next().done)) ruinJob = null;
-      props.update(dt); doors.update(dt, open); debris.update(dt); lightGrid.update();
+      props.update(dt); boards.update(dt, building); doors.update(dt, open, boards.holds); debris.update(dt); lightGrid.update();
       if (relight > 0 && (relight -= dt) <= 0) { rebake(false); untrimmed = [...chunks]; }       // once things have settled
       if (untrimmed.length) trim(untrimmed.pop());
       // A roof is lifted off only while someone looks down into its building. It keeps casting its shadow.
@@ -178,12 +185,17 @@ export function buildWorld(_THREE, level, quality = 'high') {
      * Idempotent; the first call only shows the state, later ones throw debris.
      */
     setDamage,
+    /**
+     * boards = Uint8Array of hits left per opening (shared/breakables.js getOpenings), origin = { x, z } of the blow, or null
+     * when planks are pulled off by hand. Same contract as setDamage; call it after setDamage when both change.
+     */
+    setBoards(next, origin = null) { if (next) waiting.push(...boards.set(next, origin)); },
     doorPulse: doors.pulse, spotShake: props.shake, spotOpen: props.open,
     dispose() {
       group.removeFromParent();
       for (const o of owned) o.dispose();
       for (const m of [ruin, ...roofs.map(r => r.ruin)]) m.geometry.dispose();
-      props.dispose(); doors.dispose(); debris.dispose(); damage.dispose(); sky.dispose(); lights.dispose(); mats.dispose(); lightGrid.dispose();
+      props.dispose(); doors.dispose(); debris.dispose(); boards.dispose(); damage.dispose(); sky.dispose(); lights.dispose(); mats.dispose(); lightGrid.dispose();
     },
   };
 }
@@ -221,9 +233,10 @@ function createDoors(level, survey, material, high) {
   const turn = new THREE.Matrix4();
   return {
     group,
-    update(dt, open) {
+    /** held(door) = boards keep it shut. */
+    update(dt, open, held) {
       for (const l of leafs) {
-        const target = open[l.door.id] ? DOOR_OPEN : 0;
+        const target = open[l.door.id] && !held(l.door.id) ? DOOR_OPEN : 0;
         if (!l.moving && l.angle === target) continue;
         // critically damped swing, plus a rattle after a pulse
         for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 60) { const h = Math.min(left, 1 / 60); l.speed += ((target - l.angle) * 190 - l.speed * 22) * h; l.angle += l.speed * h; }

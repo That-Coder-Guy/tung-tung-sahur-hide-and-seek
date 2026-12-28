@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateLevel } from '../public/js/shared/level.js';
-import { getBreakables, collisionBoxes, encodeDamage, decodeDamage } from '../public/js/shared/breakables.js';
-import { STRUCT, rng } from '../public/js/shared/constants.js';
+import { getBreakables, getOpenings, collisionBoxes, encodeDamage, decodeDamage } from '../public/js/shared/breakables.js';
+import { STRUCT, WALL_H, rng } from '../public/js/shared/constants.js';
 
 const seeds = [1, 2, 3, 42, 777];
 
@@ -19,6 +19,21 @@ test('every wall, window, hedge, door and solid prop belongs to exactly one piec
       assert.equal([...owner.values()].filter(k => k === kind).length, level.struct.filter(s => s === code).length, `${kind} seed ${seed}`);
     assert.equal(list.filter(b => b.kind === 'door').length, level.doors.length);
     assert.deepEqual(new Set(list.filter(b => b.spot >= 0).map(b => b.spot)).size, level.spots.length);
+  }
+});
+
+test('openings: every door and every whole window, once each, in piece order', () => {
+  for (const seed of seeds) {
+    const level = generateLevel(seed), pieces = getBreakables(level), list = getOpenings(level);
+    assert.equal(getOpenings(level), list);
+    assert.equal(list.length, level.doors.length + level.windows.length);
+    list.forEach((o, i) => {
+      const piece = pieces[o.piece], along = o.axis === 'x' ? o.box.x1 - o.box.x0 : o.box.z1 - o.box.z0, across = o.axis === 'x' ? o.box.z1 - o.box.z0 : o.box.x1 - o.box.x0;
+      assert.ok(o.index === i && (!i || o.piece > list[i - 1].piece) && o.kind === piece.kind && o.door === piece.door);
+      assert.ok(o.box.y0 === 0 && o.box.y1 === WALL_H && across === 0.5);
+      const from = o.kind === 'door' ? level.doors[o.door] : level.windows.find(w => w.x === o.x && w.z === o.z);
+      assert.ok(from && from.axis === o.axis && from.w === along, `seed ${seed}, opening ${i}`);
+    });
   }
 });
 

@@ -12,9 +12,7 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 const CSP = "default-src 'none'; script-src 'self' 'unsafe-inline' blob: https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
   + "font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src data: blob:; connect-src 'self'; worker-src 'self' blob:";
 
-/** Chrome's remark about the autofocus attribute in a frame of another origin; it has no effect on the game. */
-const HARMLESS = /^Blocked autofocusing/;
-const isTrouble = m => (m.type() === 'error' && !HARMLESS.test(m.text())) || /\[(host|room|session)\]/.test(m.text());
+const isTrouble = m => m.type() === 'error' || /\[(host|room|session)\]/.test(m.text());
 
 async function until(test, ms, what) {
   const start = Date.now();
@@ -97,12 +95,13 @@ function installDrawSwitch() {
 /** Plays through the same input object as keyboard, mouse and touch. mode: 'idle' | 'wander' | 'chase' | 'go' (to window.pilot.goal). */
 function installPilot() {
   const pilot = window.pilot = { mode: 'idle', goal: null, walked: 0, hosting: '' };
-  let nav, path = null, plannedAt = 0, last = null, still = 0;
+  let nav, planks, path = null, plannedAt = 0, last = null, still = 0;
   setInterval(async () => {
     const { input, game: g, session } = window.__tung ?? {};
     if (!input) return;
     if (!!session?.isHost !== pilot.hosting.endsWith('+')) pilot.hosting += ` ${(performance.now() / 1000).toFixed(1)}s/${session?.snapshot?.term ?? 0}${session?.isHost ? '+' : '-'}`;
     nav ??= await import(new URL('js/shared/nav.js', document.baseURI).href);
+    planks ??= await import(new URL('js/ui/boarding.js', document.baseURI).href);
     const me = g?.me, a = g?.actor, S = session?.snapshot;
     if (!me || !a || !S || !g.alive || g.busy || !input.enabled || pilot.mode === 'idle') { input.setMove(0, 0); input.hold('sprint', false); return; }
     const moved = last ? Math.hypot(a.x - last.x, a.z - last.z) : 0, now = performance.now();
@@ -123,6 +122,7 @@ function installPilot() {
       path = to && nav.findPath(g.level, { x: a.x, z: a.z }, { x: to.x, z: to.z });
       plannedAt = now;
     }
+    if (me.role === 'seeker' && planks.boardsAhead(g.world, a, input.yaw) >= 0) input.press('primary');
     if (g.target?.kind === 'door' && !g.world.doors[g.target.id]) input.press('interact');
     while (path?.length && Math.hypot(path[0].x - a.x, path[0].z - a.z) < 0.35) path.shift();
     if (!path?.length) { input.setMove(0, 0); return; }
@@ -147,7 +147,7 @@ async function runCrowd({ code, names }) {
       if (!me) continue;
       if (S.phase === 'lobby') { c.session.send({ ...me }); continue; }
       if (world?.level.seed !== S.seed) world = makeWorld(getLevel(S.seed));
-      world.doors = S.doors; world.damage = S.damage;
+      world.doors = S.doors; world.damage = S.damage; world.boards = S.boards;
       if (c.ep !== me.ep || !c.actor) { c.actor = createActor(me.role === 'seeker' ? 'seeker' : 'hider', me.x, me.z, me.yaw); c.actor.y = me.y; c.ep = me.ep; c.path = null; }
       const a = c.actor;
       if (!c.path?.length) { const to = nav.randomReachable(world.level, Math.random); c.path = to && nav.findPath(world.level, a, to); }
@@ -210,6 +210,7 @@ const look = page => page.game.evaluate(() => {
     left: S.phaseEnd - S.t, results: S.results, seeker: S.seekerId, me: me && { role: me.role, status: me.status, x: me.x, z: me.z, score: me.score, ult: me.ult, spot: me.spot, ep: me.ep },
     players: S.players.map(p => ({ id: p.id, name: p.name, bot: p.bot, role: p.role, status: p.status, score: p.score, seeks: p.seeks, catches: p.catches, ult: p.ult, x: p.x, z: p.z })),
     damage: S.damage.join(''), world: g.world?.damage ? Array.from(g.world.damage).join('') : '', doors: g.world?.doors.map(Number).join(''), snapDoors: S.doors.map(Number).join(''),
+    boards: S.boards.join(''), worldBoards: g.world?.boards ? Array.from(g.world.boards).join('') : '', building: S.players.filter(p => p.boardOp >= 0).map(p => [p.id, p.boardOp]), planks: me?.planks,
     level: g.loadedSeed, walked: window.pilot.walked,
   };
 });
@@ -217,6 +218,7 @@ const inGame = (page, screens = /lobby|game/, ms = 20000) => until(async () => {
 const see = (page, test, ms, what) => until(async () => { const v = await look(page); return v.phase && test(v) && v; }, ms, `${page.name}: ${what}`);
 const act = (page, ...action) => page.game.evaluate(a => window.__tung.session.action(...a), action);
 const press = (page, name) => page.game.evaluate(n => window.__tung.input.press(n), name);
+const hold = (page, name, on) => page.game.evaluate(([n, o]) => window.__tung.input.hold(n, o), [name, on]);
 const fly = (page, mode, goal = null) => page.game.evaluate(([m, g]) => Object.assign(window.pilot, { mode: m, goal: g }), [mode, goal]);
 
 /** A real picture of the page, taken after a few drawn frames. */
@@ -241,4 +243,4 @@ async function openCrowd(context, url, code, names, room) {
   return page;
 }
 
-module.exports = { ROOT, sleep, until, serveArtifact, spawnGameServer, openBrowser, openClient, openCrowd, look, inGame, see, act, press, fly, photo };
+module.exports = { ROOT, sleep, until, serveArtifact, spawnGameServer, openBrowser, openClient, openCrowd, look, inGame, see, act, press, hold, fly, photo };

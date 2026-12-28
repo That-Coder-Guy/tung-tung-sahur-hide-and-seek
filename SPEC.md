@@ -223,3 +223,6 @@ per piece with `brk` = piece id or -1), `breakDistance(piece, x, z)`, `encodeDam
 - **Rendering**: `world.setBoards(boards, origin|null)`, same contract as setDamage: 3 to 4 crooked, mismatched planks with nails on both faces of the opening, appearing plank by plank; at 1 hit left one plank is split and hangs; breaking throws plank debris. Must sit right on open, closed and smashed doors and windows.
   Character pose field `board` (ms since start or -1): hammering with a small mallet, plank in the other hand.
 - **Client**: prompt "Hold B: Board up the door (3 left)" / "Hold B: Pull the boards off", progress ring, barricade count on its on-screen button, hammer + plank-crack sounds, noise ping for Sahur; Sahur's prompt near boards: "Smack the boards".
+
+Notes from the build: openings also carry `door` (door id or -1); a window is one breakable piece; an opening ignores `board` for 700 ms after its boards went up or came off;
+the world API also has `warmUp(renderer, scene, camera)`, `detail` (0 to 1), `setBoards(boards, origin|null)` and `update(..., { building: [[opening, progress]] })`.

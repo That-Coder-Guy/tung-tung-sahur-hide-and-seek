@@ -7,8 +7,8 @@ import { PROP_MODELS, buildProps } from '../public/js/render/props.js';
 import { Geo, STRIDE } from '../public/js/render/world-geo.js';
 import { applyLightGrid } from '../public/js/render/lighting.js';
 import { generateLevel } from '../public/js/shared/level.js';
-import { getBreakables, breakDistance } from '../public/js/shared/breakables.js';
-import { PROPS, DAMAGE, SLAM, WORLD } from '../public/js/shared/constants.js';
+import { getBreakables, getOpenings, breakDistance } from '../public/js/shared/breakables.js';
+import { PROPS, BOARD, DAMAGE, SLAM, WORLD, CELL, WALL_H } from '../public/js/shared/constants.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
 const meshes = w => { const out = []; w.group.traverse(o => { if (o.isMesh && o.visible) out.push(o); }); return out; };
@@ -79,6 +79,64 @@ test('destruction: tags follow pieces, debris settles, state can be reset', () =
   assert.equal(meshes(w).length, before, 'reset removes rubble and ruins');
   assert.ok(w.lightGrid.sample(at.x, at.z).sky < 0.5);
   w.dispose();
+});
+
+const part = (w, name) => w.group.getObjectByName(name).children;
+const corners = (mesh, i) => {                    // bounding box corners of one instance in the world
+  const m = new THREE.Matrix4(); mesh.getMatrixAt(i, m); mesh.geometry.computeBoundingBox();
+  const { min, max } = mesh.geometry.boundingBox;
+  return [0, 1, 2, 3, 4, 5, 6, 7].map(k => new THREE.Vector3(k & 1 ? max.x : min.x, k & 2 ? max.y : min.y, k & 4 ? max.z : min.z).applyMatrix4(m));
+};
+
+test('boards: on both faces of intact and smashed openings, plank by plank, split, fall, reset', () => {
+  for (const quality of ['high', 'low']) {
+    const level = generateLevel(2), w = buildWorld(THREE, level, quality), pieces = getBreakables(level), ops = getOpenings(level), damage = new Uint8Array(pieces.length), none = new Uint8Array(ops.length);
+    const [whole, halves] = part(w, 'boards'), run = (s, opt = {}) => { for (let i = 0; i < s * 60; i++) w.update(1 / 60, 0, opt); }, clean = total(w), full = none.map(() => BOARD.hp);
+    const shown = () => [whole, halves].map(m => (m.visible ? m.count : 0)), debris = () => part(w, 'debris').reduce((n, m) => n + m.count, 0);
+    const fits = () => {
+      for (const o of ops) {
+        const faces = [0, 0], half = (o.axis === 'x' ? o.box.x1 - o.box.x0 : o.box.z1 - o.box.z0) / 2;
+        for (let i = 0; i < whole.count; i++) {
+          const c = corners(whole, i), along = c.map(p => (o.axis === 'x' ? p.x - o.x : p.z - o.z)), across = c.map(p => (o.axis === 'x' ? p.z - o.z : p.x - o.x));
+          if (Math.abs(along.reduce((a, b) => a + b) / 8) > half || Math.abs(across.reduce((a, b) => a + b) / 8) > 0.5) continue;
+          assert.ok(across.every(a => Math.abs(a) > CELL / 2 && Math.abs(a) < 0.5), `opening ${o.index}: outside the wall and close to it`);
+          assert.ok(along.every(a => Math.abs(a) < half + 0.35) && c.every(p => p.y > 0 && p.y < WALL_H + 0.05), `opening ${o.index}: covers the hole and little more`);
+          faces[across[0] > 0 ? 1 : 0]++;
+        }
+        assert.deepEqual(faces, [4, 4], `opening ${o.index} has its planks on both faces`);
+      }
+    };
+    w.setDamage(damage); w.setBoards(null); w.setBoards(none); run(0.1);
+    assert.deepEqual(shown(), [0, 0]);
+    // someone nails: the planks come one by one, the leaf stays shut, giving up takes them down again
+    const door = ops.find(o => o.kind === 'door'), counts = [0.2, 0.4, 0.6, 0.8, 1].map(k => { run(0.3, { building: [[door.index, k]] }); return whole.count; });
+    assert.deepEqual(counts, [0, 2, 4, 6, 8]);
+    run(0.1);
+    assert.deepEqual(shown(), [0, 0]); assert.ok(debris() > 0, 'they drop');
+    // finished ones appear in turn, and fit
+    w.setBoards(full); run(0.1); assert.ok(whole.count > 0 && whole.count <= ops.length * 2);
+    run(1.5); assert.deepEqual(shown(), [ops.length * 8, 0]); fits();
+    assert.ok(total(w) - clean < 25000, `${total(w) - clean} triangles for boards everywhere`);
+    // every hit splits one plank per face
+    w.setBoards(none.map(() => BOARD.hp - 1), { x: 20, z: 20 }); run(2);
+    assert.deepEqual(shown(), [ops.length * 6, ops.length * 4]);
+    // the last one clears the way, together with the piece
+    for (const o of ops) damage[o.piece] = DAMAGE.BROKEN;
+    const before = debris(); w.setDamage(damage, { x: 20, z: 20 }); w.setBoards(none, { x: 20, z: 20 }); run(3);
+    assert.deepEqual(shown(), [0, 0]); assert.ok(debris() > before);
+    w.setBoards(full); run(1.5); fits();
+    // a wall beside the hole goes too: posts take its place
+    for (const p of pieces) if (p.kind === 'wall' && breakDistance(p, door.x, door.z) < 1.2) damage[p.id] = DAMAGE.BROKEN;
+    w.setDamage(damage, door); run(0.1); assert.ok(whole.count >= ops.length * 8 + 4, 'posts');
+    for (const m of [whole, halves]) assert.ok(m.instanceMatrix.array.slice(0, m.count * 16).every(Number.isFinite));
+    // next round
+    w.setDamage(new Uint8Array(pieces.length)); w.setBoards(none); run(0.1);
+    assert.deepEqual(shown(), [0, 0]); assert.equal(debris(), 0, 'no rubble in a new round');
+    w.dispose();
+    // a late joiner sees them at once
+    const late = buildWorld(THREE, level, quality); late.setBoards(full); late.update(1 / 60, 0, {});
+    assert.equal(part(late, 'boards')[0].count, ops.length * 8); late.dispose();
+  }
 });
 
 test('light grid: rooms are lit, walls keep light in, edges are safe', () => {

@@ -1,9 +1,10 @@
 // Path finding for bots. Works on a lattice twice as fine as the level grid (0.25 m), so 1 m gaps and door openings have a
 // centre line to walk on. Doors count as passable: whoever follows a path opens them.
 // Every function takes a Level (the untouched map) or a World (the map with the holes that were smashed into it so far).
+// Boarded-up openings are walls, unless opts.boards says what getting through one costs (metres per hit it still takes).
 import { WORLD, STEP_UP, FLOOR, STRUCT, DAMAGE, CELL, GRID, ROLE, clamp } from './constants.js';
 import { makeWorld, overlaps, floorAt } from './physics.js';
-import { getBreakables } from './breakables.js';
+import { getBreakables, getOpenings } from './breakables.js';
 
 const H = 0.25, N = Math.round(WORLD / H) + 1;       // lattice pitch and points per side
 const CLEARANCE = 0.325;                             // a hair more than the widest actor
@@ -18,16 +19,17 @@ function getNav(place) {
   if (!nav) {
     if (place.level) {
       const base = getNav(place.level);
-      nav = { ...base, world: place, free: base.free.slice(), cost: base.cost.slice(), damage: new Uint8Array(place.damage.length), gone: new Uint8Array(GRID * GRID) };
+      nav = { ...base, world: place, free: base.free.slice(), cost: base.cost.slice(), damage: new Uint8Array(place.damage.length), gone: new Uint8Array(GRID * GRID), boards: new Uint8Array(place.boards.length), nailed: new Uint8Array(N * N), areas: null, openAreas: null };
     } else nav = buildNav(place);
     cache.set(place, nav);
   }
-  const now = nav.world.damage;
-  for (let i = 0; i < now.length; i++) if (now[i] !== nav.damage[i]) { applyDamage(nav); break; }
+  const { damage, boards } = nav.world;
+  if (nav.damage.some((d, i) => d !== damage[i])) applyDamage(nav);
+  if (nav.boards.some((b, i) => b !== boards[i])) applyBoards(nav);
   return nav;
 }
 
-const fits = (world, i) => !overlaps(world, px(i), STEP_UP, pz(i), CLEARANCE, ROLE.seeker.height - STEP_UP, { doors: false });
+const fits = (world, i) => !overlaps(world, px(i), STEP_UP, pz(i), CLEARANCE, ROLE.seeker.height - STEP_UP, { doors: false, boards: false });
 function costOf(nav, i) {
   if (floorAt(nav.level, px(i), pz(i)) === FLOOR.WATER) return WATER_COST;
   return DIRS.some(d => !nav.free[i + d.step]) ? WALL_COST : 1;               // people do not scrape along walls
@@ -48,33 +50,46 @@ function applyDamage(nav) {
     around(CLEARANCE, i => { nav.free[i] = fits(nav.world, i) ? 1 : 0; });
     around(CLEARANCE + H, i => { nav.cost[i] = nav.free[i] ? costOf(nav, i) : 1; });
   }
+  nav.areas = nav.openAreas = null;
+}
+
+/** Marks the lattice points at which a body would stick in boards: nailed[point] = opening index + 1. */
+function applyBoards(nav) {
+  nav.boards.set(nav.world.boards);
+  nav.nailed.fill(0);
+  for (const { index, box } of getOpenings(nav.level)) {
+    if (!nav.boards[index]) continue;
+    const lo = v => Math.ceil((v - CLEARANCE) / H), hi = v => Math.floor((v + CLEARANCE) / H);
+    for (let z = lo(box.z0); z <= hi(box.z1); z++) for (let x = lo(box.x0); x <= hi(box.x1); x++) nav.nailed[x + z * N] = index + 1;
+  }
   nav.areas = null;
 }
 
 function buildNav(level) {
   const world = makeWorld(level), free = new Uint8Array(N * N), cost = new Float32Array(N * N).fill(1);
-  const nav = { level, world, free, cost, vaults: new Map(), areas: null, damage: new Uint8Array(world.damage.length), gone: new Uint8Array(GRID * GRID) };
+  const nav = { level, world, free, cost, vaults: new Map(), areas: null, openAreas: null, damage: new Uint8Array(world.damage.length), gone: new Uint8Array(GRID * GRID), boards: new Uint8Array(world.boards.length), nailed: new Uint8Array(N * N) };
   for (let z = 1; z < N - 1; z++) for (let x = 1; x < N - 1; x++) free[x + z * N] = fits(world, x + z * N) ? 1 : 0;
   for (let i = 0; i < N * N; i++) if (free[i]) cost[i] = costOf(nav, i);
 
   // Window crossings, usable by hiders only: lattice index -> [index on the other side, ...]. A smashed window needs no
-  // special care: walking through the hole is cheaper than the vault.
+  // special care: walking through the hole is cheaper than the vault. `via` lies in the window: is it boarded up?
   for (const w of level.windows) {
     const alongX = w.axis === 'x', [ax, az] = alongX ? [H, 0] : [0, H], half = Math.floor((w.w / 2 - 0.3) / H);
     for (let k = -half; k <= half; k++) {
       const at = d => snap(w.x + ax * k + (alongX ? 0 : d), w.z + az * k + (alongX ? d : 0));
       if (![0.75, 1, -0.75, -1].every(d => free[at(d)])) continue;
-      for (const s of [0.75, -0.75]) nav.vaults.set(at(s), [...(nav.vaults.get(at(s)) ?? []), at(-s)]);
+      for (const s of [0.75, -0.75]) nav.vaults.set(at(s), [...(nav.vaults.get(at(s)) ?? []), { to: at(-s), via: at(0) }]);
     }
   }
 
   return nav;
 }
 
-/** Connected areas: { of: area id per lattice point, main: id of the largest, members: its points }. */
-function areasOf(nav) {
-  if (nav.areas) return nav.areas;
-  const { free } = nav, of = new Int16Array(N * N).fill(-1), sizes = [], members = [];
+/** Connected areas: { of: area id per lattice point, main: id of the largest, members: its points }. Boards divide them unless `open`. */
+function areasOf(nav, open) {
+  const key = open ? 'openAreas' : 'areas';
+  if (nav[key]) return nav[key];
+  const free = open ? nav.free : nav.free.map((f, i) => (nav.nailed[i] ? 0 : f)), of = new Int16Array(N * N).fill(-1), sizes = [], members = [];
   for (let i = 0; i < N * N; i++) {
     if (!free[i] || of[i] >= 0) continue;
     const id = sizes.length, stack = [i];
@@ -89,7 +104,7 @@ function areasOf(nav) {
   }
   const main = sizes.indexOf(Math.max(...sizes));
   for (let i = 0; i < N * N; i++) if (of[i] === main) members.push(i);
-  return nav.areas = { of, main, members };
+  return nav[key] = { of, main, members };
 }
 const snap = (x, z) => Math.round(x / H) + Math.round(z / H) * N;
 
@@ -99,7 +114,7 @@ function attach(nav, x, z, reach = 1.6, anySide = false) {
   const n = Math.ceil(reach / H), cx = Math.round(x / H), cz = Math.round(z / H);
   for (let dz = -n; dz <= n; dz++) for (let dx = -n; dx <= n; dx++) {
     const ix = cx + dx, iz = cz + dz, i = ix + iz * N, d = Math.hypot(ix * H - x, iz * H - z);
-    if (ix < 0 || iz < 0 || ix >= N || iz >= N || !nav.free[i] || d >= bestD || (!anySide && walled(nav, x, z, ix * H, iz * H))) continue;
+    if (ix < 0 || iz < 0 || ix >= N || iz >= N || !nav.free[i] || nav.nailed[i] || d >= bestD || (!anySide && walled(nav, x, z, ix * H, iz * H))) continue;
     best = i; bestD = d;
   }
   return best;
@@ -146,8 +161,9 @@ function pop() {
 }
 
 /** A* to `goal`, or Dijkstra over everything within `limit` metres when goal is -1. Fills g/from; true if the goal was reached. */
-function search(nav, start, goal, { windows = false, avoid, limit = Infinity } = {}) {
-  const { free, cost, vaults } = nav, gx = goal % N, gz = Math.floor(goal / N);
+function search(nav, start, goal, { windows = false, avoid, boards = Infinity, limit = Infinity } = {}) {
+  const { free, cost, vaults, nailed } = nav, gx = goal % N, gz = Math.floor(goal / N);
+  const toll = (i, j) => (nailed[j] && nailed[j] !== nailed[i] ? boards * nav.boards[nailed[j] - 1] : 0);
   const h = i => {
     if (goal < 0) return 0;
     const dx = Math.abs(i % N - gx), dz = Math.abs(Math.floor(i / N) - gz);
@@ -168,7 +184,7 @@ function search(nav, start, goal, { windows = false, avoid, limit = Infinity } =
   push(h(start), start);
   const relax = (i, j, len) => {
     const c = g[i] + len;
-    if (c > limit || (mark[j] === run && g[j] <= c + 1e-5)) return;
+    if (c > limit || c === Infinity || (mark[j] === run && g[j] <= c + 1e-5)) return;
     mark[j] = run; g[j] = c; from[j] = i;
     push(c + h(j), j);
   };
@@ -179,18 +195,18 @@ function search(nav, start, goal, { windows = false, avoid, limit = Infinity } =
     for (const d of DIRS) {
       const j = i + d.step;
       if (!free[j] || (d.diag && !(free[i + d.a] && free[i + d.b]))) continue;
-      relax(i, j, d.len * (cost[j] + (avoid ? danger(j) : 0)));
+      relax(i, j, d.len * (cost[j] + (avoid ? danger(j) : 0)) + (nailed[j] ? toll(i, j) : 0));
     }
-    if (windows) for (const j of vaults.get(i) ?? []) relax(i, j, VAULT_COST);
+    if (windows) for (const { to, via } of vaults.get(i) ?? []) relax(i, to, VAULT_COST + toll(i, via));
   }
   return false;
 }
 
-/** Can a body walk the straight line a -> b on the ground (doors open)? */
-export function clearLine(place, a, b) {
+/** Can a body walk the straight line a -> b on the ground (doors open)? Not through boards, unless `boards` is false. */
+export function clearLine(place, a, b, boards = true) {
   const nav = getNav(place), d = Math.hypot(b.x - a.x, b.z - a.z), n = Math.ceil(d / 0.12);
   for (let i = 1; i <= n; i++) {
-    if (overlaps(nav.world, a.x + (b.x - a.x) * i / n, 0, a.z + (b.z - a.z) * i / n, ROLE.seeker.radius, ROLE.seeker.height, { doors: false })) return false;
+    if (overlaps(nav.world, a.x + (b.x - a.x) * i / n, 0, a.z + (b.z - a.z) * i / n, ROLE.seeker.radius, ROLE.seeker.height, { doors: false, boards })) return false;
   }
   return true;
 }
@@ -203,6 +219,7 @@ const wet = (level, a, b) => {
 /**
  * Shortest walk as way points after `a` up to `b` (or the closest standable point beside it); null if unreachable.
  * opts.windows: may vault windows; the way point after the window carries vault: true (jump on the way to it).
+ * opts.boards: metres per hit that boards on the way cost; without it they are walls.
  * opts.avoid: [{ x, z, r, cost }] discs to keep away from. The walking cost in metres is on the array as `cost`.
  */
 export function findPath(place, a, b, opts = {}) {
@@ -212,7 +229,7 @@ export function findPath(place, a, b, opts = {}) {
   if (s < 0 || e < 0 || !search(nav, s, e, opts)) return null;
   const nodes = [];
   for (let i = e; i >= 0; i = from[i]) {
-    const p = { x: px(i), z: pz(i) }, prev = from[i];
+    const p = { x: px(i), z: pz(i), nailed: nav.nailed[i] > 0 }, prev = from[i];
     if (prev >= 0 && Math.abs(px(prev) - p.x) + Math.abs(pz(prev) - p.z) > 1) p.vault = true;
     nodes.push(p);
   }
@@ -226,8 +243,9 @@ export function findPath(place, a, b, opts = {}) {
     let next = i + 1;
     if (!nodes[next].vault) {
       const dry = !wet(level, here, nodes[next]);
+      const nailed = nodes.findIndex((p, k) => k >= i && p.nailed);        // where the path goes through boards, the line may
       for (let k = next + 1, last = Math.min(nodes.length - 1, i + longest), jump = 1; k <= last && !nodes[k].vault;) {
-        let legal = clearLine(place, here, nodes[k]) && !(dry && wet(level, here, nodes[k]));
+        let legal = clearLine(place, here, nodes[k], nailed < 0 || nailed > k) && !(dry && wet(level, here, nodes[k]));
         for (let m = next + 1; legal && m < k; m++) legal = !nodes[m].vault;
         if (legal) { next = k; jump *= 2; } else if (jump === 1) break; else jump = 1;
         k = Math.min(next + jump, Math.max(last, next + 1));
@@ -255,9 +273,9 @@ export function distanceField(place, x, z, opts) {
 }
 export const fieldAt = (field, x, z) => field[snap(x, z)];
 
-/** A random standable point connected to `near` (default: the main area), at most `radius` metres from it. */
-export function randomReachable(place, rnd, near, radius = Infinity) {
-  const nav = getNav(place), { of, main, members } = areasOf(nav);
+/** A random standable point connected to `near` (default: the main area), at most `radius` metres from it. opts.boards: see findPath. */
+export function randomReachable(place, rnd, near, radius = Infinity, { boards } = {}) {
+  const nav = getNav(place), { of, main, members } = areasOf(nav, !!boards);
   const s = near ? attach(nav, near.x, near.z) : -1, area = s < 0 ? main : of[s];
   if (near && radius < WORLD) {
     for (let k = 0; k < 60; k++) {
@@ -272,7 +290,7 @@ export function randomReachable(place, rnd, near, radius = Infinity) {
 }
 
 /** Is there a walk (doors open, no windows) between two points? */
-export function connected(place, a, b) {
-  const nav = getNav(place), { of } = areasOf(nav), s = attach(nav, a.x, a.z), e = attach(nav, b.x, b.z);
+export function connected(place, a, b, { boards } = {}) {
+  const nav = getNav(place), { of } = areasOf(nav, !!boards), s = attach(nav, a.x, a.z), e = attach(nav, b.x, b.z);
   return s >= 0 && e >= 0 && of[s] === of[e];
 }

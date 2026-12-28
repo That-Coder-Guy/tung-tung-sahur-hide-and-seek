@@ -2,7 +2,7 @@
 import { clamp } from './shared/constants.js';
 
 const MAX_PITCH = 1.25;
-const KEYS = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r', ShiftLeft: 'sprint', ShiftRight: 'sprint', Space: 'jump', KeyC: 'crouch' };
+const KEYS = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r', ShiftLeft: 'sprint', ShiftRight: 'sprint', Space: 'jump', KeyC: 'crouch', KeyB: 'board' };
 const PRESS = { KeyE: 'interact', KeyQ: 'ability', KeyF: 'decoy', KeyR: 'slam', KeyV: 'view', Tab: 'scores', BracketLeft: 'prev', BracketRight: 'next', Enter: 'skip' };
 const PAD_PRESS = { 2: 'interact', 3: 'ability', 4: 'slam', 5: 'decoy', 7: 'primary', 9: 'menu', 11: 'view', 14: 'prev', 15: 'next', 8: 'skip' };
 
@@ -18,6 +18,7 @@ export class Input {
     this.stick = null;                     // { id, ox, oy, x, y, run } while a thumb is down
     this.held = new Set();
     this.scripted = { mx: 0, mz: 0, held: new Set() };   // test hook: setMove() / hold()
+    this.fingers = new Map();              // pointer id -> what the on-screen button under it holds down
     this.pad = { mx: 0, mz: 0, held: new Set(), buttons: [] };
     this.crouchToggle = false;
     this.handlers = new Map();
@@ -34,7 +35,9 @@ export class Input {
     if (this.enabled && name === 'crouch') this.crouchToggle = !this.crouchToggle;
     if (this.enabled || name === 'menu') this.emit('press', name);
   }
-  /** Hold or release jump / sprint / crouch (test hook). */
+  /** An on-screen button is held from now on, until this pointer is lifted anywhere. */
+  holdWith(pointerId, name) { if (this.enabled) this.fingers.set(pointerId, name); }
+  /** Hold or release jump / sprint / crouch / board (test hook). */
   hold(name, down) { this.scripted.held[down ? 'add' : 'delete'](name); }
   setMove(mx, mz) { this.scripted.mx = mx; this.scripted.mz = mz; }
   look(dYaw, dPitch) { this.yaw += dYaw; this.pitch = clamp(this.pitch + dPitch, -MAX_PITCH, MAX_PITCH); }
@@ -54,13 +57,13 @@ export class Input {
   unlock() { if (this.locked) document.exitPointerLock?.(); }
 
   releaseAll() {
-    this.held.clear(); this.scripted.held.clear(); this.stick = null; this.drag = null; this.crouchToggle = false;
+    this.held.clear(); this.scripted.held.clear(); this.fingers.clear(); this.stick = null; this.drag = null; this.crouchToggle = false;
     this.emit('stick', null);
   }
 
-  /** Merged state for one frame, in the shape physics.stepActor expects. */
+  /** Merged state for one frame, in the shape physics.stepActor expects, plus board. */
   read() {
-    const down = name => this.enabled && (this.held.has(name) || this.scripted.held.has(name) || this.pad.held.has(name));
+    const down = name => this.enabled && (this.held.has(name) || this.scripted.held.has(name) || this.pad.held.has(name) || [...this.fingers.values()].includes(name));
     let mx = 0, mz = 0;
     if (this.enabled) {
       mx = (this.held.has('r') - this.held.has('l')) + this.scripted.mx + this.pad.mx;
@@ -69,7 +72,7 @@ export class Input {
     }
     const len = Math.hypot(mx, mz);
     if (len > 1) { mx /= len; mz /= len; }
-    return { mx, mz, yaw: this.yaw, pitch: this.pitch, jump: down('jump'), sprint: down('sprint') || !!(this.enabled && this.stick?.run), crouch: down('crouch') || (this.enabled && this.crouchToggle) };
+    return { mx, mz, yaw: this.yaw, pitch: this.pitch, jump: down('jump'), sprint: down('sprint') || !!(this.enabled && this.stick?.run), crouch: down('crouch') || (this.enabled && this.crouchToggle), board: down('board') };
   }
 
   setTouch(on) { if (this.touch !== on) { this.touch = on; this.emit('touchmode', on); } }
@@ -102,6 +105,8 @@ export class Input {
       if (KEYS[e.code] === 'crouch' && performance.now() - this.crouchDown < 260) this.crouchToggle = !this.wasToggled;
     });
     addEventListener('blur', () => this.releaseAll());
+    // on the window, because the button may be gone by the time the finger is lifted
+    for (const type of ['pointerup', 'pointercancel']) addEventListener(type, e => this.fingers.delete(e.pointerId), { capture: true });
     document.addEventListener('pointerlockchange', () => { if (this.locked) this.everLocked = true; else { this.held.clear(); this.emit('unlocked'); } });
     document.addEventListener('pointerlockerror', () => this.refused());
     canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -165,7 +170,7 @@ export class Input {
     const dead = v => (Math.abs(v) < 0.18 ? 0 : v);
     this.pad.mx = dead(pad.axes[0]); this.pad.mz = -dead(pad.axes[1]);
     if (this.enabled) this.look(-dead(pad.axes[2]) * 2.8 * dt * this.settings.sensitivity, -dead(pad.axes[3]) * 1.9 * dt * this.settings.sensitivity * (this.settings.invert ? -1 : 1));
-    for (const [i, name] of [[0, 'jump'], [1, 'crouch'], [6, 'sprint'], [10, 'sprint']]) if (pad.buttons[i]?.pressed) this.pad.held.add(name); else if (i !== 10) this.pad.held.delete(name);
+    for (const [i, name] of [[0, 'jump'], [1, 'crouch'], [6, 'sprint'], [10, 'sprint'], [12, 'board']]) if (pad.buttons[i]?.pressed) this.pad.held.add(name); else if (i !== 10) this.pad.held.delete(name);
     pad.buttons.forEach((b, i) => { if (b.pressed && !this.pad.buttons[i]) { if (PAD_PRESS[i]) this.press(PAD_PRESS[i]); } this.pad.buttons[i] = b.pressed; });
   }
 }

@@ -8,7 +8,7 @@ const blank = {
   color: 0, bot: false, role: 'none', status: 'alive', ep: 1, x: 0, y: 0, z: 0, yaw: 0, pitch: 0,
   crouch: false, sprint: false, air: false, moving: false, spot: -1, breath: 1, swingAt: 0, swingReadyAt: 0,
   callReadyAt: 0, tauntReadyAt: 0, decoys: 0, revealUntil: 0, score: 0, roundScore: 0, seeks: 0, catches: 0,
-  caughtAt: 0, ack: 0, noSpotUntil: 0, ult: 0, slamAt: 0, stunUntil: 0,
+  caughtAt: 0, ack: 0, noSpotUntil: 0, ult: 0, slamAt: 0, stunUntil: 0, planks: 0, boardOp: -1, boardAt: 0,
 };
 
 export class FakeSim {
@@ -44,7 +44,7 @@ export class FakeSim {
     return {
       v: 1, term: this.term, seq: ++this.seq, t: this.t, phase: this.phase, phaseStart: 0, phaseEnd: this.phase === 'lobby' ? 0 : this.t + 60000, round: this.round,
       rounds: 0, seed: this.seed, seekerId: null, leaderId: this.players[0]?.id ?? null, eid: this.eid,
-      settings: { ...DEFAULT_SETTINGS }, doors: [], players: this.players.map(p => ({ ...p })), decoys: [], damage: new Uint8Array(0),
+      settings: { ...DEFAULT_SETTINGS }, doors: [], players: this.players.map(p => ({ ...p })), decoys: [], damage: new Uint8Array(0), boards: new Uint8Array(0),
       call: null, slam: null, events: [], results: null,
     };
   }

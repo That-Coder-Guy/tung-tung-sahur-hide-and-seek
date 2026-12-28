@@ -42,12 +42,12 @@ export function idOf(object) {
 
 // ---- geometry baking ------------------------------------------------------------------------
 /**
- * Merge primitives into one vertex-coloured, non-indexed geometry (one draw call).
+ * Merge primitives into one vertex-coloured, indexed geometry (one draw call); identical corners share a vertex.
  * part = { g: BufferGeometry, at?, rot?, scale?, color: css | (x, y, z) => css, uv?: [su, sv] }
  * A colour function is evaluated once per quad (pair of triangles, as lathes emit them) at its centre, giving crisp patterns.
  */
 export function bake(THREE, parts) {
-  const position = [], normal = [], uv = [], color = [];
+  const position = [], normal = [], uv = [], color = [], corners = [], seen = new Map();
   const m = new THREE.Matrix4(), n = new THREE.Matrix3(), q = new THREE.Quaternion(), e = new THREE.Euler();
   const v = new THREE.Vector3(), mid = new THREE.Vector3(), c = new THREE.Color(), tri = [0, 1, 2].map(() => new THREE.Vector3());
   for (const { g, at = [0, 0, 0], rot = [0, 0, 0], scale = 1, color: paint = '#ffffff', uv: uvScale = [1, 1] } of parts) {
@@ -57,6 +57,7 @@ export function bake(THREE, parts) {
     const order = m.determinant() < 0 ? [0, 2, 1] : [0, 1, 2];        // keep mirrored parts facing outwards
     const { position: P, normal: N, uv: U } = g.attributes, index = g.index;
     const count = index ? index.count : P.count;
+    seen.clear();                                                       // source vertex + colour -> vertex here
     if (typeof paint === 'string') c.set(paint);
     for (let i = 0; i < count; i += 3) {
       const at3 = order.map(k => (index ? index.getX(i + k) : i + k));
@@ -68,6 +69,10 @@ export function bake(THREE, parts) {
         c.set(paint(mid.x, mid.y, mid.z));
       }
       at3.forEach((k, j) => {
+        const key = k * 0x1000000 + c.getHex(), known = seen.get(key);
+        corners.push(known ?? position.length / 3);
+        if (known !== undefined) return;
+        seen.set(key, position.length / 3);
         position.push(tri[j].x, tri[j].y, tri[j].z);
         v.fromBufferAttribute(N, k).applyMatrix3(n).normalize();
         normal.push(v.x, v.y, v.z);
@@ -82,6 +87,7 @@ export function bake(THREE, parts) {
   out.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
   out.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   out.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+  out.setIndex(corners);
   return out;
 }
 

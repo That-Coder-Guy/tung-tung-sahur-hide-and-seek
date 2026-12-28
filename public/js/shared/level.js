@@ -311,9 +311,9 @@ function placeSpawns(level) {
   const gate = level.gates.find(g => g.kind === 'gate');
   const hall = level.rooms.find(r => r.kind === 'hall');
   if (!gate || !hall) { level.problems.push('no gate or no hall'); return; }
-  // seeker: on the path, two steps inside the gate, looking at the house
+  // seeker: on the path, far enough inside the gate for the camera behind him, looking at the house
   let spawn = -1;
-  for (let z = N - 3; z > N - 8 && spawn < 0; z--) {
+  for (let z = N - 6; z > N - 11 && spawn < 0; z--) {
     const i = cellAt(gate.x, z * CELL);
     if (level.walkable[i]) spawn = i;
   }

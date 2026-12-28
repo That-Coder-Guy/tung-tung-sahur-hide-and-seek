@@ -170,6 +170,33 @@ const RECIPES = {
       else a.hiss(out, at, { f: stone ? 500 + Math.random() * 700 : 1100 + Math.random() * 900, q: 5, dur: 0.05, gain: 0.7 - i * 0.07 });
     }
   },
+  /** A mallet on a plank; the last blow drives the nail home. */
+  hammer(a, out, t, { last = false }) {
+    const k = 0.94 + Math.random() * 0.12;
+    a.hiss(out, t, { f: 2600, q: 1.5, dur: 0.025, gain: 1.3 });
+    for (const [ratio, gain, dur] of [[1, 1, 0.13], [2.7, 0.45, 0.06]]) a.tone(out, t, { f: 300 * k * ratio * 1.08, f2: 300 * k * ratio, glide: 0.03, dur, gain });
+    a.tone(out, t, { type: 'triangle', f: 2350 * k, dur: 0.07, gain: 0.12 });
+    if (last) { a.tone(out, t, { f: 130, f2: 62, dur: 0.24, gain: 1 }); a.hiss(out, t, { f: 520, q: 4, dur: 0.14, gain: 1 }); }
+  },
+  /** The bat splits a plank; with the last one everything comes down. */
+  planks(a, out, t, { last = false }) {
+    a.tone(out, t, { f: 190, f2: 74, dur: 0.22, gain: 1 });
+    for (let i = 0; i < 4; i++) a.hiss(out, t + i * 0.022 * (1 + Math.random()), { f: 1500 + Math.random() * 1600, q: 2.5, dur: 0.05, gain: 1.4 - i * 0.25 });
+    a.hiss(out, t + 0.03, { f: 900, f2: 380, q: 2, dur: 0.24, gain: 0.7 });
+    RECIPES.clatter(a, out, t + 0.12, { pieces: last ? 9 : 3 });
+  },
+  /** Nails squeal, then the boards drop. */
+  pry(a, out, t) {
+    a.voice(out, t, [[0, 210, 1300, 2700, 0], [0.03, 240, 1400, 2800, 0.5], [0.14, 330, 1700, 3100, 0.4], [0.2, 300, 1500, 2900, 0]], { gain: 1.1 });
+    RECIPES.clatter(a, out, t + 0.16, { pieces: 6 });
+  },
+  clatter(a, out, t, { pieces }) {
+    for (let i = 0; i < pieces; i++) {
+      const at = t + i * 0.07 + Math.random() * 0.05, f = 260 + Math.random() * 260, k = 1 - i / pieces * 0.6;
+      a.tone(out, at, { type: 'triangle', f, f2: f * 0.8, dur: 0.09, gain: 0.6 * k });
+      a.hiss(out, at, { f: f * 4, q: 3, dur: 0.04, gain: 0.8 * k });
+    }
+  },
   /** Wind-up of the slam: a rising roar that stops dead just before the impact. */
   leap(a, out, t) {
     a.hiss(out, t, { f: 180, f2: 1900, q: 1.2, dur: 0.85, gain: 0.8, attack: 0.6 });

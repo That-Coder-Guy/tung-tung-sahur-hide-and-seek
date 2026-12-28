@@ -1,5 +1,5 @@
 // The parts of the browser client that need no browser: snapshot interpolation, the title/lobby stage, one-time help,
-// the graphics governor and the camera.
+// the graphics governor, the camera and boarding up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { History } from '../public/js/ui/history.js';
@@ -10,6 +10,10 @@ import { ROLE_TEXT, TIPS } from '../public/js/ui/copy.js';
 import { CameraRig } from '../public/js/camera.js';
 import { getLevel } from '../public/js/shared/level.js';
 import { makeWorld, overlaps, raycast } from '../public/js/shared/physics.js';
+import { getOpenings } from '../public/js/shared/breakables.js';
+import { BOARD } from '../public/js/shared/constants.js';
+import { Sim } from '../public/js/shared/sim.js';
+import { Boarding, boardProgress, boardsAhead, findOpening } from '../public/js/ui/boarding.js';
 
 const snap = (t, p) => ({ t, players: [{ id: 'a', ep: 1, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, moving: true, ...p }] });
 
@@ -117,11 +121,100 @@ test('graphics: the first guess follows the device', () => {
 test('with a wall right behind, the camera climbs over the head and keeps the character in view', () => {
   const camera = { aspect: 16 / 9, fov: 66, updateProjectionMatrix() {}, position: { set(...p) { this.at = p; } }, rotation: { set() {} } };
   for (const seed of [1, 2, 4, 8]) {
-    const level = getLevel(seed), world = makeWorld(level), rig = new CameraRig(camera), { x, z, yaw } = level.seekerSpawn;
+    const level = getLevel(seed), world = makeWorld(level), rig = new CameraRig(camera), { x, yaw } = level.seekerSpawn, z = 38.75;      // the fence is at his back
     let hidden;
     for (let i = 0; i < 90; i++) hidden = rig.follow(world, { x, y: 0, z }, 'seeker', yaw, 0, 1 / 60);
     const [cx, cy, cz] = camera.position.at;
     assert.ok(!hidden && cy > 2.1, `seed ${seed}: at ${cy}`);
     assert.ok(cx > 0 && cz > 0 && cx < 40 && cz < 40, `seed ${seed}: outside the garden`);
   }
+});
+
+test('boarding: every opening the client offers is accepted by the host, and nothing blocked is offered', () => {
+  const sim = new Sim({ seed: 3, getLevel });
+  for (const id of ['a', 'b']) sim.addPlayer(id, { name: id, color: 0 });
+  sim.settings.bots = 0;
+  sim.act(sim.players[0], [0, 'start']);
+  const kid = sim.players.find(p => p.role === 'hider'), openings = getOpenings(sim.level);
+  let offered = 0, blocked = 0;
+  for (const o of openings) for (const open of [false, true]) for (const along of [-0.7, 0, 0.7]) for (const off of [-1.5, -0.9, 0, 0.9, 1.5]) {
+    sim.world.doors.fill(open);
+    const x = o.x + (o.axis === 'x' ? along : off), z = o.z + (o.axis === 'x' ? off : along);
+    if (overlaps(sim.world, x, 0, z, 0.27, 1.2)) continue;
+    sim.place(kid, x, 0, z);
+    const target = findOpening(sim.world, openings, kid, 0, []);
+    if (!target) continue;
+    kid.boardOp = -1;
+    sim.act(kid, [0, 'board', target.o.index]);
+    assert.equal(kid.boardOp, target.blocked ? -1 : target.o.index, `${o.kind} ${o.index} from ${along}, ${off}`);
+    target.blocked ? blocked++ : offered++;
+  }
+  assert.ok(offered > openings.length * 2 && blocked > 5, `${offered} offered, ${blocked} blocked`);
+});
+
+/** Plays the local side of nailing up against a host that hears and answers `lag` ms late. frame(t) -> { held, move }. */
+function nailing(frame, { lag = 120, ms = 4000, boards = 0, deaf = false } = {}) {
+  const host = { boards: [boards], boardOp: -1, boardAt: 0, planks: 3 }, mail = [], seen = [], sent = [], out = [];
+  let me = { ...host }, view = [...host.boards];
+  const work = new Boarding((...action) => { sent.push(action[0]); mail.push([t + lag, action]); });
+  let t = 1000;
+  for (; t < 1000 + ms; t += 16) {
+    while (mail[0]?.[0] <= t) {
+      const [type, op] = mail.shift()[1];
+      if (type === 'board' && !deaf && host.boardOp < 0) Object.assign(host, { boardOp: op, boardAt: t }); else if (type === 'boardStop') host.boardOp = -1;
+    }
+    if (host.boardOp === 0 && t - host.boardAt >= (host.boards[0] ? BOARD.pryMs : BOARD.buildMs)) { if (!host.boards[0]) host.planks--; host.boards = [host.boards[0] ? 0 : BOARD.hp]; host.boardOp = -1; }
+    seen.push([t + lag, { ...host, boards: [...host.boards] }]);
+    while (seen[0][0] <= t) { me = seen.shift()[1]; view = me.boards; }
+    const what = work.step({ t, me, boards: view, rest: 0.3, able: true, target: { o: { index: 0 }, pry: view[0] > 0, blocked: null }, held: false, move: 0, ...frame(t - 1000) });
+    if (what) out.push(what);
+  }
+  return { out, sent, host, work };
+}
+
+test('boarding: hold the key until it is done; the key must be pressed again for the next job', () => {
+  const { out, sent, host } = nailing(() => ({ held: true }));
+  assert.deepEqual(out, ['start', 'knock', 'knock', 'knock', 'done']);
+  assert.deepEqual(sent, ['board']);
+  assert.deepEqual([host.boards[0], host.planks], [BOARD.hp, 2]);
+  const again = nailing(t => ({ held: t < 2500 || t > 2700 }));
+  assert.deepEqual([again.sent, again.host.boards[0]], [['board', 'board'], 0], 'pressed again: pulled off');
+});
+
+test('boarding: letting go or walking stops it, a resting thumb or running up to the door does not', () => {
+  for (const frame of [t => ({ held: t < 900 }), t => ({ held: true, move: t > 900 ? 1 : 0 })]) {
+    const { sent, host } = nailing(frame);
+    assert.deepEqual([sent, host.boards[0], host.planks, host.boardOp], [['board', 'boardStop'], 0, 3, -1]);
+  }
+  for (const frame of [() => ({ held: true, move: 0.2 }), t => ({ held: true, move: t < 400 ? 1 : 0 }), () => ({ held: true, move: 1 })]) assert.equal(nailing(frame).host.boards[0], BOARD.hp);
+});
+
+test('boarding: pressed twice in a hurry it still finishes, and a refusal ends the pose', () => {
+  const twice = nailing(t => ({ held: t < 100 || t > 140 }));
+  assert.equal(twice.host.boards[0], BOARD.hp);
+  const refused = nailing(() => ({ held: true }), { deaf: true });
+  assert.deepEqual([refused.sent, refused.work.job, refused.out.at(-1)], [['board', 'boardStop'], null, 'lost']);
+  assert.equal(boardProgress({ at: 0, pry: true }, BOARD.pryMs / 2), 0.5);
+});
+
+test('boarding: when Sahur is told to smack the boards, that is what his bat hits', () => {
+  const sim = new Sim({ seed: 3, getLevel });
+  for (const id of ['a', 'b']) sim.addPlayer(id, { name: id, color: 0 });
+  sim.settings.bots = 0;
+  sim.act(sim.players[0], [0, 'start']);
+  const openings = getOpenings(sim.level), { seeker } = sim;
+  let told = 0, hits = 0, missed = 0;
+  for (const o of openings) {
+    sim.world.boards.fill(0);
+    sim.world.boards[o.index] = BOARD.hp;
+    for (const along of [-0.8, -0.4, 0, 0.4, 0.8]) for (const off of [-1.8, -1.2, -0.6, 0.6, 1.2, 1.8]) for (let turn = -0.8; turn <= 0.8; turn += 0.2) {
+      const x = o.x + (o.axis === 'x' ? along : off), z = o.z + (o.axis === 'x' ? off : along);
+      if (overlaps(sim.world, x, 0, z, 0.32, 2)) continue;
+      sim.place(seeker, x, 0, z);
+      seeker.yaw = Math.atan2(x - o.x, z - o.z) + turn;
+      const hit = sim.targetInArc(seeker)?.op === o.index, tell = boardsAhead(sim.world, seeker, seeker.yaw) === o.index;
+      told += tell; hits += tell && hit; missed += hit && !tell;
+    }
+  }
+  assert.ok(hits / told > 0.95, `${hits} of ${told} were true, ${missed} hits came without a word`);
 });

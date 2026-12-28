@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PHASE, ROLE, SWING, SPOT, CALL, SLAM, DAMAGE, WORLD, angDiff, rng } from '../public/js/shared/constants.js';
+import { PHASE, ROLE, SWING, SPOT, CALL, SLAM, BOARD, DAMAGE, WORLD, angDiff, rng } from '../public/js/shared/constants.js';
 import { makeWorld, createActor, stepActor, overlaps } from '../public/js/shared/physics.js';
 import { findPath, randomReachable, clearLine, connected, distanceField, fieldAt } from '../public/js/shared/nav.js';
 import { BotBrain } from '../public/js/shared/bots.js';
-import { getBreakables } from '../public/js/shared/breakables.js';
+import { getBreakables, getOpenings, breakDistance } from '../public/js/shared/breakables.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { Sim } from '../public/js/shared/sim.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
@@ -108,6 +108,30 @@ test('smashed pieces open new ways, for every world on its own, and restoring th
   }
 });
 
+test('boards are walls on the way, or cost what the caller says, and go again', () => {
+  for (const level of LEVELS) {
+    const world = makeWorld(level), r = rng(5), list = getOpenings(level);
+    const door = list.find(o => o.kind === 'door' && [-0.9, 0.9].every(d => !overlaps(world, o.axis === 'x' ? o.x : o.x + d, 0, o.axis === 'x' ? o.z + d : o.z, 0.33, 2)));
+    const side = d => (door.axis === 'x' ? { x: door.x, z: door.z + d } : { x: door.x + d, z: door.z }), a = side(-0.9), b = side(0.9);
+    assert.ok(findPath(world, a, b).cost < 3 && clearLine(world, a, b));
+    world.boards[door.index] = 2;
+    assert.ok((findPath(world, a, b)?.cost ?? 99) > 4 && !clearLine(world, a, b), `boarded, seed ${level.seed}`);
+    const smash = findPath(world, a, b, { boards: 1 });
+    assert.ok(Math.abs(smash.cost - findPath(level, a, b).cost - 2) < 0.3, 'a price per hit');
+    world.boards[door.index] = 1;
+    assert.ok(findPath(world, a, b, { boards: 1 }).cost < smash.cost - 0.7, 'cheaper once cracked');
+    assert.ok(findPath(world, a, b, { boards: 100 }).cost < 100 || !findPath(world, a, b), 'the way round is taken if it is shorter');
+    for (const o of list) world.boards[o.index] = 2;
+    const room = level.rooms.find(q => q.kind === 'living');
+    assert.equal(findPath(world, level.seekerSpawn, room, { windows: true }), null, 'sealed');
+    assert.ok(!connected(world, level.seekerSpawn, room) && connected(world, level.seekerSpawn, room, { boards: 1 }));
+    assert.ok(findPath(world, level.seekerSpawn, room, { boards: 3 }));
+    for (let i = 0; i < 20; i++) assert.ok(level.roomId[Math.floor(room.x * 2) + Math.floor(room.z * 2) * 80] === room.id && findPath(world, room, randomReachable(world, r, room, 9)), 'stays inside');
+    world.boards.fill(0);
+    assert.ok(findPath(world, a, b).cost < 3, 'free again');
+  }
+});
+
 test('path finding is cheap enough for ten bots', () => {
   const r = rng(2), level = LEVELS[1];
   randomReachable(level, r);
@@ -135,6 +159,91 @@ test('bots reach > 99% of random destinations, doors closed and all', () => {
     stuck += p.brain.stuckCount;
   }
   assert.ok(arrived / walks > 0.99 && stuck < walks * 0.01, `${arrived} of ${walks} arrived, stuck ${stuck} times`);
+});
+
+/** The duel stage with every opening boarded up. */
+function sealed(level, seed, seekerAt, hiderAt) {
+  const d = duel(level, seed, seekerAt, hiderAt);
+  d.sim.world.doors.fill(false);
+  d.sim.world.boards.fill(BOARD.hp);
+  return d;
+}
+
+test('boards hold Sahur up, but never stop him', () => {
+  let arrived = 0, slower = 0, walks = 0, delay = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const level = LEVELS[seed % LEVELS.length], rooms = level.rooms.filter(q => q.kind !== 'shed'), goal = rooms[seed % rooms.length];
+    const time = stage => {
+      const { sim, s, h, seeker, hider } = stage(level, seed, level.seekerSpawn, { x: 2, z: 2 });
+      let done = false, ms = 0;
+      hider.hide = () => {};
+      seeker.seek = function () { done ||= this.goTo(goal, { within: 1 }); };
+      for (; !done && ms < 60000 && h; ms += DT) sim.step(DT);
+      return done && Math.hypot(s.x - goal.x, s.z - goal.z) < 1.2 ? ms : Infinity;
+    };
+    const open = time(duel), nailed = time(sealed);
+    walks++; arrived += nailed < Infinity; slower += nailed > open + 1000; delay += nailed - open;
+    assert.ok(nailed < open + 15000, `seed ${seed}: ${open} ms, boarded up ${nailed} ms`);
+  }
+  console.log(`boards everywhere cost Sahur ${(delay / walks / 1000).toFixed(1)} s from the gate to a room`);
+  assert.ok(arrived === walks && slower >= walks - 1, `${arrived} arrived, ${slower} held up, of ${walks}`);
+});
+
+test('walled-in hiders pull the boards off, everybody else goes round', () => {
+  let out = 0;
+  for (let seed = 1; seed <= 8; seed++) {
+    const { sim, h, s, hider, seeker } = sealed(mini, seed, { x: 35, z: 37 }, { x: 24, z: 12 }), goal = { x: 22, z: 5 };
+    seeker.seek = () => {};
+    let done = false;
+    hider.hide = function () { done ||= this.goTo(goal, { windows: true }); };
+    for (let ms = 0; !done && ms < 40000; ms += DT) sim.step(DT);
+    out += Math.hypot(h.x - goal.x, h.z - goal.z) < 1 && s.x > 30;
+  }
+  assert.ok(out >= 7, `${out} of 8 got out`);
+  const { sim, h, hider, seeker } = duel(mini, 1, { x: 35, z: 37 }, { x: 13.5, z: 14 });
+  sim.world.boards[8] = BOARD.hp;                         // the kitchen door; another one leads round
+  seeker.seek = () => {};
+  let done = false;
+  hider.hide = function () { done ||= this.goTo({ x: 13.5, z: 17 }); };
+  for (let ms = 0; !done && ms < 20000; ms += DT) sim.step(DT);
+  assert.ok(done && h.z > 16 && sim.world.boards[8] === BOARD.hp);
+});
+
+test('bots board up rooms before they hide, always leave a way out, and give up when Sahur comes', () => {
+  let raised = 0, rounds = 0, sealedRooms = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const level = LEVELS[seed % LEVELS.length], sim = new Sim({ seed, getLevel: () => level });
+    Object.assign(sim.settings, { bots: 6, seekerMode: 'bot', rounds: 1 });
+    sim.syncBots();
+    sim.startMatch();
+    let last = 0;
+    while (sim.phase === PHASE.HIDING) {
+      sim.step(DT);
+      for (const e of sim.log) if (e.id > last) { last = e.id; raised += e.type === 'boardUp'; }
+    }
+    rounds++;
+    for (const room of level.rooms) {
+      const ways = getOpenings(level).filter(o => [-0.5, 0.5].some(d => level.roomId[Math.floor((o.axis === 'x' ? o.x : o.x + d) * 2) + Math.floor((o.axis === 'x' ? o.z + d : o.z) * 2) * 80] === room.id));
+      sealedRooms += ways.length > 1 && ways.every(o => sim.world.boards[o.index]);
+    }
+    assert.ok(sim.players.every(p => p.role !== 'hider' || p.planks + 3 >= BOARD.perRound));
+  }
+  assert.ok(raised >= rounds * 0.7 && raised <= rounds * 6, `${raised} barricades in ${rounds} rounds`);
+  assert.ok(sealedRooms <= 1, `${sealedRooms} rooms sealed`);
+
+  let fled = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const { sim, s, h, hider, seeker } = duel(mini, seed, { x: 24, z: 21 }, { x: 25.5, z: 19.8 });
+    seeker.seek = () => {};
+    sim.world.doors[4] = true;
+    h.yaw = sim.aux.get(h.id).actor.yaw = Math.PI;
+    sim.step(DT);
+    sim.act(h, [0, 'board', 12]);
+    if (h.boardOp !== 12) continue;
+    sim.step(400);
+    fled += h.boardOp < 0 && sim.world.boards[12] === 0 && s.status === 'alive';
+  }
+  assert.ok(fled >= 8, `${fled} of 10 dropped the hammer`);
 });
 
 test('a wedged bot notices and frees itself', () => {

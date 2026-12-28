@@ -30,14 +30,13 @@ function build(level) {
     return out;
   };
 
-  // Walls, windows and hedges: strips of up to two cells, a hole wide enough for everyone.
+  // Walls and hedges: strips of up to two cells, a hole wide enough for everyone. A window is one piece, however wide.
   for (const [code, kind] of [[STRUCT.WALL, 'wall'], [STRUCT.WINDOW, 'window'], [STRUCT.HEDGE, 'hedge']])
     for (let i = 0; i < N * N; i++) {
       const free = j => struct[j] === code && !taken[j];
       if (!free(i)) continue;
-      const cells = [i];
-      if (i % N < N - 1 && free(i + 1)) cells.push(i + 1);
-      else if (i + N < N * N && free(i + N)) cells.push(i + N);
+      const cells = [i], next = i % N < N - 1 && free(i + 1) ? 1 : N, most = kind === 'window' ? N : 2;
+      while (cells.length < most && free(cells.at(-1) + next)) cells.push(cells.at(-1) + next);
       for (const j of cells) taken[j] = 1;
       const top = kind === 'hedge' ? HEDGE_H : WALL_H, box = area(cells, 0, top);
       add(kind, box, cells, kind === 'window' ? [{ ...box, y1: SILL_H }, { ...box, y0: WINDOW_TOP }] : [box]);
@@ -62,6 +61,20 @@ function build(level) {
   return list;
 }
 
+const openings = new WeakMap();
+/**
+ * What can be boarded up, in piece order: getOpenings(level) -> [{ index, piece, kind: 'door'|'window', door, x, z, box, axis }].
+ * piece = breakable id, door = door id or -1, box = the whole hole in the wall from the floor to WALL_H, axis = direction the wall runs in.
+ */
+export function getOpenings(level) {
+  let list = openings.get(level);
+  if (!list) openings.set(level, (list = getBreakables(level).filter(b => b.kind === 'door' || b.kind === 'window').map((b, index) => {
+    const { axis } = b.door >= 0 ? level.doors[b.door] : level.windows.find(w => Math.hypot(w.x - b.x, w.z - b.z) < w.w / 2);
+    return { index, piece: b.id, kind: b.kind, door: b.door, x: b.x, z: b.z, box: b.box, axis };
+  })));
+  return list;
+}
+
 /** Collision boxes of the level with their owner: brk = breakable id or -1 (fence, roof), door = door id for leaves. */
 export function collisionBoxes(level) {
   const out = level.solids.filter(s => s.kind === 'fence' || s.kind === 'roof').map(s => ({ ...s, door: -1, brk: -1 }));
@@ -74,7 +87,7 @@ export function collisionBoxes(level) {
   return out;
 }
 
-/** Shortest ground distance from (x, z) to a piece. */
+/** Shortest ground distance from (x, z) to a piece or an opening. */
 export const breakDistance = (b, x, z) => Math.hypot(x - clamp(x, b.box.x0, b.box.x1), z - clamp(z, b.box.z0, b.box.z1));
 
 

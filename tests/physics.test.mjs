@@ -5,7 +5,7 @@ import {
   makeWorld, createActor, stepActor, overlaps, raycast, lineOfSight, checkMove, floorAt, JUMP_REACH,
 } from '../public/js/shared/physics.js';
 import { generateLevel } from '../public/js/shared/level.js';
-import { getBreakables } from '../public/js/shared/breakables.js';
+import { getBreakables, getOpenings } from '../public/js/shared/breakables.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
 const level = miniLevel();
@@ -228,6 +228,47 @@ test('broken pieces are gone for bodies, rays and checkMove; cracked ones are no
   run(w, a, {}, 0.8); assert.equal(a.y, 0, 'falls when the crate is smashed');
 });
 
+test('boards shut an opening for bodies, rays and checkMove, whatever is left of the door or window behind them', () => {
+  for (const lv of LEVELS) for (const o of getOpenings(lv)) for (const state of ['whole', 'open', 'smashed']) {
+    const w = makeWorld(lv), at = d => (o.axis === 'x' ? { x: o.x, y: 0, z: o.z + d } : { x: o.x + d, y: 0, z: o.z });
+    if (o.door >= 0) w.doors[o.door] = state !== 'whole';
+    if (state === 'smashed') w.damage[o.piece] = DAMAGE.BROKEN;
+    const free = d => !overlaps(w, at(d).x, 0, at(d).z, ROLE.seeker.radius, 2);
+    if (!free(-0.8) || !free(0.8)) continue;
+    const eye = d => ({ ...at(d), y: 1.5 }), cross = role => {
+      const a = createActor(role, at(-0.8).x, at(-0.8).z, o.axis === 'x' ? SOUTH : EAST);
+      run(w, a, k => ({ mz: 1, yaw: a.yaw, jump: k % 40 < 5, sprint: true }), 2);
+      return o.axis === 'x' ? a.z > o.z : a.x > o.x;
+    };
+    const passable = state === 'smashed' || (o.door >= 0 && state === 'open');
+    if (passable) assert.ok(cross('seeker') && checkMove(w, 'seeker', at(-0.8), at(0.8), 100, 1.8).ok);
+    for (const left of [2, 1]) {
+      w.boards[o.index] = left;
+      assert.ok(!cross('seeker') && !cross('hider'), `${o.kind} ${state}, seed ${lv.seed}`);
+      assert.ok(!lineOfSight(w, eye(-1), eye(1)) && raycast(w, at(-1).x, 0.4, at(-1).z, ...(o.axis === 'x' ? [0, 0, 1] : [1, 0, 0]), 2).solid.board === o.index);
+      for (const role of ['hider', 'seeker']) assert.ok(!checkMove(w, role, at(-0.8), at(0.8), 100, 1.8).ok, 'too little time for a way round');
+    }
+    w.boards[o.index] = 0;
+    if (passable) assert.ok(cross('hider') && lineOfSight(w, eye(-1), eye(1)));
+  }
+});
+
+test('nobody gets trapped: a body anywhere at an opening is pushed out when the boards go up', () => {
+  for (const o of getOpenings(level)) for (const role of ['hider', 'seeker']) for (let across = -0.5; across <= 0.5; across += 0.05) for (const along of [-0.3, 0, 0.2]) {
+    const w = makeWorld(level);
+    if (o.door >= 0) w.doors[o.door] = true; else w.damage[o.piece] = DAMAGE.BROKEN;
+    const [x, z] = o.axis === 'x' ? [o.x + along, o.z + across] : [o.x + across, o.z + along], R = ROLE[role];
+    if (overlaps(w, x, 0, z, R.radius, R.height)) continue;
+    const a = createActor(role, x, z);
+    w.boards[o.index] = 2;
+    run(w, a, () => ({}), 1);
+    assert.equal(overlaps(w, a.x, a.y, a.z, R.radius - 0.001, R.height), null);
+    assert.ok(Math.hypot(a.x - x, a.z - z) < 0.75, 'only just');
+    const side = o.axis === 'x' ? Math.sign(z - o.z) === Math.sign(a.z - o.z) : Math.sign(x - o.x) === Math.sign(a.x - o.x);
+    assert.ok(Math.abs(across) < 0.02 || side, 'to the side he stood on');
+  }
+});
+
 test('fuzz: nobody leaves the map, reaches a roof, tunnels or overlaps geometry', () => {
   for (const [li, lv] of LEVELS.entries()) for (let seed = 0; seed < 24; seed++) {
     const r = rng(seed * 77 + li), w = makeWorld(lv), role = seed % 4 ? 'hider' : 'seeker';
@@ -263,6 +304,7 @@ test('rays: distances, doors, windows, map scale, and agreement with brute force
   const win = level.windows[5];
   assert.ok(lineOfSight(w, { x: win.x, y: 1.5, z: win.z + 2 }, { x: win.x, y: 1.5, z: win.z - 2 }), 'windows are see-through');
   assert.ok(!lineOfSight(w, { x: win.x, y: 0.5, z: win.z + 2 }, { x: win.x, y: 0.5, z: win.z - 2 }), 'sills are not');
+  w.boards[3] = w.boards[8] = 1; w.boards[15] = 2;
   const r = rng(9);
   for (let i = 0; i < 4000; i++) {
     const o = [r() * 44 - 2, r() * 3, r() * 44 - 2], v = [r() - 0.5, (r() - 0.5) * 0.4, r() - 0.5], max = r() * 40;
@@ -270,7 +312,7 @@ test('rays: distances, doors, windows, map scale, and agreement with brute force
     if (i % 7 === 0) v[1] = 0;
     const len = Math.hypot(...v), d = v.map(c => c / len);
     let best = Infinity;
-    for (const s of w.hash.flat()) if (!(s.door >= 0 && w.doors[s.door])) {
+    for (const s of w.hash.flat()) if (!(s.door >= 0 && w.doors[s.door]) && !(s.board >= 0 && !w.boards[s.board])) {
       let t0 = 0, t1 = Infinity;
       for (const [k, a, b] of [[0, s.x0, s.x1], [1, s.y0, s.y1], [2, s.z0, s.z1]]) {
         if (!d[k]) { if (o[k] < a || o[k] > b) t1 = -1; continue; }
