@@ -7,7 +7,7 @@ import { GRID, WORLD, STRUCT, PROPS, clamp } from '../shared/constants.js';
 
 export const LIGHT_GRID = 160;
 const N = LIGHT_GRID, TEXEL = WORLD / N, PER = N / GRID;
-const OFFSET = 0.3;          // metres along the normal: sample in front of a wall, never inside or behind it
+export const OFFSET = 0.3;          // metres along the normal: sample in front of a wall, never inside or behind it
 const SLICE_MS = 3, ROUNDS = 6;    // time per frame for a rebake; it then fades in over ROUNDS * 4 frames
 const PASS = { [STRUCT.OPEN]: 1, [STRUCT.WALL]: 0, [STRUCT.WINDOW]: 0.85, [STRUCT.DOOR]: 0.6, [STRUCT.FENCE]: 0, [STRUCT.HEDGE]: 0.55 };
 
@@ -22,14 +22,21 @@ const INTACT = { gone: () => false, roofGone: () => false, propGone: () => false
  * Returns { texture, shape, uniforms, data, sample(x, z) -> { r, g, b, sky }, rebake(lamps, holes), update(), dispose() }.
  * After walls or roofs fall, rebake() recomputes the light in small slices during update() and fades over to it.
  */
-export function bakeLightGrid(level, lamps) {
+export const bakeLightGrid = (level, lamps) => run(lightGridSteps(level, lamps));
+const run = job => { for (;;) { const r = job.next(); if (r.done) return r.value; } };
+/** The same as a generator that pauses often. */
+export function* lightGridSteps(level, lamps) {
   const texel = N * N, half = new Uint16Array(texel * 4), shape = new Uint8Array(texel * 4);
-  const run = job => { for (;;) { const r = job.next(); if (r.done) return r.value; } };
-  const now = run(bake(level, lamps, INTACT));
+  const now = yield* bake(level, lamps, INTACT);
   const texture = new THREE.DataTexture(half, N, N, THREE.RGBAFormat, THREE.HalfFloatType);
   const shapeTex = new THREE.DataTexture(shape, N, N, THREE.RGBAFormat, THREE.UnsignedByteType);
   for (const t of [texture, shapeTex]) t.magFilter = t.minFilter = THREE.LinearFilter;
   const put = i => {
+    const x = i % N, z = (i / N) | 0;
+    if (!x || !z || x === N - 1 || z === N - 1) {              // the rim says "open sky, no lamps", which is true for everything beyond it
+      half.set([0, 0, 0, 0x3c00], i * 4); shape.set([128, 128, 128, 255], i * 4);
+      return;
+    }
     for (let k = i * 4; k < i * 4 + 4; k++) half[k] = THREE.DataUtils.toHalfFloat(Math.min(now.rad[k], 100));
     for (let k = 0; k < 3; k++) shape[i * 4 + k] = clamp(now.dir[i * 3 + k] * 127.5 + 127.5, 0, 255);
     shape[i * 4 + 3] = now.shade[i] * 255;
@@ -224,7 +231,6 @@ vec4 lgPos = vec4(transformed, 1.0);
 vLgPos = (modelMatrix * lgPos).xyz;`;
 const FRAG_HEAD = 'varying vec3 vLgPos;\nuniform sampler2D uLgRadiance;\nuniform sampler2D uLgShape;\n';
 // Lamp light is added to the ambient term, which itself fades out where no sky is seen.
-// cutMoon (quality low, no shadow map) lets the grid keep the moon out of the house instead.
 const FRAG_BODY = `
 #include <lights_fragment_begin>
 #ifdef RE_IndirectDiffuse
@@ -237,7 +243,7 @@ const FRAG_BODY = `
   vec3 lgDir = lgShape.rgb * 2.0 - 1.0;
   float lgWrap = max(0.12, 0.86 + 0.95 * dot(lgN * vec3(1.0, 0.55, 1.0), lgDir)) * (1.0 - 0.75 * smoothstep(3.0, 5.5, vLgPos.y));
   irradiance = (irradiance * mix(0.26, 1.0, lgSky) + lgRad.rgb * lgWrap * lgIn) * lgShade;
-  reflectedLight.directDiffuse *= smoothstep(LG_MOON_CUT, LG_MOON_CUT + 0.3, lgSky) * mix(0.6, 1.0, lgShade);
+  reflectedLight.directDiffuse *= mix(0.6, 1.0, lgShade);
 }
 #endif`;
 
@@ -245,21 +251,23 @@ const FRAG_BODY = `
  * Add the baked light to a built-in lit material (instanced, skinned and flat-shaded meshes work too).
  * Safe to call before or after another onBeforeCompile is set by the caller, as long as that one is set first.
  */
-export function applyLightGrid(material, lightGrid, { cutMoon = false } = {}) {
+export function applyLightGrid(material, lightGrid) {
   if (!lightGrid) return material;
+  if (lightGrid.lean) return lightGrid.lean(material, lightGrid);          // quality 'low', see lean.js
   const before = material.onBeforeCompile, key = material.customProgramCacheKey.call(material);
   material.onBeforeCompile = function (shader, renderer) {
     before.call(this, shader, renderer);
     Object.assign(shader.uniforms, lightGrid.uniforms);
     shader.vertexShader = VERT_HEAD + shader.vertexShader.replace('#include <project_vertex>', VERT_BODY);
-    shader.fragmentShader = `#define LG_MOON_CUT ${cutMoon ? '0.45' : '-0.3'}\n` + FRAG_HEAD + shader.fragmentShader.replace('#include <lights_fragment_begin>', FRAG_BODY);
+    shader.fragmentShader = FRAG_HEAD + shader.fragmentShader.replace('#include <lights_fragment_begin>', FRAG_BODY);
   };
-  material.customProgramCacheKey = () => `${key}|lightgrid${cutMoon ? 1 : 0}`;
+  material.customProgramCacheKey = () => `${key}|lightgrid`;
   return material;
 }
 
 /** Recommended renderer and scene settings for the night look. */
 export function setupRenderer(_THREE, renderer, scene, quality = 'high') {
+  renderer.debug.checkShaderErrors = quality !== 'low';      // asking for errors waits for every shader in turn instead of letting them be translated side by side
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = NIGHT.exposure;

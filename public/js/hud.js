@@ -8,14 +8,15 @@ const PHASE_LABEL = { hiding: { hider: 'Find a hiding place', seeker: 'No peekin
 const PING_ICON = { slam: 'slam', step: 'foot', land: 'foot', cough: 'ear', taunt: 'taunt', decoy: 'clock', rustle: 'ear', hammer: 'hammer', ping: 'eye', reveal: 'eye', call: 'call' };
 
 export class Hud {
-  /** on: { press(name), hold(pointerId, name), menu() } */
+  /** on: { press(name), hold(pointerId, name), finger(pointer event that began on a button), menu() } */
   constructor(root, on) {
     this.root = root;
     this.on = on;
     this.last = new Map();
     this.pointers = new Map();
     this.abilityEls = new Map();
-    this.touch = false;
+    this.touch = false;                      // or the hand the buttons are under, 'right' | 'left'
+    this.w = this.h = 0;
     this.build();
   }
 
@@ -34,7 +35,7 @@ export class Hud {
         e.label = h('div.phase-label'), e.kids = h('div.kids')),
       h('div.hud-right', {}, button('round-btn', ICONS.menu, 'Menu', () => this.on.menu()), e.feed = h('ul.feed')),
       e.banner = h('div.banner', { role: 'status' }),
-      e.stick = h('div.stick', { hidden: true }, e.knob = h('i')),
+      e.stick = h('div.stick', { hidden: true }, h('u'), e.knob = h('i')),
       e.bottom = h('div.hud-bottom', {},
         e.work = h('div.work', { hidden: true }, e.workDisc = h('div.disc', { svg: ICONS.hammer }), e.workText = h('span')),
         e.hints = h('div.hints'),
@@ -61,7 +62,8 @@ export class Hud {
   show(el, key, on) { this.when(key, !!on, v => { el.hidden = !v; }); }
   bar(el, key, k) { this.when(key, Math.round(clamp(k, 0, 1) * 200), v => { el.style.transform = `scaleX(${v / 200})`; }); }
 
-  setTouch(on) { this.touch = on; this.last.clear(); }
+  setTouch(touch) { this.touch = touch; this.last.clear(); }
+  resize(w, h) { this.w = w; this.h = h; }
 
   reset() {
     const e = this.el;
@@ -92,8 +94,9 @@ export class Hud {
     this.when('vignette', Math.round(m.danger * 50), v => { e.vignette.style.opacity = v / 50; });
     this.show(e.slit, 'slitview', m.inSpot);
     this.show(e.reticle, 'reticle', m.reticle);
-    this.show(e.stamina, 'stamina', m.stamina !== null);
-    if (m.stamina !== null) { this.bar(e.staminaBar, 'staminaBar', m.stamina); this.when('staminaLow', m.stamina < 0.2, v => e.staminaBar.parentElement.classList.toggle('low', v)); }
+    this.show(e.stamina, 'stamina', m.stamina !== null && !this.touch);
+    if (this.touch) this.when('puff', Math.round((m.stamina ?? 1) * 40), v => { e.stick.style.setProperty('--p', v / 40); e.stick.classList.toggle('low', v < 8); });
+    else if (m.stamina !== null) { this.bar(e.staminaBar, 'staminaBar', m.stamina); this.when('staminaLow', m.stamina < 0.2, v => e.staminaBar.parentElement.classList.toggle('low', v)); }
     this.show(e.breath, 'breath', m.breath !== null);
     if (m.breath !== null) {
       this.bar(e.breathBar, 'breathBar', m.breath);
@@ -110,16 +113,14 @@ export class Hud {
     this.updateSlam(m.slam);
     this.updateAbilities(m.abilities);
     this.updateTip(m.tip);
-    this.updateMarkers(m.markers);
     this.updateCallout(m.callout);
     this.updateBlindfold(m.blindfold);
     this.show(e.spectate, 'spectate', m.watching); this.text(e.watching, 'watching', m.watching ?? '');
-    this.updatePointers(m.pointers);
   }
 
-  /** A tap fires `press`, a finger or mouse button that stays down keeps `hold` held. */
+  /** A tap fires `press`, a finger or mouse button that stays down keeps `hold` held. Dragged on, the finger looks around. */
   wire(el, { press, hold }) {
-    el.addEventListener('pointerdown', ev => { ev.preventDefault(); if (hold) this.on.hold(ev.pointerId, hold); else if (press) this.on.press(press); });
+    el.addEventListener('pointerdown', ev => { ev.preventDefault(); if (ev.pointerType === 'touch') this.on.finger(ev); if (hold) this.on.hold(ev.pointerId, hold); else if (press) this.on.press(press); });
   }
 
   /** Sahur's charge meter: null | { charge 0..1, ready, active } */
@@ -130,7 +131,7 @@ export class Hud {
     this.bar(e.slamBar, 'slamBar', s.active ? 1 : s.charge);
     this.when('slamReady', s.ready, v => e.slam.classList.toggle('ready', v));
     this.when('slamActive', s.active, v => e.slam.classList.toggle('active', v));
-    this.text(e.slamText, 'slamText', s.active ? 'Tung!' : s.ready ? (this.touch ? 'Slam! Tap here' : 'Slam ready') : `Slam ${Math.floor(s.charge * 100)}%`);
+    this.text(e.slamText, 'slamText', s.active ? 'Tung!' : s.ready ? 'Slam ready' : `Slam ${Math.floor(s.charge * 100)}%`);
   }
 
   /** The one-time label over an ability button: null | { id, text }, id = the ability it explains */
@@ -155,21 +156,22 @@ export class Hud {
 
   /** list: [{ id, slot, icon, label, key, ready 0..1, left ms, used, on, press or hold, count (left to use), touchOnly }] */
   updateAbilities(list) {
-    this.when('abilitySet', `${this.touch}${list.map(a => a.id + a.label).join()}`, () => {
+    this.when('abilitySet', `${this.touch}${list.map(a => a.id).join()}`, () => {
       this.abilityEls.clear();
       for (const key of [...this.last.keys()]) if (key === 'tip' || key.startsWith('ab:')) this.last.delete(key);
       this.el.abilities.replaceChildren(...list.map(a => {
-        const num = h('b'), icon = h('span'), count = h('u'), disc = h('div.disc', {}, icon, num);
-        const el = h(`button.ability.${a.slot}${a.touchOnly ? '.touch-only' : ''}`, { type: 'button', tabIndex: -1, 'aria-label': a.label }, disc, h('em', {}, a.label), a.key && h('kbd', {}, a.key), a.count !== undefined && count);
+        const num = h('b'), icon = h('span'), count = h('u'), name = h('em'), disc = h('div.disc', {}, icon, num);
+        const el = h(`button.ability.${a.slot}${a.touchOnly ? '.touch-only' : ''}${a.hold ? '.hold' : ''}`, { type: 'button', tabIndex: -1, 'aria-label': a.label }, disc, name, a.key && h('kbd', {}, a.key), a.count !== undefined && count);
         this.wire(el, a);
-        this.abilityEls.set(a.id, { el, disc, icon, num, count });
+        this.abilityEls.set(a.id, { el, disc, icon, num, count, name });
         return el;
       }));
     });
     for (const a of list) {
-      const { el, disc, icon, num, count } = this.abilityEls.get(a.id);
+      const { el, disc, icon, num, count, name } = this.abilityEls.get(a.id);
+      this.text(name, `ab:l:${a.id}`, a.label);
       this.when(`ab:icon:${a.id}`, a.icon, v => { icon.innerHTML = ICONS[v]; });
-      this.when(`ab:p:${a.id}`, Math.round(a.ready * 60), v => disc.style.setProperty('--p', v / 60));
+      this.when(`ab:p:${a.id}`, Math.round(a.ready * 32), v => disc.style.setProperty('--p', v / 32));
       this.when(`ab:c:${a.id}`, a.ready < 1 && !a.on, v => el.classList.toggle('cooling', v));
       this.when(`ab:r:${a.id}`, !!a.charged, v => el.classList.toggle('charged', v));
       this.when(`ab:u:${a.id}`, !!a.used, v => el.classList.toggle('used', v));
@@ -213,7 +215,7 @@ export class Hud {
 
   /** list: [{ id, angle (0 = ahead, clockwise), kind, color, alpha }] drawn on an ellipse around the screen centre */
   updatePointers(list) {
-    const seen = new Set(), W = this.root.clientWidth, H = this.root.clientHeight, rx = Math.min(W * 0.4, W / 2 - 40), ry = Math.min(H * 0.33, H / 2 - 110);
+    const seen = new Set(), { w: W, h: H } = this, rx = Math.min(W * 0.4, W / 2 - 40), ry = Math.min(H * 0.33, H / 2 - 110);
     for (const p of list) {
       seen.add(p.id);
       let el = this.pointers.get(p.id);
@@ -259,8 +261,8 @@ export class Hud {
     const { stick, knob } = this.el;
     stick.hidden = !s;
     if (!s) return;
-    stick.style.left = `${s.ox}px`; stick.style.top = `${s.oy}px`;
-    stick.classList.toggle('run', s.run);
+    stick.style.transform = `translate(${s.ox}px, ${s.oy}px)`;
+    this.when('run', s.run, v => stick.classList.toggle('run', v));
     knob.style.transform = `translate(${s.x * 44}px, ${s.y * 44}px)`;
   }
 

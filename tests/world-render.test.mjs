@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from '../public/vendor/three.module.min.js';
-import { buildWorld } from '../public/js/render/world.js';
+import { buildWorld, buildWorldAsync } from '../public/js/render/world.js';
 import { PROP_MODELS, buildProps } from '../public/js/render/props.js';
 import { Geo, STRIDE } from '../public/js/render/world-geo.js';
 import { applyLightGrid } from '../public/js/render/lighting.js';
@@ -151,7 +151,7 @@ test('light grid: rooms are lit, walls keep light in, edges are safe', () => {
 });
 
 test('applyLightGrid keeps an existing onBeforeCompile and tolerates a missing grid', () => {
-  const w = buildWorld(THREE, miniLevel(), 'low'), m = new THREE.MeshStandardMaterial();
+  const w = buildWorld(THREE, miniLevel(), 'high'), m = new THREE.MeshStandardMaterial();
   let called = 0;
   m.onBeforeCompile = () => { called++; };
   assert.equal(applyLightGrid(m, null), m);
@@ -164,12 +164,41 @@ test('applyLightGrid keeps an existing onBeforeCompile and tolerates a missing g
   w.dispose();
 });
 
-test('dispose releases every geometry, material and texture', () => {
-  const w = buildWorld(THREE, miniLevel(), 'high'), alive = new Set();
-  w.group.traverse(o => {
-    for (const r of [o.geometry, o.material, o.isInstancedMesh ? o : null, o.customDepthMaterial]) if (r && !alive.has(r)) { alive.add(r); r.addEventListener('dispose', () => alive.delete(r)); }
-  });
-  for (const t of [w.lightGrid.texture, w.lightGrid.shape]) { alive.add(t); t.addEventListener('dispose', () => alive.delete(t)); }
+test('low quality swaps whole shaders: short, own tone mapping, one program per kind of use', () => {
+  const w = buildWorld(THREE, miniLevel(), 'low'), m = applyLightGrid(new THREE.MeshStandardMaterial({ color: '#fff' }), w.lightGrid), shader = { uniforms: {}, vertexShader: 'old', fragmentShader: 'old' };
+  m.onBeforeCompile(shader);
+  assert.equal(m.toneMapped, false);
+  assert.ok(shader.uniforms.uLgRadiance.value && shader.fragmentShader.includes('uLgShape') && !/old|#include/.test(shader.vertexShader + shader.fragmentShader));
+  assert.match(shader.fragmentShader, /^precision mediump float;/);
+  // a material that serves both kinds of mesh makes three.js look up its program on every change
+  const kinds = new Map();
+  for (const o of [...meshes(w)]) { const kind = `${!!o.isInstancedMesh}${!!o.instanceColor}`; assert.equal(kinds.get(o.material) ?? kind, kind, 'one kind of mesh per material'); kinds.set(o.material, kind); }
+  assert.ok(![...kinds.keys()].some(x => x.isMeshStandardMaterial || x.isMeshLambertMaterial || x.isMeshPhongMaterial), 'no lit material of three.js is left');
   w.dispose();
-  assert.deepEqual([...alive].map(r => r.type ?? r.constructor.name), []);
+});
+
+test('the sliced build gives the same world and lets others work in between', async () => {
+  const level = generateLevel(1);
+  for (const quality of ['high', 'low']) {
+    let slices = 0, turns = 0, done = false;
+    const count = () => { if (!done) { turns++; setImmediate(count); } }; setImmediate(count);
+    const a = buildWorld(THREE, level, quality), b = await buildWorldAsync(THREE, level, quality, () => slices++);
+    done = true;
+    assert.ok(slices > 5 && turns >= slices, `${slices} slices, ${turns} turns`);
+    assert.deepEqual(meshes(b).map(m => [m.count, triangles(m)]), meshes(a).map(m => [m.count, triangles(m)]));
+    assert.deepEqual(b.lightGrid.texture.image.data, a.lightGrid.texture.image.data);
+    a.dispose(); b.dispose();
+  }
+});
+
+test('dispose releases every geometry, material and texture', () => {
+  for (const quality of ['high', 'low']) {
+    const w = buildWorld(THREE, miniLevel(), quality), alive = new Set();
+    w.group.traverse(o => {
+      for (const r of [o.geometry, o.material, o.isInstancedMesh ? o : null, o.customDepthMaterial]) if (r && !alive.has(r)) { alive.add(r); r.addEventListener('dispose', () => alive.delete(r)); }
+    });
+    for (const t of [w.lightGrid.texture, w.lightGrid.shape]) { alive.add(t); t.addEventListener('dispose', () => alive.delete(t)); }
+    w.dispose();
+    assert.deepEqual([...alive].map(r => r.type ?? r.constructor.name), []);
+  }
 });

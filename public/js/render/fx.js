@@ -22,6 +22,7 @@ void main() {
   gl_Position = projectionMatrix * mv;
 }`;
 const SPRITE_FRAG = `
+precision mediump float;
 varying vec2 vUv; varying vec4 vTint; varying float vShape;
 void main() {
   float r = length(vUv), a;
@@ -53,6 +54,7 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
 }`;
 const PING_FRAG = `
+precision mediump float;
 varying vec2 vUv; varying vec4 vTint; varying float vAge;
 void main() {
   float a, fade = 1.0 - smoothstep(0.55, 1.0, vAge);
@@ -77,6 +79,7 @@ const WAVE_VERT = `
 varying vec2 vUv;
 void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 const WAVE_FRAG = `
+precision mediump float;
 uniform float uAge; uniform vec3 uColor; varying vec2 vUv;
 void main() {
   float bands = 0.65 + 0.35 * sin(vUv.x * 6.2831853 * 24.0);
@@ -87,21 +90,26 @@ void main() {
 
 // The ground slam: one ground quad (flash, crater, cracks, shock ring) and one wall of dust, both driven by the age of the impact.
 // The bright edge is exactly where the host's wave is: age * SLAM.speed metres from the centre.
-const SCAR_R = 5.2, SCAR_SECONDS = 14, WAVE_SECONDS = SLAM.radius / SLAM.speed, GROUND_R = SLAM.radius + 0.6;
+const SCAR_R = 5.2, SCAR_SECONDS = 14, WAVE_SECONDS = SLAM.radius / SLAM.speed, GROUND_EDGE = 0.6;
 const SLAM_NOISE = `
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+highp float hash(highp vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+highp float noise(highp vec2 p) {
+  highp vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }`;
 const GROUND_VERT = `
-varying vec2 vP;
-void main() { vP = position.xy * ${(GROUND_R * 2).toFixed(2)}; gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); }`;
+varying vec2 vP; uniform float uReach;
+void main() { vP = position.xy * 2.0 * uReach; gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); }`;
 const GROUND_FRAG = `
 uniform float uAge, uFront, uRing, uScar; uniform sampler2D uMap; varying vec2 vP;   // uMap: r = cracks, g = their glow, b = loose soil
 ${SLAM_NOISE}
 void main() {
-  float r = length(vP), d = uFront - r, soft = fwidth(r), n = noise(vP * 3.0);
+  float r = length(vP), d = uFront - r, soft = fwidth(r);
+#ifdef LEAN
+  float n = 0.6;
+#else
+  float n = noise(vP * 3.0);
+#endif
   vec3 light = vec3(0.0); float cover = 0.0;
   if (r < ${SCAR_R.toFixed(1)}) {
     vec3 map = texture2D(uMap, vP / ${(SCAR_R * 2).toFixed(1)} + 0.5).rgb * smoothstep(0.0, 0.5, d) * uScar;
@@ -131,14 +139,19 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position.x * r, y, position.z * r, 1.0);
 }`;
 const FRONT_FRAG = `
-uniform float uRing, uAge; varying vec2 vUv; varying float vDust, vR;
+precision mediump float;
+uniform float uRing; uniform highp float uAge; varying highp vec2 vUv; varying float vDust, vR;
 ${SLAM_NOISE}
 void main() {
   float up = vUv.y, a; vec3 color;
   if (vDust < 0.5) { a = pow(1.0 - up, 0.8) * (0.8 + 0.2 * sin(vUv.x * 471.0)); color = mix(vec3(1.0, 0.3, 0.04), vec3(1.0, 0.93, 0.66), pow(1.0 - up, 2.0)); }
   else {
-    vec2 q = vec2(vUv.x * 6.2832 * max(1.0, floor(vR + 1.0)), up * 1.6 - uAge * 2.2);
+    highp vec2 q = vec2(vUv.x * 6.2832 * max(1.0, floor(vR + 1.0)), up * 1.6 - uAge * 2.2);
+#ifdef LEAN
+    float n = noise(q * vec2(1.9, 1.8));
+#else
     float n = noise(q * vec2(1.4, 1.5)) * 0.65 + noise(q * vec2(3.7, 3.1)) * 0.35;
+#endif
     a = smoothstep(up * 0.85, up * 0.85 + 0.35, n) * smoothstep(1.0, 0.55, up) * 0.85;
     color = mix(vec3(1.0, 0.36, 0.09), vec3(0.4, 0.33, 0.28), smoothstep(0.0, 0.55, up + n * 0.25));          // lit from below by the ring
   }
@@ -148,9 +161,9 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
-/** The scar of a slam as data: jagged cracks (red), a blurred halo around them (green) and a rough crater floor (blue). */
-function paintScar() {
-  const N = 1024, el = canvas(N, N), ctx = el.getContext('2d'), M = N / 2 / SCAR_R;      // pixels per metre
+/** The scar of a slam as data, N pixels wide: jagged cracks (red), a blurred halo around them (green) and a rough crater floor (blue). */
+function paintScar(N) {
+  const el = canvas(N, N), ctx = el.getContext('2d'), M = N / 2 / SCAR_R;      // pixels per metre
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, N, N);
   ctx.translate(N / 2, N / 2); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = ctx.lineJoin = 'round';
   const soil = ctx.createRadialGradient(0, 0, 0, 0, 0, 1.6 * M);
@@ -183,15 +196,16 @@ function paintScar() {
   return el;
 }
 
-/** Jagged comic burst with slanted lettering. */
-function paintComicText(text, color) {
+/** Jagged comic burst with slanted lettering; `scale` shrinks the picture. */
+function paintComicText(text, color, scale) {
   const px = 150, font = `900 italic ${px}px Impact, "Arial Black", system-ui, sans-serif`, probe = canvas(1, 1).getContext('2d');
   probe.font = font;
-  const w = Math.ceil(probe.measureText(text).width) + 220, h = 340, el = canvas(w, h), ctx = el.getContext('2d');
-  const burst = (scale, fill) => {
+  const w = Math.ceil(probe.measureText(text).width) + 220, h = 340, el = canvas(Math.round(w * scale), h * scale), ctx = el.getContext('2d');
+  ctx.scale(el.width / w, scale);
+  const burst = (size, fill) => {
     ctx.fillStyle = fill; ctx.beginPath();
     for (let i = 0; i < 28; i++) {
-      const r = scale * (i % 2 ? 0.72 : 0.92 + 0.08 * Math.sin(i * 5.3)), a = i / 28 * TAU;
+      const r = size * (i % 2 ? 0.72 : 0.92 + 0.08 * Math.sin(i * 5.3)), a = i / 28 * TAU;
       ctx.lineTo(w / 2 + Math.cos(a) * r * w / 2, h / 2 + Math.sin(a) * r * h / 2);
     }
     ctx.closePath(); ctx.fill();
@@ -368,17 +382,17 @@ export function createFx(THREE, scene, opts = {}) {
   });
 
   // ---- the ground slam ----
-  const slamUniforms = { uAge: { value: 0 }, uFront: { value: 0 }, uRing: { value: 0 }, uScar: { value: 0 }, uMap: { value: keep(canvasTexture(THREE, paintScar(), false)) } };
-  const ground = new THREE.Mesh(keep(new THREE.PlaneGeometry(1, 1)), keep(new THREE.ShaderMaterial({ uniforms: slamUniforms, vertexShader: GROUND_VERT, fragmentShader: GROUND_FRAG,
+  const slamUniforms = { uAge: { value: 0 }, uFront: { value: 0 }, uRing: { value: 0 }, uScar: { value: 0 }, uReach: { value: SCAR_R }, uMap: { value: keep(canvasTexture(THREE, paintScar(rich ? 1024 : 512), false, rich ? 4 : 2)) } }, defines = rich ? {} : { LEAN: '' };
+  const ground = new THREE.Mesh(keep(new THREE.PlaneGeometry(1, 1)), keep(new THREE.ShaderMaterial({ defines, uniforms: slamUniforms, vertexShader: GROUND_VERT, fragmentShader: GROUND_FRAG,
     transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })));
-  const LAYERS = [[1.3, 0.8, 1], [0.6, 1.1, 1], [0.15, 0.75, 1], [0, 0.34, 0]],       // the lip is drawn last, so dust never hides it
+  const LAYERS = rich ? [[1.3, 0.8, 1], [0.6, 1.1, 1], [0.15, 0.75, 1], [0, 0.34, 0]] : [[0.5, 1.05, 1], [0, 0.34, 0]],       // the lip is drawn last, so dust never hides it
      frontGeo = new THREE.InstancedBufferGeometry();
   {
     const wall = keep(new THREE.CylinderGeometry(1, 1, 1, 96, 3, true).translate(0, 0.5, 0));
     frontGeo.index = wall.index; frontGeo.setAttribute('position', wall.attributes.position); frontGeo.setAttribute('uv', wall.attributes.uv);
     frontGeo.setAttribute('iLayer', new THREE.InstancedBufferAttribute(new Float32Array(LAYERS.flat()), 3));
   }
-  const dustWall = new THREE.Mesh(keep(frontGeo), keep(new THREE.ShaderMaterial({ uniforms: slamUniforms, vertexShader: FRONT_VERT, fragmentShader: FRONT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide })));
+  const dustWall = new THREE.Mesh(keep(frontGeo), keep(new THREE.ShaderMaterial({ defines, uniforms: slamUniforms, vertexShader: FRONT_VERT, fragmentShader: FRONT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide })));
   ground.position.y = 0.04; ground.renderOrder = 2; dustWall.renderOrder = 4;
   ground.frustumCulled = dustWall.frustumCulled = ground.visible = dustWall.visible = false;
   root.add(ground, dustWall);
@@ -420,18 +434,18 @@ export function createFx(THREE, scene, opts = {}) {
     u.uRing.value = 1 - smooth(WAVE_SECONDS, WAVE_SECONDS + 0.22, age);
     u.uScar.value = 1 - smooth(SCAR_SECONDS - 4, SCAR_SECONDS, age);
     dustWall.visible = age < WAVE_SECONDS + 0.22;
+    u.uReach.value = dustWall.visible ? Math.max(7, front + GROUND_EDGE) : SCAR_R;        // no larger than what is lit: it is seen through, so every pixel costs
     ground.visible = slam.on = age < SCAR_SECONDS;
   }
 
   // ---- comic text ----
   const textures = new Map(), textMap = (word, color) => {
     const key = `${word}|${color}`;
-    if (!textures.has(key)) textures.set(key, canvasTexture(THREE, paintComicText(word, color)));
+    if (!textures.has(key)) textures.set(key, canvasTexture(THREE, paintComicText(word, color, rich ? 1 : 0.5)));
     return textures.get(key);
   };
-  textMap(SLAM_WORD, SLAM_COLOR);
-  const texts = Array.from({ length: 5 }, () => {
-    const s = new THREE.Sprite(keep(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, toneMapped: false })));
+  const slamMap = textMap(SLAM_WORD, SLAM_COLOR), texts = Array.from({ length: 5 }, () => {
+    const s = new THREE.Sprite(keep(new THREE.SpriteMaterial({ map: slamMap, transparent: true, depthWrite: false, toneMapped: false })));       // never without a map: that would be another shader
     s.visible = false; s.renderOrder = 30;
     root.add(s);
     return { sprite: s, age: 9, life: 1, x: 0, y: 0, z: 0, h: 1, aspect: 1, tilt: 0 };
@@ -479,8 +493,7 @@ export function createFx(THREE, scene, opts = {}) {
     /** far > 0: `height` counts at that many metres and the text keeps its size on screen and shows through walls. */
     text(x, y, z, word, color = '#ff5a2e', height = 0.7, seconds = 0.95, far = 0) {
       const map = textMap(word, color), slot = texts.reduce((a, b) => (b.age / b.life > a.age / a.life ? b : a));
-      if (slot.sprite.material.map !== map) { slot.sprite.material.map = map; slot.sprite.material.needsUpdate = true; }
-      slot.sprite.material.depthTest = !far;
+      slot.sprite.material.map = map; slot.sprite.material.depthTest = !far;
       Object.assign(slot, { age: 0, life: seconds, x, y, z, far, h: height, aspect: map.image.width / map.image.height, tilt: rand(-0.18, 0.18) });
     },
     /** Dust puffs at foot level; strength 1 = a footstep, 3 = a hard landing. */

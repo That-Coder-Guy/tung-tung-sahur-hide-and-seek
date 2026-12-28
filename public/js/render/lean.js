@@ -1,0 +1,189 @@
+// The look for phones (quality 'low'). It replaces both shaders of a built-in lit material by short ones: the moon and the
+// sky light are worked out per vertex, the fragment only needs the surface texture and two lookups in the light grid, and
+// everything that can be is calculated in 16 bits. Tone mapping and fog are part of it, fitted to three's ACES + sRGB.
+import * as THREE from '../../vendor/three.module.min.js';
+import { WORLD } from '../shared/constants.js';
+import { MOON_DIR, NIGHT, OFFSET } from './lighting.js';
+
+const vec3 = (c, k = 1) => `vec3(${[c.r, c.g, c.b].map(v => (v * k).toFixed(5)).join()})`;
+const linear = hex => new THREE.Color(hex);
+/** Light as three would add it up, already divided by pi: ambient = AMB0 + AMB1 * normal.y. */
+const constants = () => {
+  const k = NIGHT.hemi / Math.PI / 2, sky = linear(NIGHT.hemiSky), ground = linear(NIGHT.hemiGround), fog = linear(NIGHT.fog).convertLinearToSRGB();
+  return `
+#define AMB0 ${vec3(sky.clone().add(ground), k)}
+#define AMB1 ${vec3(sky.sub(ground), k)}
+#define MOONLIGHT ${vec3(linear(NIGHT.moon), NIGHT.moonPower / Math.PI)}
+#define TO_MOON vec3(${MOON_DIR.toArray().map(v => v.toFixed(5)).join()})
+#define FOG ${vec3(fog)}
+#define SKY_GLOW ${vec3(linear(NIGHT.fog), 2.4)}
+#define FOG_K ${(NIGHT.fogDensity * Math.sqrt(Math.LOG2E)).toFixed(6)}`;
+};
+/** Linear light -> what goes to the screen. Mean error against ACES at the same exposure: 2.3 of 255. */
+export const TONE = `
+vec3 tone(vec3 c) {
+  c = sqrt(vec3(dot(c, vec3(0.8444, 0.1315, 0.0241)), dot(c, vec3(0.0388, 0.9539, 0.0073)), dot(c, vec3(0.0235, 0.0919, 0.8846))));
+  return c * (5.2027 * c - 0.1655) / (c * (5.3907 * c - 0.8893) + 1.0) - 0.0034;
+}`;
+const LIGHT = `
+/** n is scaled by (0.95, 0.52, 0.95): lamps reach round corners, the more so from above and below. */
+vec3 light(vec4 rad, vec4 shape, vec3 n, vec3 lit) {
+  float shade = mix(shape.a, 1.0, clamp(lit.y, 0.0, 1.0)), wrap = max(0.12, 0.86 + dot(n, shape.rgb * 2.0 - 1.0)) * lit.z;
+  return ((AMB0 + AMB1 * 1.9139 * n.y) * (0.26 + 0.74 * rad.a) + rad.rgb * (wrap * 0.31831)) * shade + MOONLIGHT * (lit.x * clamp(rad.a * 3.3333 - 1.5, 0.0, 1.0) * (0.6 + 0.4 * shade));
+}`;
+
+// SURF = made with Geo (texture array, wind, damage tags); otherwise a character or a thing. OPEN = above the light grid, moon and sky only.
+// PLAIN = colour as it is. GRASS and PLAIN are finished per vertex. BONES = one mesh of rigid parts, each with its own matrix.
+const VERT = `
+varying float vFog;
+#ifndef FLAT_COLOR
+  varying vec3 vN, vLit;
+  varying vec2 vGrid;
+  #if defined(SURF) || defined(USE_MAP)
+    varying vec3 vSurf;
+  #endif
+#endif
+varying vec3 vTint;
+#ifdef SURF
+  attribute vec4 aSurf; attribute float aTag;
+  uniform float uTime; uniform highp sampler2D uDamage;
+#endif
+#ifdef GRASS
+  attribute float aFar;
+#endif
+#ifdef BONES
+  attribute float aBone; uniform mat4 uBones[BONES];
+#endif
+#ifdef PLAIN
+  uniform vec3 diffuse;
+#elif defined(FLAT_COLOR)
+  uniform mediump sampler2D uLgRadiance, uLgShape;
+#endif
+void main() {
+  vec3 p = position, n = normal;
+  vTint = vec3(1.0);
+#ifdef USE_COLOR
+  vTint = color;
+#endif
+#ifdef USE_INSTANCING_COLOR
+  vTint *= instanceColor;
+#endif
+#ifdef GRASS
+  p *= clamp((aFar - distance(instanceMatrix[3].xyz, cameraPosition)) * 0.4, 0.0, 1.0);
+#endif
+#ifdef BONES
+  mat4 bone = uBones[int(aBone + 0.5)];
+  p = (bone * vec4(p, 1.0)).xyz; n = mat3(bone) * (n / vec3(dot(bone[0].xyz, bone[0].xyz), dot(bone[1].xyz, bone[1].xyz), dot(bone[2].xyz, bone[2].xyz)));
+#endif
+#ifdef USE_INSTANCING
+  p = (instanceMatrix * vec4(p, 1.0)).xyz; n = mat3(instanceMatrix) * (n / vec3(dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz), dot(instanceMatrix[1].xyz, instanceMatrix[1].xyz), dot(instanceMatrix[2].xyz, instanceMatrix[2].xyz)));
+#endif
+#ifdef SURF
+  vec3 surf = aSurf.xyz;
+  #ifndef GROUND
+  if (aSurf.w > 0.0) {
+    float k = uTime * 1.7 + p.x * 0.9 + p.z * 0.7;
+    p += aSurf.w * vec3(1.2 * sin(k + p.y), 0.25 * sin(k * 1.6), cos(k * 0.8 + 1.0));
+  }
+  #endif
+  #ifndef USE_INSTANCING
+    int tag = int(aTag + 0.5);
+    float hurt = tag == 0 ? 0.0 : texelFetch(uDamage, ivec2(tag % 64, tag / 64), 0).r;
+    if (hurt > 0.25) surf = vec3((p.x + p.z) * 0.5, p.y * 0.5, CRACKS);             // a cracked wall shows cracks instead of its own pattern
+    if (hurt > 0.75) p = vec3(0.0, -60.0, 0.0);
+  #endif
+#else
+  p = (modelMatrix * vec4(p, 1.0)).xyz; n = mat3(modelMatrix) * n;
+#endif
+  vec4 eye = viewMatrix * vec4(p, 1.0);
+  gl_Position = projectionMatrix * eye;
+  n = normalize(n);
+  vec3 lit = vec3(max(dot(n, TO_MOON), 0.0), p.y * 0.9, 1.0 - 0.75 * smoothstep(3.0, 5.5, p.y));
+  vec2 grid = (p.xz + n.xz * ${OFFSET.toFixed(2)}) * ${(1 / WORLD).toFixed(5)};
+  #ifdef GROUND
+    lit.y = aSurf.w;                                                               // share of the path; it lies at height 0
+  #endif
+  n *= vec3(0.95, 0.5225, 0.95);
+  vFog = -eye.z * FOG_K;
+#ifdef FLAT_COLOR
+  #ifdef PLAIN
+    vTint *= diffuse;
+  #else
+    vTint *= light(textureLod(uLgRadiance, grid, 0.0), textureLod(uLgShape, grid, 0.0), n, lit);
+  #endif
+  vTint = tone(vTint);
+#else
+  vN = n; vLit = lit; vGrid = grid;
+  #ifdef OPEN
+    vTint *= AMB0 + AMB1 * 1.9139 * n.y + MOONLIGHT * lit.x;
+  #endif
+  #ifdef SURF
+    vSurf = surf;
+  #elif defined(USE_MAP)
+    vSurf = vec3(uv, 0.0);
+  #endif
+#endif
+}`;
+const FRAG = `
+varying float vFog; varying vec3 vTint;
+uniform float opacity;
+#ifndef FLAT_COLOR
+  uniform vec3 diffuse, emissive;
+  uniform mediump sampler2D uLgRadiance, uLgShape;
+  varying vec3 vN, vLit;
+  varying highp vec2 vGrid;
+  #ifdef SURF
+    varying highp vec3 vSurf; uniform mediump sampler2DArray uSurf;
+  #elif defined(USE_MAP)
+    varying highp vec3 vSurf; uniform mediump sampler2D map;
+  #endif
+#endif
+void main() {
+  vec3 c = vTint;
+#ifndef FLAT_COLOR
+  #ifdef SURF
+    c *= texture(uSurf, vSurf).rgb;
+    #ifdef GROUND
+      // stones win over grass first, so blades creep in between them along the edges of the path
+      vec3 path = texture(uSurf, vec3(vSurf.xy * PATH_SCALE, PATH)).rgb;
+      c = mix(c, vec3(0.62, 0.53, 0.43) * path, smoothstep(0.42, 0.62, vLit.y + (path.r - 0.35) * 0.55));
+    #endif
+  #endif
+  #ifndef OPEN
+    vec3 lit = vLit;
+    #ifdef GROUND
+      lit.y = 0.0;
+    #endif
+    vec3 sum = light(texture(uLgRadiance, vGrid), texture(uLgShape, vGrid), vN, lit);
+    #ifdef SURF
+      c *= sum;
+    #else
+      c = c * diffuse * sum + emissive;
+      #ifdef USE_MAP
+        c *= texture(map, vSurf.xy).rgb;
+      #endif
+    #endif
+  #endif
+  c = tone(c);
+#endif
+  gl_FragColor = vec4(mix(FOG, c, exp2(-vFog * vFog)), opacity);
+}`;
+
+let head = null;
+/** What every lean shader may use: AMB0, AMB1, MOONLIGHT, TO_MOON, FOG, FOG_K, SKY_GLOW, tone() and light(). */
+export const leanHead = () => (head ??= `${constants()}\n${TONE}\n${LIGHT}\n`);
+/**
+ * Gives a built-in material the lean shaders; lightGrid.lean() is this function, so applyLightGrid does it by itself.
+ * defines: any of SURF, GRASS, GROUND, OPEN, PLAIN, BONES (see above); uniforms: { uSurf, uTime, uDamage, uBones } as far as they are used.
+ */
+export function leanMaterial(material, lightGrid, defines = {}, uniforms = {}) {
+  const flat = 'GRASS' in defines || 'PLAIN' in defines, all = { ...defines, ...(flat && { FLAT_COLOR: '' }) };
+  const text = `${Object.entries(all).map(([k, v]) => `#define ${k} ${v}\n`).join('')}${leanHead()}`;
+  material.toneMapped = false;                    // done here
+  material.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, lightGrid?.uniforms, uniforms);
+    shader.vertexShader = text + VERT; shader.fragmentShader = `precision mediump float;\nprecision mediump sampler2DArray;\n${text}${FRAG}`;
+  };
+  material.customProgramCacheKey = () => `lean ${Object.keys(all)}`;
+  return material;
+}

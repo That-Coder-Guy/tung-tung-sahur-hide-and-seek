@@ -91,6 +91,27 @@ export function bake(THREE, parts) {
   return out;
 }
 
+/**
+ * One geometry out of several that move on their own: part = { g, color?: css for all of it, gain?: brightness }.
+ * aBone = index of the part, for the BONES option of lean.js. The parts themselves are left alone.
+ */
+export function fuse(THREE, parts) {
+  const position = [], normal = [], color = [], bone = [], index = [], c = new THREE.Color();
+  parts.forEach(({ g, color: css, gain = 1 }, b) => {
+    const first = bone.length, { position: P, normal: N, color: C } = g.attributes;
+    c.set(css ?? '#ffffff');
+    for (let i = 0; i < P.count; i++) {
+      position.push(P.getX(i), P.getY(i), P.getZ(i)); normal.push(N.getX(i), N.getY(i), N.getZ(i)); bone.push(b);
+      if (C) color.push(C.getX(i) * gain, C.getY(i) * gain, C.getZ(i) * gain); else color.push(c.r * gain, c.g * gain, c.b * gain);
+    }
+    for (const i of g.index.array) index.push(first + i);
+  });
+  const out = new THREE.BufferGeometry();
+  for (const [name, data, size] of [['position', position, 3], ['normal', normal, 3], ['color', color, 3], ['aBone', bone, 1]]) out.setAttribute(name, new THREE.Float32BufferAttribute(data, size));
+  out.setIndex(index);
+  return out;
+}
+
 export const lathe = (THREE, profile, segments = 20, from = 0, sweep = TAU) =>
   new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), segments, from, sweep);
 
@@ -147,9 +168,10 @@ export function canvas(w, h) {
   el.width = w; el.height = h;
   return el;
 }
-export function canvasTexture(THREE, el, srgb = true) {
+/** anisotropy only pays for surfaces seen at a flat angle. */
+export function canvasTexture(THREE, el, srgb = true, anisotropy = 1) {
   const t = new THREE.CanvasTexture(el);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = anisotropy;
   return t;
 }

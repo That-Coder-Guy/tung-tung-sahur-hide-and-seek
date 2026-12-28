@@ -14,7 +14,7 @@ export const LAYER_SIZE = [1, 2, 1, 1, 2, 4, 2, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 0.
 const LATTICE = (() => { const r = rng(77), a = new Float32Array(4096); for (let i = 0; i < 4096; i++) a[i] = r(); return a; })();
 const hash = (x, y, s) => LATTICE[(x * 73 + y * 1237 + s * 409 + ((x * y) << 2)) & 4095];
 /** Value noise over the unit square, repeating, with px * py lattice cells. */
-function noise(u, v, px, py, seed) {
+export function noise(u, v, px, py, seed) {
   const x = u * px, y = v * py, x0 = Math.floor(x), y0 = Math.floor(y);
   let fx = x - x0, fy = y - y0;
   fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
@@ -144,27 +144,30 @@ PAINT[LAYER.CRACKS] = (u, v, o) => {          // a few jagged cracks with hairli
 };
 
 const pixelCache = new Map();
-function pixels(size) {
-  let data = pixelCache.get(size);
-  if (data) return data;
-  data = new Uint8Array(size * size * 4 * PAINT.length);
+/** Paints all layers once per size, as a generator that pauses after every layer. createSurfaceTexture finds the result in the cache. */
+export function* paintSurfaces(size) {
+  if (pixelCache.has(size)) return;
+  const data = new Uint8Array(size * size * 4 * PAINT.length);
   const o = [0, 0, 0];
   let i = 0;
-  for (const paint of PAINT) for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    paint((x + 0.5) / size, (y + 0.5) / size, o);
-    data[i++] = Math.max(0, Math.min(255, o[0] * 255)); data[i++] = Math.max(0, Math.min(255, o[1] * 255)); data[i++] = Math.max(0, Math.min(255, o[2] * 255));
-    data[i++] = 255;
+  for (const paint of PAINT) {
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      paint((x + 0.5) / size, (y + 0.5) / size, o);
+      data[i++] = Math.max(0, Math.min(255, o[0] * 255)); data[i++] = Math.max(0, Math.min(255, o[1] * 255)); data[i++] = Math.max(0, Math.min(255, o[2] * 255));
+      data[i++] = 255;
+    }
+    yield;
   }
   pixelCache.set(size, data);
-  return data;
 }
 
 /** Texture array for the surface shader. Pixels are cached per size, the GPU texture belongs to the caller. */
-export function createSurfaceTexture(size) {
-  const t = new THREE.DataArrayTexture(pixels(size), size, size, PAINT.length);
+export function createSurfaceTexture(size, anisotropy) {
+  for (const _ of paintSurfaces(size));
+  const t = new THREE.DataArrayTexture(pixelCache.get(size), size, size, PAINT.length);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
-  t.colorSpace = THREE.SRGBColorSpace; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+  t.colorSpace = THREE.SRGBColorSpace; t.generateMipmaps = true; t.anisotropy = anisotropy; t.needsUpdate = true;
   return t;
 }
 
@@ -177,5 +180,14 @@ export function createGlowTexture() {
   }
   const t = new THREE.DataTexture(d, n, n);
   t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
+  return t;
+}
+
+/** Slopes of small waves (red = along x, green = along y, 0.5 = level), tiling. */
+export function createRippleTexture() {
+  const n = 64, d = new Uint8Array(n * n * 4), h = (x, y) => fbm(frac(x / n), frac(y / n), 4, 221);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) d.set([128 + 900 * (h(x - 1, y) - h(x + 1, y)), 128 + 900 * (h(x, y - 1) - h(x, y + 1)), 0, 255].map(v => Math.max(0, Math.min(255, v))), (y * n + x) * 4);
+  const t = new THREE.DataTexture(d, n, n);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = t.needsUpdate = true;
   return t;
 }

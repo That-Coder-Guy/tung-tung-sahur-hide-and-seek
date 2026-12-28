@@ -276,7 +276,8 @@ export class Geo {
     this.thin(() => { this.tri(i, i + 1, i + 2); this.tri(i, i + 2, i + 3); });
   }
   /** Finish into one BufferGeometry. */
-  build() { return this.geometry(new THREE.InterleavedBuffer(this.v.slice(0, this.n * STRIDE), STRIDE), this.idx.subarray(0, this.ni)); }
+  build() { return this.geometry(this.buffer(), this.idx.subarray(0, this.ni)); }
+  buffer() { return new THREE.InterleavedBuffer(this.v.slice(0, this.n * STRIDE), STRIDE); }
   geometry(buf, index) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.InterleavedBufferAttribute(buf, 3, 0));
@@ -293,7 +294,7 @@ export class Geo {
    * Undersides lying on the ground are dropped.
    */
   chunks(size) {
-    const { v, idx } = this, buf = new THREE.InterleavedBuffer(v.slice(0, this.n * STRIDE), STRIDE), parts = new Map();
+    const { v, idx } = this, buf = this.buffer(), parts = new Map();
     for (let t = 0; t < this.ni; t += 3) {
       const a = idx[t] * STRIDE, b = idx[t + 1] * STRIDE, c = idx[t + 2] * STRIDE, f = this.flags[t / 3], two = f & TWO_SIDED;
       if (v[a + 4] < -0.9 && v[a + 1] < 0.05 && v[b + 1] < 0.05 && v[c + 1] < 0.05) continue;

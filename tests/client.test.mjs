@@ -2,10 +2,15 @@
 // the graphics governor, the camera and boarding up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { History } from '../public/js/ui/history.js';
 import { findStage, lineUp } from '../public/js/ui/stage.js';
 import { Coach } from '../public/js/ui/coach.js';
-import { Governor, SCALES, guessQuality } from '../public/js/ui/quality.js';
+import { Governor, Pacer, SCALES, guessQuality, pixelRatio } from '../public/js/ui/quality.js';
+import { assist } from '../public/js/ui/aim.js';
+import { getLevel as pageLevel, prepareLevel } from '../public/js/levels.js';
 import { ROLE_TEXT, TIPS } from '../public/js/ui/copy.js';
 import { CameraRig } from '../public/js/camera.js';
 import { getLevel } from '../public/js/shared/level.js';
@@ -111,11 +116,82 @@ test('graphics: resolution is given back when it does not help, and low graphics
 });
 
 test('graphics: the first guess follows the device', () => {
-  assert.deepEqual(guessQuality({ gpu: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060)', memory: 8, cores: 12 }), { low: false, step: 0 });
-  assert.deepEqual(guessQuality({ gpu: 'ANGLE (Intel, Intel(R) UHD Graphics 770)' }), { low: false, step: 0 });
+  assert.deepEqual(guessQuality({ gpu: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060)', memory: 8, cores: 12 }), { low: false, step: 0, pixels: 1e6 });
+  assert.deepEqual(guessQuality({ gpu: 'ANGLE (Intel, Intel(R) UHD Graphics 770)' }), { low: false, step: 0, pixels: 1e6 });
   assert.equal(guessQuality({ gpu: 'ANGLE (Intel, Intel(R) HD Graphics 4000)' }).low, true);
-  assert.deepEqual(guessQuality({ touch: true, gpu: 'Apple GPU' }), { low: true, step: 0 });
+  assert.deepEqual(guessQuality({ touch: true, gpu: 'Apple GPU' }), { low: true, step: 0, pixels: 1e6 });
+  for (const gpu of ['Adreno (TM) 610', 'Mali-G57 MC2', 'PowerVR Rogue GE8320']) assert.deepEqual(guessQuality({ touch: true, gpu }), { low: true, step: 0, pixels: 6e5 }, gpu);
   assert.equal(guessQuality({ gpu: 'Google SwiftShader' }).step, SCALES.length - 1);
+});
+
+test('graphics: a phone never draws more pixels than its budget, nor less than one per CSS pixel at full step', () => {
+  for (const [w, h, dpr] of [[375, 667, 2], [390, 844, 3], [915, 412, 2.625], [360, 640, 2]]) for (const pixels of [6e5, 1e6]) {
+    const k = pixelRatio({ w, h, dpr, step: 0, touch: true, pixels });
+    assert.ok(k >= 1 && k <= dpr && w * h * k * k <= pixels * 1.001, `${w}x${h}: ${k}`);
+  }
+});
+
+/** Runs a pacer on a display with this refresh time and returns the gaps between the frames it lets through. */
+function pace(pacer, period, seconds) {
+  const drawn = [];
+  for (let t = 0; t < seconds * 1000; t += period) if (pacer.due(t)) drawn.push(t);
+  return drawn.slice(1).map((t, i) => t - drawn[i]).slice(-60);
+}
+const even = (gaps, ms) => gaps.length && gaps.every(g => Math.abs(g - ms) < 0.01);
+
+test('frame pacing: evenly spaced frames at every rate, on 60, 90 and 120 Hz', () => {
+  const HZ = n => 1000 / n;
+  assert.ok(even(pace(new Pacer(true), HZ(60), 5), HZ(60)));
+  assert.ok(even(pace(new Pacer(true), HZ(120), 5), HZ(60)), 'a phone does not need 120');
+  assert.ok(even(pace(new Pacer(false), HZ(120), 5), HZ(120)), 'a desktop may have it');
+  for (const hz of [60, 90, 120]) {
+    const tired = new Pacer(true); tired.calm = true;
+    assert.ok(even(pace(tired, HZ(hz), 5), HZ(30)), `battery saver at ${hz} Hz`);
+  }
+  const slow = new Pacer(true);
+  pace(slow, HZ(60), 2);
+  assert.equal(slow.slower(), true);
+  assert.ok(even(pace(slow, HZ(60), 5), HZ(30)));
+  assert.equal(slow.slower(), false, 'never below 30 on purpose');
+  slow.retry(); assert.equal(slow.every, 1);
+  slow.slower(); slow.retry(); assert.equal(slow.every, 2, 'one more chance, not one after the other');
+});
+
+test('aim assist: draws the bat to a kid in front, leaves everything else alone', () => {
+  const me = { x: 0, z: 0, yaw: 0 }, at = (deg, d) => ({ x: -Math.sin(deg * Math.PI / 180) * d, z: -Math.cos(deg * Math.PI / 180) * d });
+  const resting = { dt: 1 / 30, steering: false, striking: false }, striking = { ...resting, striking: true };
+  assert.deepEqual(assist(me, [], striking), { slow: 1, turn: 0 });
+  assert.equal(assist(me, [at(15, 2)], resting).turn, 0, 'the view never moves by itself');
+  assert.ok(assist(me, [at(15, 2)], striking).turn > 0);
+  assert.ok(assist(me, [at(-15, 2)], striking).turn < 0);
+  assert.equal(assist(me, [at(120, 2)], striking).turn, 0, 'not behind him');
+  assert.equal(assist(me, [at(10, 9)], striking).turn, 0, 'not out of reach');
+  assert.ok(assist(me, [at(1, 4)], resting).slow < 0.7);
+  let yaw = 0;
+  for (let k = 0; k < 30; k++) yaw += assist({ ...me, yaw }, [at(14, 2)], striking).turn;
+  assert.ok(Math.abs(yaw - 14 * Math.PI / 180) < 1e-6, 'arrives without swinging past');
+});
+
+test('maps: the page gets the same ones as the host, and prepares each only once', async () => {
+  for (const seed of [3, 252]) {
+    const [level, again] = await Promise.all([prepareLevel(seed), prepareLevel(seed)]);
+    assert.equal(again, level);
+    assert.deepEqual(level, getLevel(seed));
+    assert.equal(pageLevel(seed), level);
+  }
+});
+
+test('index.html preloads exactly the modules the game imports', () => {
+  const root = fileURLToPath(new URL('../public/', import.meta.url)), found = new Set();
+  const walk = file => {
+    if (found.has(file)) return;
+    found.add(file);
+    assert.ok(existsSync(root + file), file);
+    for (const [, to] of readFileSync(root + file, 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g)) walk(path.posix.join(path.posix.dirname(file), to));
+  };
+  walk('js/main.js');
+  const listed = [...readFileSync(`${root}index.html`, 'utf8').matchAll(/rel="modulepreload" href="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(listed.sort(), [...found].sort());
 });
 
 test('with a wall right behind, the camera climbs over the head and keeps the character in view', () => {

@@ -1,15 +1,19 @@
-// Keyboard + mouse (pointer lock, falling back to drag-to-look), touch sticks and gamepad, merged into one state.
+// Keyboard + mouse (pointer lock, falling back to drag-to-look), touch and gamepad, merged into one state. On touch screens
+// one thumb walks with a stick that appears where it lands, every other finger looks around, also from on top of a button.
 import { clamp } from './shared/constants.js';
 
 const MAX_PITCH = 1.25;
 const KEYS = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r', ShiftLeft: 'sprint', ShiftRight: 'sprint', Space: 'jump', KeyC: 'crouch', KeyB: 'board' };
 const PRESS = { KeyE: 'interact', KeyQ: 'ability', KeyF: 'decoy', KeyR: 'slam', KeyV: 'view', Tab: 'scores', BracketLeft: 'prev', BracketRight: 'next', Enter: 'skip' };
+const STICK = { radius: 50, dead: 0.16, run: 0.97, walk: 0.85, edge: 70 };     // px from rest to full push; pushed all the way he runs, until it is let back below `walk`
+const LOOK = { slow: 0.0052, fast: 0.0135, from: 0.15, to: 1.5, up: 0.6 };   // radians per px, for a thumb that moves at `from` .. `to` px per ms
+const TAP_PX = 7;                                                            // a finger that presses a button may wobble this far
 const PAD_PRESS = { 2: 'interact', 3: 'ability', 4: 'slam', 5: 'decoy', 7: 'primary', 9: 'menu', 11: 'view', 14: 'prev', 15: 'next', 8: 'skip' };
 
 export class Input {
   constructor(canvas, settings) {
     this.canvas = canvas;
-    this.settings = settings;              // live object: { sensitivity, invert }
+    this.settings = settings;              // live object: { sensitivity, invert, lefty }
     this.enabled = false;                  // true only while a round is on screen and no dialog is open
     this.yaw = 0; this.pitch = 0;
     this.touch = matchMedia('(pointer: coarse)').matches;
@@ -22,7 +26,9 @@ export class Input {
     this.pad = { mx: 0, mz: 0, held: new Set(), buttons: [] };
     this.crouchToggle = false;
     this.handlers = new Map();
-    this.drag = null;
+    this.drag = null;                      // the mouse, where the pointer cannot be locked
+    this.looks = new Map();                // pointer id -> { x, y, at, slack } of every finger that turns the view
+    this.grip = 1;                         // slows thumbs down while they are on a target
     this.dragged = false;                  // has looked around by dragging
     this.bind();
   }
@@ -37,6 +43,8 @@ export class Input {
   }
   /** An on-screen button is held from now on, until this pointer is lifted anywhere. */
   holdWith(pointerId, name) { if (this.enabled) this.fingers.set(pointerId, name); }
+  /** A finger that landed on a button may go on to look around from there. */
+  lookWith(e) { if (this.enabled) this.looks.set(e.pointerId, { x: e.clientX, y: e.clientY, at: e.timeStamp, slack: TAP_PX }); }
   /** Hold or release jump / sprint / crouch / board (test hook). */
   hold(name, down) { this.scripted.held[down ? 'add' : 'delete'](name); }
   setMove(mx, mz) { this.scripted.mx = mx; this.scripted.mz = mz; }
@@ -57,13 +65,14 @@ export class Input {
   unlock() { if (this.locked) document.exitPointerLock?.(); }
 
   releaseAll() {
-    this.held.clear(); this.scripted.held.clear(); this.fingers.clear(); this.stick = null; this.drag = null; this.crouchToggle = false;
+    this.held.clear(); this.scripted.held.clear(); this.fingers.clear(); this.looks.clear(); this.stick = null; this.drag = null; this.crouchToggle = false;
     this.emit('stick', null);
   }
 
   /** Merged state for one frame, in the shape physics.stepActor expects, plus board. */
   read() {
-    const down = name => this.enabled && (this.held.has(name) || this.scripted.held.has(name) || this.pad.held.has(name) || [...this.fingers.values()].includes(name));
+    const { fingers } = this, touched = fingers.size ? new Set(fingers.values()) : fingers;
+    const down = name => this.enabled && (this.held.has(name) || this.scripted.held.has(name) || this.pad.held.has(name) || touched.has(name));
     let mx = 0, mz = 0;
     if (this.enabled) {
       mx = (this.held.has('r') - this.held.has('l')) + this.scripted.mx + this.pad.mx;
@@ -105,8 +114,12 @@ export class Input {
       if (KEYS[e.code] === 'crouch' && performance.now() - this.crouchDown < 260) this.crouchToggle = !this.wasToggled;
     });
     addEventListener('blur', () => this.releaseAll());
-    // on the window, because the button may be gone by the time the finger is lifted
-    for (const type of ['pointerup', 'pointercancel']) addEventListener(type, e => this.fingers.delete(e.pointerId), { capture: true });
+    // on the window, because a button may be gone by the time its finger moves or is lifted
+    addEventListener('pointermove', e => { const look = this.looks.get(e.pointerId); if (look && this.enabled) this.moveLook(look, e); });
+    for (const type of ['pointerup', 'pointercancel']) addEventListener(type, e => { this.fingers.delete(e.pointerId); this.looks.delete(e.pointerId); }, { capture: true });
+    // keeps iOS from zooming, showing its loupe or swiping back to the previous page; pointer events still arrive
+    canvas.addEventListener('touchstart', e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+    document.addEventListener('gesturestart', e => e.preventDefault());
     document.addEventListener('pointerlockchange', () => { if (this.locked) this.everLocked = true; else { this.held.clear(); this.emit('unlocked'); } });
     document.addEventListener('pointerlockerror', () => this.refused());
     canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -148,17 +161,28 @@ export class Input {
 
   touchDown(e) {
     try { this.canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
-    if (e.clientX < innerWidth * 0.45 && !this.stick) {
-      this.stick = { id: e.pointerId, ox: clamp(e.clientX, 72, innerWidth - 72), oy: clamp(e.clientY, 72, innerHeight - 72), x: 0, y: 0, run: false };
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight, side = this.settings.lefty ? w - e.clientX : e.clientX, inside = (v, size) => clamp(v, STICK.edge, size - STICK.edge);
+    if (side < w * 0.45 && !this.stick) {
+      this.stick = { id: e.pointerId, ox: inside(e.clientX, w), oy: inside(e.clientY, h), x: 0, y: 0, run: false };
       this.moveStick(e);
-    } else if (!this.drag) this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0, at: performance.now() };
+    } else this.looks.set(e.pointerId, { x: e.clientX, y: e.clientY, at: e.timeStamp, slack: 0 });
   }
 
   moveStick(e) {
-    const s = this.stick, dx = (e.clientX - s.ox) / 48, dy = (e.clientY - s.oy) / 48, len = Math.hypot(dx, dy);
-    const k = len < 0.16 ? 0 : 1 / Math.max(1, len);
-    s.x = dx * k; s.y = dy * k; s.run = len > 1.25;          // push past the rim to sprint
+    const s = this.stick, dx = (e.clientX - s.ox) / STICK.radius, dy = (e.clientY - s.oy) / STICK.radius, len = Math.hypot(dx, dy), k = len < STICK.dead ? 0 : 1 / Math.max(1, len);
+    s.x = dx * k; s.y = dy * k; s.run = len > (s.run ? STICK.walk : STICK.run);
+    if (len > 1.5) { s.ox += dx * (1 - 1.5 / len) * STICK.radius; s.oy += dy * (1 - 1.5 / len) * STICK.radius; }      // follows a thumb that wanders off, so turning back is quick
     this.emit('stick', s);
+  }
+
+  /** Slow movements aim, fast ones turn around. */
+  moveLook(look, e) {
+    const dx = e.clientX - look.x, dy = e.clientY - look.y, far = Math.hypot(dx, dy);
+    if (far < look.slack) return;
+    const speed = far / Math.max(4, e.timeStamp - look.at), k = look.slack ? 0 : clamp((speed - LOOK.from) / (LOOK.to - LOOK.from), 0, 1);
+    const gain = (LOOK.slow + (LOOK.fast - LOOK.slow) * k) * this.settings.sensitivity * this.grip;
+    Object.assign(look, { x: e.clientX, y: e.clientY, at: e.timeStamp, slack: 0 });
+    this.look(-dx * gain, -dy * gain * LOOK.up * (this.settings.invert ? -1 : 1));
   }
 
   /** Gamepad: call once per frame. Hosting frames may forbid it, in which case it simply stays silent. */

@@ -1,12 +1,13 @@
 // Procedural characters: Tung Tung Tung Sahur (seeker) and the pyjama kids (hiders). No assets.
 // Models face -Z at yaw 0. Limbs are solved with IK between joints and drawn as one InstancedMesh, so a
 // whole character is 11-12 draw calls (seeker, 2 more during the slam) or 6-8 (hider, 2 more while
-// boarding up) and limbs can never come apart.
+// boarding up) and limbs can never come apart. With the lean materials of quality 'low' a hider is one mesh whose
+// parts are moved in the vertex shader: 2 draw calls with the name tag.
 import { PLAYER_COLORS, SWING, SLAM, CALL, BOARD, clamp, angDiff } from '../shared/constants.js';
 import { applyLightGrid } from './lighting.js';
 import {
   TAU, clamp01, mix, smooth, easeOut, damp, gauss, hashString, acquire, release, idOf,
-  bake, lathe, bend, limbPlacer, gait, canvas, canvasTexture,
+  bake, fuse, lathe, bend, limbPlacer, gait, canvas, canvasTexture,
 } from './anim.js';
 
 /** Crisp text sprite. Dispose with sprite.userData.dispose(). */
@@ -31,17 +32,19 @@ export function createNameTag(THREE, text, color = '#ffffff') {
 /**
  * A character's materials. The opaque set is shared through `key`; fading or turning into a ghost swaps every
  * mesh to private transparent clones, so other characters are not affected.
+ * bones = { name of the material whose mesh is fused, matrices: Float32Array } for the lean materials.
  */
-function createSkin(key, define, opts) {
-  const patch = material => {
-    if (opts.patchMaterial) opts.patchMaterial(material);
+function createSkin(key, define, opts, bones = null) {
+  const patch = (material, name) => {
+    if (bones?.name === name) opts.lightGrid.lean(material, opts.lightGrid, { BONES: bones.matrices.length / 16 }, { uBones: { value: bones.matrices } });
+    else if (opts.patchMaterial) opts.patchMaterial(material);
     else if (opts.lightGrid) applyLightGrid(material, opts.lightGrid);
     return material;
   };
   const cacheKey = `${key}:${idOf(opts.lightGrid)}:${idOf(opts.patchMaterial)}`;
   const solid = acquire(cacheKey, () => {
     const set = define();
-    for (const name in set) patch(set[name]);
+    for (const name in set) patch(set[name], name);
     return set;
   });
   const bound = [];
@@ -54,8 +57,8 @@ function createSkin(key, define, opts) {
       if (next !== 'solid' && !faded) {
         faded = {};
         for (const name in solid) {
-          faded[name] = patch(solid[name].clone());        // clone() drops onBeforeCompile, so patch again
-          faded[name].transparent = true;
+          faded[name] = patch(solid[name].clone(), name);        // clone() drops onBeforeCompile, so patch again
+          faded[name].transparent = faded[name].forceSinglePass = true;        // two passes would look the shader up twice per frame
         }
       }
       if (next !== mode) {
@@ -346,9 +349,9 @@ function paintPlainWood() {
   return el;
 }
 
-function paintEye() {
-  const el = canvas(1024, 512), ctx = el.getContext('2d'), x = 768, y = 256, deg = 1024 / 360;
-  ctx.fillStyle = '#fffdf6'; ctx.fillRect(0, 0, 1024, 512);
+function paintEye(scale) {
+  const el = canvas(1024 * scale, 512 * scale), ctx = el.getContext('2d'), x = 768, y = 256, deg = 1024 / 360;
+  ctx.scale(scale, scale); ctx.fillStyle = '#fffdf6'; ctx.fillRect(0, 0, 1024, 512);
   const disc = (r, fill, dx = 0, dy = 0) => { ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x + dx * deg, y + dy * deg, r * deg, 0, TAU); ctx.fill(); };
   const rim = ctx.createRadialGradient(x, y, 45 * deg, x, y, 88 * deg);
   rim.addColorStop(0, 'rgba(226,170,140,0)'); rim.addColorStop(1, 'rgba(205,130,100,.75)');
@@ -460,14 +463,13 @@ function buildSeekerParts(THREE, detailed) {
     { g: new THREE.BoxGeometry(0.06, 0.3, 0.012), at: [-0.05, -0.16, 0.345], rot: [0.1, 0, -0.22], color: tie },
     { g: new THREE.BoxGeometry(0.055, 0.24, 0.012), at: [0.055, -0.13, 0.35], rot: [0.15, 0, 0.28], color: tieDark },
   ];
-  const logMap = canvasTexture(THREE, paintLog(false, detailed)), logBump = canvasTexture(THREE, paintLog(true, detailed), false);
-  logMap.wrapS = logBump.wrapS = THREE.RepeatWrapping;
+  const maps = { logMap: canvasTexture(THREE, paintLog(false, detailed), true, detailed ? 4 : 1), ...(detailed && { logBump: canvasTexture(THREE, paintLog(true, detailed), false, 4) }) };
+  for (const name in maps) maps[name].wrapS = THREE.RepeatWrapping;
   return {
     log: buildLog(THREE, detailed), eye: buildEye(THREE, n), lids: bake(THREE, lids), brow, blindfold: bake(THREE, cloth),
     limb: unitLimb(THREE, 0.1, 0.78, n(14), n(4)), fist: buildFist(THREE, to), hand: buildOpenHand(THREE, to),
     footL: buildFoot(THREE, to, -1), footR: buildFoot(THREE, to, 1), bat: buildBat(THREE, to),
-    logMap, logBump,
-    wood: canvasTexture(THREE, paintPlainWood()), eyeMap: canvasTexture(THREE, paintEye()),
+    ...maps, wood: canvasTexture(THREE, paintPlainWood()), eyeMap: canvasTexture(THREE, paintEye(detailed ? 1 : 0.5)),
   };
 }
 
@@ -550,6 +552,7 @@ void main() {
   gl_Position = projectionMatrix * mv;
 }`;
 const GLOW_FRAG = `
+precision mediump float;
 varying vec2 vUv; varying vec4 vTint;
 void main() {
   float g = max(0.0, 1.0 - length(vUv)), a = (g * g + pow(g, 7.0) * 1.5) * vTint.a;
@@ -591,7 +594,7 @@ export function createSeeker(THREE, opts = {}) {
 
   // The eye glow is animated on the material, so every seeker owns its set (unique key).
   const skin = createSkin(`seeker${idOf(group)}`, () => ({
-    log: new THREE.MeshStandardMaterial({ map: geo.logMap, bumpMap: geo.logBump, bumpScale: 2.2, roughness: 0.58 }),
+    log: new THREE.MeshStandardMaterial({ map: geo.logMap, bumpMap: geo.logBump ?? null, bumpScale: 2.2, roughness: 0.58 }),
     wood: new THREE.MeshStandardMaterial({ map: geo.wood, vertexColors: true, roughness: 0.62 }),
     limb: new THREE.MeshStandardMaterial({ map: geo.wood, color: LIMB_WOOD, roughness: 0.62 }),
     brow: new THREE.MeshStandardMaterial({ map: geo.wood, color: '#4a2811', roughness: 0.7 }),
@@ -635,7 +638,7 @@ export function createSeeker(THREE, opts = {}) {
   trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3).setUsage(THREE.DynamicDrawUsage));
   trailGeo.setAttribute('color', new THREE.BufferAttribute(trailCol, 4));
   trailGeo.setIndex(trailIdx);
-  const trailMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+  const trailMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending });
   const trail = new THREE.Mesh(trailGeo, trailMat);
   trail.frustumCulled = false; trail.visible = false;
   rig.add(trail);
@@ -927,6 +930,7 @@ const SKIN = ['#f0bf94', '#dca06f', '#b97849', '#8f5933'], HAIR = ['#1f1512', '#
 const KID = { hip: 0.3, shoulderX: 0.135, shoulderY: 0.27, arm: 0.135, leg: 0.123, ankle: 0.045, neck: 0.33, head: 0.19 };
 const HEAD_R = 0.25, KID_DETAIL = 0.6;
 const VARIANTS = { hat: ['peci', 'bun', 'nightcap'], outfit: ['sarong', 'pyjama'] };
+const EYE_GAIN = 1.3, BONE = { BODY: 0, HEAD: 1, EYES: 2, MOUTH: 3, TAIL: 4, LIMB: 5, MITT: 13, COUNT: 17 };        // order of the parts of a fused kid
 export const TAUNT_MS = 2000, CAUGHT_GHOST_MS = 1250;
 
 const shadeCss = (THREE, color, lightness, saturation = 0) => {
@@ -1094,40 +1098,51 @@ function pryAt(ms, out) {
 export function createHider(THREE, opts = {}) {
   let color = opts.color ?? PLAYER_COLORS[0], name = opts.name ?? '';
   const common = acquire('kid-common', () => buildKidCommon(THREE));
-  const skin = createSkin('kid', () => ({
-    kid: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }),
-    limb: new THREE.MeshStandardMaterial({ roughness: 0.85 }),
-    eye: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, color: new THREE.Color(1.3, 1.3, 1.3) }),
-  }), opts);
   const group = new THREE.Group(), rig = new THREE.Group(), torso = new THREE.Group(), head = new THREE.Group();
+  const bones = opts.lightGrid?.lean && !opts.patchMaterial ? { name: 'kid', matrices: new Float32Array(BONE.COUNT * 16) } : null;
+  const skin = createSkin(bones ? `kid${idOf(group)}` : 'kid', () => ({
+    kid: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), thing: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }),
+    limb: new THREE.MeshStandardMaterial({ roughness: 0.85 }), tail: new THREE.MeshStandardMaterial({ roughness: 0.85 }),        // limbs are instanced, the tail is not
+    eye: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, color: new THREE.Color(EYE_GAIN, EYE_GAIN, EYE_GAIN) }),
+  }), opts, bones);
   group.add(rig); rig.add(torso, head);
   torso.rotation.order = head.rotation.order = 'YXZ';
-  const make = partFactory(THREE, skin, 1.3), nothing = new THREE.BufferGeometry();
-  const body = make.mesh(nothing, 'kid', torso), skull = make.mesh(nothing, 'kid', head);
-  const eyes = make.mesh(common.eyes, 'eye', head, false), mouth = make.mesh(common.mouth, 'eye', head, false);
-  const limbs = make.instanced(common.limb, 'limb', 8, rig), mitts = make.instanced(common.blob, 'limb', 4, rig);
-  const tail = make.mesh(common.tail, 'limb', torso, false), stars = make.mesh(common.stars, 'eye', group, false);
-  const plank = make.mesh(common.plank, 'kid', rig), mallet = make.mesh(common.mallet, 'kid', rig);
+  const make = partFactory(THREE, skin, 1.3), nothing = new THREE.BufferGeometry(), local = new THREE.Matrix4(), bone = new THREE.Matrix4();
+  // with bones the parts only carry matrices, and `whole` is what gets drawn
+  const part = (...args) => (bones ? new THREE.Object3D() : make.mesh(...args)), parts = (first, ...args) => (bones ? { setMatrixAt: (i, m) => bone.multiplyMatrices(rig.matrix, m).toArray(bones.matrices, (first + i) * 16) } : make.instanced(...args));
+  const whole = bones && make.mesh(nothing, 'kid', group, false);
+  const body = part(nothing, 'kid', torso), skull = part(nothing, 'kid', head), eyes = part(common.eyes, 'eye', head, false), mouth = part(common.mouth, 'eye', head, false);
+  const limbs = parts(BONE.LIMB, common.limb, 'limb', 8, rig), mitts = parts(BONE.MITT, common.blob, 'limb', 4, rig);
+  const tail = part(common.tail, 'tail', torso, false), stars = make.mesh(common.stars, 'eye', group, false);
+  const plank = make.mesh(common.plank, 'thing', rig), mallet = make.mesh(common.mallet, 'thing', rig);
   tail.visible = stars.visible = plank.visible = mallet.visible = false;
   eyes.position.set(0, 0.02, -0.222);
 
   let lookKey = null;
   function dress() {
-    const key = `kid-look:${color}:${name}`;
+    const key = `kid-look:${color}:${name}:${!!bones}`;
     if (key === lookKey) return;
-    const look = lookFor(THREE, color, name), geo = acquire(key, () => ({ body: buildKidBody(THREE, look), head: buildKidHead(THREE, look) }));
+    const look = lookFor(THREE, color, name), sarong = look.outfit === 'sarong', fore = sarong ? look.skin : look.main, c = new THREE.Color();
+    // thighs match the garment, so a raised knee reads as cloth being pushed out
+    const limbColors = [look.main, fore, look.main, fore, ...[0, 1].flatMap(() => (sarong ? [look.deep, look.skin] : [look.main, look.pale]))], mittColors = [look.skin, look.skin, look.dark, look.dark];
+    const geo = acquire(key, () => {
+      const own = { body: buildKidBody(THREE, look), head: buildKidHead(THREE, look) };
+      if (!bones) return own;
+      const g = fuse(THREE, [{ g: own.body }, { g: own.head }, { g: common.eyes, gain: EYE_GAIN }, { g: common.mouth, gain: EYE_GAIN }, { g: common.tail }, ...limbColors.map(color => ({ g: common.limb, color })), ...mittColors.map(color => ({ g: common.blob, color }))]);
+      g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.65, 0), 1.3);
+      own.body.dispose(); own.head.dispose();
+      return { whole: g };
+    });
     undress();
     lookKey = key;
+    if (bones) { whole.geometry = geo.whole; return; }
     body.geometry = geo.body; skull.geometry = geo.head;
-    const sarong = look.outfit === 'sarong', fore = sarong ? look.skin : look.main, c = new THREE.Color();
-    // thighs match the garment, so a raised knee reads as cloth being pushed out
-    [look.main, fore, look.main, fore, ...[0, 1].flatMap(() => (sarong ? [look.deep, look.skin] : [look.main, look.pale]))]
-      .forEach((css, i) => limbs.setColorAt(i, c.set(css)));
-    [look.skin, look.skin, look.dark, look.dark].forEach((css, i) => mitts.setColorAt(i, c.set(css)));
+    limbColors.forEach((css, i) => limbs.setColorAt(i, c.set(css)));
+    mittColors.forEach((css, i) => mitts.setColorAt(i, c.set(css)));
     limbs.instanceColor.needsUpdate = mitts.instanceColor.needsUpdate = true;
   }
   function undress() {
-    if (lookKey) release(lookKey, geo => { geo.body.dispose(); geo.head.dispose(); });
+    if (lookKey) release(lookKey, geo => { for (const key in geo) geo[key].dispose(); });
     lookKey = null;
   }
   dress();
@@ -1141,6 +1156,13 @@ export function createHider(THREE, opts = {}) {
   let clock = seed, phase = 0, flyY = 0, lastY = null, vy = 0, lastYaw = null, turn = 0, land = 0, wasAir = false, gaze = 0, gazeIn = 1, open = 0.2, boardT = 0, prying = false;
   /** Blend a hand target (torso space); x is outwards from the body. */
   const reach = (i, k, x, y, z) => { const h = hands[i], side = i ? 1 : -1; h.set(mix(h.x, side * x, k), mix(h.y, y, k), mix(h.z, z, k)); };
+
+  /** Bone matrix of a part inside `parent` (a child of rig), or of the parent itself. */
+  function pin(i, parent, child = null) {
+    local.multiplyMatrices(rig.matrix, parent.matrix);
+    if (child) { child.updateMatrix(); local.multiply(child.visible ? child.matrix : zero); }
+    local.toArray(bones.matrices, i * 16);
+  }
 
   function update(dt, pose) {
     dt = Math.min(dt, 0.1);
@@ -1217,6 +1239,7 @@ export function createHider(THREE, opts = {}) {
       q.setFromEuler(rig.rotation);
       rig.position.set(0, flyY + 0.5, 0).sub(shoulder.set(0, 0.5, 0).applyQuaternion(q));
     }
+    if (bones) rig.updateMatrix();
     stars.visible = launched && caughtT > 60 && alpha > 0.05;
     if (stars.visible) {
       stars.position.set(0, flyY + 1.05, 0);
@@ -1301,7 +1324,7 @@ export function createHider(THREE, opts = {}) {
       size.set(0, -KID.ankle + 0.042, -0.028).applyQuaternion(q);
       mitts.setMatrixAt(2 + i, m.compose(size.add(foot), q, shoulder.set(0.058, 0.042, 0.088)));
     }
-    limbs.instanceMatrix.needsUpdate = mitts.instanceMatrix.needsUpdate = true;
+    if (!bones) limbs.instanceMatrix.needsUpdate = mitts.instanceMatrix.needsUpdate = true;
     tail.visible = ghost;
     if (ghost) tail.rotation.set(0.18 + 0.12 * Math.sin(clock * 2.6), 0, 0.14 * Math.sin(clock * 1.9));
 
@@ -1315,6 +1338,10 @@ export function createHider(THREE, opts = {}) {
     mouth.scale.set(mix(0.05, 0.06, open), mix(0.022, 0.064, open), 1);
     mouth.position.set(0, mix(-0.092, -0.076, open), -0.2415);
     mouth.rotation.x = 0.42;
+    if (!bones) return;
+    whole.visible = rig.visible;
+    head.updateMatrix();
+    pin(BONE.BODY, torso); pin(BONE.HEAD, head); pin(BONE.EYES, head, eyes); pin(BONE.MOUTH, head, mouth); pin(BONE.TAIL, torso, tail);
   }
 
   const character = finishCharacter(THREE, group, opts, 1.55, () => color, {

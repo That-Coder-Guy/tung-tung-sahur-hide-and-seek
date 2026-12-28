@@ -2,13 +2,16 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { CELL, GRID, WORLD, FLOOR, STRUCT, FENCE_H, HEDGE_H, PROPS } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
-import { rgb, Geo } from './world-geo.js';
+import { rgb, Geo, STRIDE } from './world-geo.js';
 import { slab, greedy } from './world-house.js';
 
 const N = GRID, S = STRUCT;
 export const WATER_Y = 0.13;
 
-/** Ground surface; the sway channel carries the grass -> path blend (see the GROUND shader branch). */
+/**
+ * Ground surface as { lawn, path }: two geometries over the same vertices, so that the shader that blends grass and path runs only
+ * where there is a path. The sway channel of the path carries that blend (see the GROUND shader branch).
+ */
 export function buildGround(level, survey) {
   const g = new Geo(16384), { floor } = level, A = [], grass = rgb('#6f9f55'), dry = rgb('#98a657'), mud = rgb('#4a5a48');
   const isAt = (x, z, kind) => x >= 0 && z >= 0 && x < N && z < N && floor[x + z * N] === kind;
@@ -39,7 +42,9 @@ export function buildGround(level, survey) {
   g.paint(grass.map(v => v * 0.8), LAYER.GRASS, 0);
   const W = WORLD, R = 90;
   for (const [x0, z0, x1, z1] of [[-R, -R, W + R, 0], [-R, W, W + R, W + R], [-R, 0, 0, W], [W, 0, W + R, W]]) slab(g, x0, z0, x1, z1, 0);
-  return g;
+  const buf = g.buffer(), lawn = [], path = [], blend = i => g.v[i * STRIDE + 12];
+  for (let t = 0; t < g.ni; t += 3) { const tri = g.idx.subarray(t, t + 3); (tri.some(blend) ? path : lawn).push(...tri); }
+  return { lawn: g.geometry(buf, lawn), path: path.length ? g.geometry(buf, path) : null };
 }
 
 const PLOT = 20;                 // cells per side of one culled chunk of grass

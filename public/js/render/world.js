@@ -1,11 +1,14 @@
 // The visible environment of one level: assembles house, yard, props, lamps, sky and lights into a few draw calls.
-//   buildWorld(THREE, level, quality) -> { group, update, setDamage, setBoards, doorPulse, spotShake, spotOpen, warmUp, detail, dispose, lightGrid, sky }
+//   buildWorld(THREE, level, quality) -> { group, update, setDamage, setBoards, doorPulse, spotShake, spotOpen, warmUp, warmUpAsync, detail, dispose, lightGrid, sky }
+//   buildWorldAsync(THREE, level, quality) -> a promise of the same, worked out in slices so that the page stays responsive
+// quality: 'high', or 'low' = the tier for phones: baked light only, the short shaders of lean.js, 128 pixel textures, simple geometry.
+// Characters and effects follow by themselves when they get the world's lightGrid and the same quality.
 import * as THREE from '../../vendor/three.module.min.js';
 import { CELL, WALL_H, DOOR_H, WORLD, rng } from '../shared/constants.js';
-import { LAYER as L } from './world-textures.js';
+import { LAYER as L, paintSurfaces } from './world-textures.js';
 import { Geo, STRIDE } from './world-geo.js';
 import { createMaterials, buildHalos } from './world-materials.js';
-import { bakeLightGrid, createNightLights } from './lighting.js';
+import { lightGridSteps, createNightLights } from './lighting.js';
 import { surveyLevel, buildFloors, buildWalls, buildWindows, buildDoorFrames, buildCeilings, buildRoof, buildWallArt, outerSide } from './world-house.js';
 import { buildGround, buildGrass, buildPond, buildFence, buildHedges } from './world-yard.js';
 import { planLamps, buildLamps } from './world-lamps.js';
@@ -15,14 +18,33 @@ import { buildRuins, buildRoofRuins } from './world-ruins.js';
 import { buildProps } from './props.js';
 import { createBoards } from './world-boards.js';
 import { createSky } from './world-sky.js';
+import { leanMaterial } from './lean.js';
+import { createSeeker, createHider } from './characters.js';
 
 const DOOR_OPEN = 1.6;         // radians
 const CHUNK = 10;              // metres per culled piece of the static world
+const SLICE_MS = 12;           // of building at a time in buildWorldAsync
 const BUDGET_MS = 2;           // per frame for debris that waits to be thrown, and for rebuilding broken edges
 
 export function buildWorld(_THREE, level, quality = 'high') {
+  for (const job = build(level, quality);;) { const { done, value } = job.next(); if (done) return value; }
+}
+/** onProgress(steps so far) is called between slices; there are about as many steps for every level. */
+export async function buildWorldAsync(_THREE, level, quality = 'high', onProgress = null) {
+  for (let job = build(level, quality), steps = 0;;) {
+    for (const end = performance.now() + SLICE_MS; performance.now() < end; steps++) { const { done, value } = job.next(); if (done) return value; }
+    onProgress?.(steps);
+    await new Promise(next => setTimeout(next));
+  }
+}
+
+function* build(level, quality) {
   const high = quality !== 'low', group = new THREE.Group(), time = { value: 0 }, rnd = rng(level.seed ^ 0x7a3f), owned = [];
-  const survey = surveyLevel(level), damage = createDamage(level), lamps = planLamps(level, survey, damage), lightGrid = bakeLightGrid(level, lamps);
+  const survey = surveyLevel(level), damage = createDamage(level), lamps = planLamps(level, survey, damage);
+  yield;
+  const lightGrid = yield* lightGridSteps(level, lamps);
+  if (!high) lightGrid.lean = leanMaterial;
+  yield* paintSurfaces(high ? 256 : 128);
   const mats = createMaterials(quality, lightGrid, time, damage);
   const halos = [], halo = (x, y, z, size, color, wander) => halos.push({ x, y, z, size, color, wander, tag: haloTag.tag }), haloTag = { tag: 0 };
   const mesh = (geometry, material, shadow = true) => {
@@ -35,10 +57,14 @@ export function buildWorld(_THREE, level, quality = 'high') {
 
   const solid = new Geo(131072, !high), glow = new Geo(8192, !high), glass = new Geo(1024), still = fn => { solid.cast = false; fn(); solid.cast = true; };
   damage.track(solid, glow, glass, haloTag);
+  yield;
   buildWalls(solid, level, survey, damage);
+  yield;
   buildCeilings(solid, level, damage);             // the shadow map holds faces that look away from the moon, so it is these that keep it out
+  yield;
   buildFence(solid, level, rnd);
   buildHedges(solid, level, damage, rnd);
+  yield;
   let water = null;
   still(() => {                                   // lies flat, stands indoors or is too small for its shadow to matter
     buildFloors(solid, level, survey);
@@ -48,8 +74,10 @@ export function buildWorld(_THREE, level, quality = 'high') {
     buildLamps(solid, glow, halo, level, survey, damage, lamps);
     water = buildPond(solid, level, rnd);
   });
-  const props = buildProps(level, { g: solid, glow, halo, damage, material: mats.surface, leafy: mats.leafy, shadows: high });
+  yield;
+  const props = buildProps(level, { g: solid, glow, halo, damage, material: mats.moving, leafy: mats.leaves, shadows: high });
   group.add(props.group);
+  yield;
 
   if (water) mesh(water, mats.water, false).renderOrder = 1;
   const ruinMesh = material => { const m = mesh(new Geo(1).build(), material); owned.pop(); m.visible = false; return m; };
@@ -59,6 +87,7 @@ export function buildWorld(_THREE, level, quality = 'high') {
     const material = b.shed ? mats.shedRoof : mats.roof;
     return { building: b, material, mesh: mesh(g.build(), material), ruin: ruinMesh(material) };
   });
+  yield;
   const chunks = solid.chunks(CHUNK).map(c => {
     const m = mesh(c.geometry, c.twoSided ? mats.leafy : mats.surface, c.casters > 0), chunk = { ...c, all: c.geometry.index.array.slice(), alive: Infinity, cast: c.casters };
     m.onBeforeShadow = () => c.geometry.setDrawRange(0, chunk.cast);
@@ -77,10 +106,15 @@ export function buildWorld(_THREE, level, quality = 'high') {
     }
     c.alive = n; c.cast = cast; c.geometry.setDrawRange(0, n); index.needsUpdate = true;
   }
-  mesh(buildGround(level, survey).build(), mats.ground, false).renderOrder = 2;       // after what stands on it, before the sky
+  yield;
+  const ground = buildGround(level, survey);
+  mesh(ground.lawn, mats.surface, false).renderOrder = 2;       // after what stands on it, before the sky
+  if (ground.path) mesh(ground.path, mats.ground, false).renderOrder = 2;
   if (glow.n) mesh(glow.build(), mats.glow, false);
   if (glass.n) mesh(glass.build(), mats.glass, false).renderOrder = 2;
+  yield;
   const grass = buildGrass(level, survey, mats.grass, quality, rnd);
+  yield;
   for (const m of grass.meshes) { m.receiveShadow = high; group.add(m); owned.push(m.geometry, m); }
 
   for (let i = 0; i < (high ? 34 : 14); i++) {    // fireflies over the lawn
@@ -90,16 +124,18 @@ export function buildWorld(_THREE, level, quality = 'high') {
   const halosMesh = buildHalos(halos, mats.halo);
   owned.push(halosMesh.geometry); group.add(halosMesh);
 
-  const doors = createDoors(level, survey, mats.surface, high);
+  const doors = createDoors(level, survey, mats.moving, high);
   group.add(doors.group);
-  const sky = createSky(level.seed, time), lights = createNightLights(quality);
+  yield;
+  const sky = createSky(level.seed, time, !high), lights = createNightLights(quality);
   group.add(sky.group, lights.group);
   props.update(0); doors.update(0, [], () => false);
   damage.seal();
+  yield;
 
   const paintOf = i => { for (const d of [1, -1, level.size, -level.size]) if (level.roomId[i + d] >= 0) return survey.roomPaint(level.roomId[i + d]).bands.at(-1)[2]; return survey.paint.wall; };
   const inShed = piece => !!survey.buildings[survey.comp[piece.cells[0]]]?.shed;
-  const debris = createDebris(mats.surface, { high, blocked: wallTest(level, damage), looks: {
+  const debris = createDebris(mats.moving, { high, blocked: wallTest(level, damage), looks: {
     propType: p => level.props[p.prop].type,
     wall: p => (inShed(p) ? [['#a4714d', '#80624c', '#b98d62'], 9, [], 0, 1] : [['#b8705a', '#a86350', '#c4826a', '#eadcc6', survey.paint.wall], 13, ['#efe3cf', paintOf(p.cells[0])], 5, 0.12]),
     window: p => [[inShed(p) ? '#a4714d' : survey.paint.wall, '#f3e6cf', '#b8705a'], 8, ['#cfe4ff', '#a9d4ff', survey.paint.shutter], 11, 0.5],
@@ -108,7 +144,7 @@ export function buildWorld(_THREE, level, quality = 'high') {
     roof: p => [[inShed(p) ? '#77808f' : survey.paint.roof, '#8d6a52', '#a97c58'], 7, [inShed(p) ? '#8b6547' : '#fbeedb', inShed(p) ? '#77808f' : survey.paint.roof], 4, 0.5],
   } });
   group.add(debris.group);
-  const boards = createBoards(level, survey, damage, mats.surface, debris, high);
+  const boards = createBoards(level, survey, damage, mats.moving, debris, high);
   group.add(boards.group);
   const ruin = ruinMesh(mats.surface);
   const spend = (ms, work) => { const end = performance.now() + ms; do if (work()) return true; while (performance.now() < end); return false; };      // true = finished
@@ -137,6 +173,38 @@ export function buildWorld(_THREE, level, quality = 'high') {
     if (silent) for (const id of change.broken) debris.burst(damage.pieces[id], null, { silent });
     else if (!change.healed) for (const [ids, chips] of [[change.broken, false], [change.cracked, true]]) for (const id of ids) waiting.push(() => debris.burst(damage.pieces[id], origin, { chips }));
     if (silent || change.healed) { for (const _ of rebuildRuins()); ruinJob = null; stale = false; chunks.forEach(trim); untrimmed = []; rebake(true); } else if (change.broken.length) { stale = true; relight = 0.5; }
+  }
+
+  // ---- shaders and buffers before they are needed ----
+  let extras = null, gone = false;
+  /** Sets up the two who stand in for all characters, in the solid or (alpha below 1) the see-through form of their materials. */
+  function dress(alpha) {
+    if (!extras) {
+      const opts = { lightGrid, quality, name: 'Tung' };
+      extras = { group: new THREE.Group(), cast: [createSeeker(THREE, opts), createHider(THREE, opts)] };
+      extras.group.add(...extras.cast.map(c => c.group));
+    }
+    for (const c of extras.cast) c.update(1 / 60, { x: 0, y: 0, z: 0, yaw: 0, alpha });
+  }
+  /** Draws everything there is (or in `only`), however hidden, far away or empty, into one pixel. */
+  function expose(renderer, scene, camera, only = scene) {
+    const seen = [], view = renderer.getViewport(new THREE.Vector4()), gl = renderer.getContext();
+    scene.add(extras.group);
+    const wanted = new Set(); only.traverse(o => wanted.add(o));
+    scene.traverse(o => {
+      seen.push([o, o.visible, o.frustumCulled, o.count, o.geometry?.instanceCount]);
+      o.visible = wanted.has(o) || !o.geometry; o.frustumCulled = false;
+      if (o.count === 0) o.count = 1;
+      if (o.geometry?.instanceCount === 0) o.geometry.instanceCount = 1;
+    });
+    renderer.setViewport(0, 0, 1, 1); renderer.render(scene, camera); renderer.setViewport(view);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));         // waits here instead of in the first real frame
+    for (const [o, visible, culled, count, instances] of seen) {
+      o.visible = visible; o.frustumCulled = culled;
+      if (count !== undefined) o.count = count;
+      if (instances !== undefined) o.geometry.instanceCount = instances;
+    }
+    extras.group.removeFromParent();
   }
 
   const roofOf = v => v && survey.comp[Math.floor(v.x / CELL) + Math.floor(v.z / CELL) * level.size];
@@ -169,16 +237,24 @@ export function buildWorld(_THREE, level, quality = 'high') {
       if (odd) shadow.needsUpdate = true;
     },
     /**
-     * Uploads every buffer and texture and links every shader, hidden and off-screen things included, by drawing one frame
-     * into a single pixel of the canvas. Call it behind the loading screen, after the group was added to the scene.
+     * Uploads every buffer and texture and links every shader, hidden and off-screen things included, by drawing two frames
+     * into a single pixel of the canvas. Call it behind the loading screen, after the group and the effects were added to the
+     * scene. One Sahur and one kid stay in memory from then on, never shown, so that nothing has to be prepared when the real
+     * ones appear, fade or are caught. After a lost WebGL context, call it again.
      */
     warmUp(renderer, scene, camera) {
-      const seen = [], view = renderer.getViewport(new THREE.Vector4());
-      group.traverse(o => { if (o.isMesh) { seen.push([o, o.visible, o.frustumCulled]); o.visible = true; o.frustumCulled = false; } });
-      renderer.setViewport(0, 0, 1, 1); renderer.render(scene, camera); renderer.setViewport(view);
-      const gl = renderer.getContext();
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));       // waits here instead of in the first real frame
-      for (const [o, visible, culled] of seen) { o.visible = visible; o.frustumCulled = culled; }
+      dress(1); expose(renderer, scene, camera);
+      dress(0.5); expose(renderer, scene, camera, extras.group);
+    },
+    /** The same, but the shaders are translated in the background where the browser can (Chrome, Safari). */
+    async warmUpAsync(renderer, scene, camera) {
+      for (const alpha of [1, 0.5]) {
+        dress(alpha);
+        scene.add(extras.group); const ready = renderer.compileAsync(scene, camera); extras.group.removeFromParent();
+        await ready;
+        if (gone) return;
+      }
+      this.warmUp(renderer, scene, camera);
     },
     /**
      * damage = Uint8Array of DAMAGE per piece (shared/breakables.js), origin = { x, z } the pieces fly away from.
@@ -192,7 +268,9 @@ export function buildWorld(_THREE, level, quality = 'high') {
     setBoards(next, origin = null) { if (next) waiting.push(...boards.set(next, origin)); },
     doorPulse: doors.pulse, spotShake: props.shake, spotOpen: props.open,
     dispose() {
+      gone = true;
       group.removeFromParent();
+      extras?.cast.forEach(c => c.dispose());
       for (const o of owned) o.dispose();
       for (const m of [ruin, ...roofs.map(r => r.ruin)]) m.geometry.dispose();
       props.dispose(); doors.dispose(); debris.dispose(); boards.dispose(); damage.dispose(); sky.dispose(); lights.dispose(); mats.dispose(); lightGrid.dispose();

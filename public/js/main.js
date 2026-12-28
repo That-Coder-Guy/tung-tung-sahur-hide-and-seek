@@ -1,29 +1,39 @@
 // Page logic around the game: loading, title menu, lobby, dialogs, preferences, and joining or leaving sessions.
 import { PLAYER_COLORS, SETTING_LIMITS, MAX_PLAYERS, PHASE } from './shared/constants.js';
 import { h, ICONS, SAHUR_FACE, kidFace } from './ui/icons.js';
-import { ROLE_TEXT } from './ui/copy.js';
+import { ROLE_TEXT, thumbs } from './ui/copy.js';
 import { Hud, keyList } from './hud.js';
 import { Input } from './input.js';
 import { AudioEngine } from './audio.js';
+import { Wake, buzz, canBuzz, canFill, isFull, toggleFull } from './ui/device.js';
+import { PageSim, prepareLevel } from './levels.js';
+import { nextSeed } from './shared/sim.js';
 
 const $ = id => document.getElementById(id);
-const PREFS_KEY = 'tung-sahur-prefs', TITLE_SEED = 7;
+const FONTS = 'https://fonts.googleapis.com/css2?family=Rammetto+One&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap';
+const PREFS_KEY = 'tung-sahur-prefs';
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const prefs = loadPrefs();
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* storage blocked: preferences last for this visit */ } };
 
 let game = null, session = null, backend = null, net = null, stopRooms = null, joining = false, slowService = false, lobbyKey = '';
+// houses that look good behind the title: made at the first try, a lamp close to Sahur and lit windows behind him
+const TITLE_SEEDS = [252, 145, 86, 141, 183, 119, 204, 154, 51, 172, 47, 223, 62, 164, 187, 69, 167, 175, 192, 38, 207, 163, 5, 74];
+let newSeed = TITLE_SEEDS[Math.floor(Math.random() * TITLE_SEEDS.length)];       // also the first house played in, if this page hosts
+prepareLevel(newSeed);                                           // starts while the rest of the game is still loading
 const canvas = $('view'), hudRoot = $('hud');
-const audio = new AudioEngine(prefs);
 const input = new Input(canvas, prefs);
+const audio = new AudioEngine(prefs, { light: input.touch });
+const wake = new Wake();
 const hud = new Hud(hudRoot, {
   press: name => input.press(name),
   hold: (pointerId, name) => input.holdWith(pointerId, name),
+  finger: e => { buzz('tap', prefs); input.lookWith(e); },
   menu: () => openPause(),
 });
 
 function loadPrefs() {
-  const base = { name: '', color: Math.floor(Math.random() * PLAYER_COLORS.length), sensitivity: 1, volume: 0.7, invert: false, quality: 'auto', tips: [] };
+  const base = { name: '', color: Math.floor(Math.random() * PLAYER_COLORS.length), sensitivity: 1, volume: 0.7, invert: false, quality: 'auto', lefty: false, buzz: true, tips: [] };
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
     for (const k of Object.keys(base)) if (typeof saved[k] === typeof base[k] && Array.isArray(saved[k]) === Array.isArray(base[k])) base[k] = saved[k];
@@ -42,6 +52,7 @@ function show(screen) {
   $('lobby').hidden = screen !== 'lobby';
   hudRoot.hidden = screen !== 'game';
   syncInput();
+  wake.want(screen !== 'title');
   if (screen !== 'game') { input.releaseAll(); input.unlock(); }
   if (screen === 'lobby') { showRules(false); $('btn-start').focus({ preventScroll: true }); }
 }
@@ -53,9 +64,11 @@ function syncInput() {
 }
 
 let loading = true;
-function setLoading(text, failed = false) {
+function setLoading(text, { failed = false, progress = null } = {}) {
   const box = $('loading');
   loading = !!text;
+  if (progress !== null) $('loading-bar').style.transform = `scaleX(${progress.toFixed(3)})`;
+  $('loading-bar').parentElement.hidden = progress === null || failed;
   box.classList.toggle('gone', !text);
   box.classList.toggle('failed', failed);
   if (text) { $('loading-text').textContent = failed ? 'The night is off' : text; $('loading-detail').textContent = failed ? text : ''; }
@@ -78,7 +91,7 @@ async function enter(mode, code) {
   audio.unlock(); audio.play('click');
   setLoading(mode === 'solo' ? 'Setting up practice' : code ? 'Joining the game' : 'Opening a new game');
   try {
-    const next = await net.createSession({ backend: mode === 'solo' ? { kind: 'none' } : backend, mode, code, name: playerName(), color: prefs.color, visible: () => document.visibilityState !== 'hidden' });
+    const next = await net.createSession({ backend: mode === 'solo' ? { kind: 'none' } : backend, mode, code, name: playerName(), color: prefs.color, seed: newSeed, SimClass: PageSim, visible: () => document.visibilityState !== 'hidden' });
     session = next;
     session.on('error', e => { leave(JOIN_ERRORS[e.code] ?? `The connection was closed (${e.message}).`); });
     await firstSnapshot(session);
@@ -111,6 +124,8 @@ function leave(message) {
   session = null;
   old?.leave();
   game.detach();
+  newSeed = nextSeed(game.loadedSeed);
+  prepareLevel(newSeed);
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
   setHash('');
   show('title');
@@ -264,23 +279,31 @@ function buildDialogs() {
       prefs[key] = value; savePrefs(); audio.play('click');
       buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i][0] === value)));
       if (key === 'quality') game?.applyQuality();
+      if (key === 'lefty') applyTouch();
+      if (key === 'buzz') buzz('catch', prefs);
     } }, text));
     return h('div.setting', {}, h('span', {}, label), h('div.seg', { role: 'group', 'aria-label': label }, ...buttons), hint && h('p', {}, hint));
   };
-  $('pause-body').append(
+  const touchOnly = el => { el.classList.add('touch-only'); return el; };
+  $('pause-body').append(...[
     slider('Volume', 'volume', 0, 1, 0.05, v => (v ? `${Math.round(v * 100)}%` : 'Off'), v => audio.setVolume(v)),
     slider('Look sensitivity', 'sensitivity', 0.3, 2.5, 0.1, v => `${v.toFixed(1)}x`),
     choice('Look up and down', 'invert', [[false, 'Normal'], [true, 'Inverted']]),
-    choice('Graphics', 'quality', [['auto', 'Automatic'], ['high', 'High'], ['low', 'Low']]));
+    touchOnly(choice('Action buttons', 'lefty', [[true, 'Left'], [false, 'Right']])),
+    canBuzz && touchOnly(choice('Vibration', 'buzz', [[true, 'On'], [false, 'Off']])),
+    choice('Graphics', 'quality', [['auto', 'Automatic'], ['high', 'High'], ['low', 'Low']]),
+    canFill() && h('button.plank.small', { type: 'button', id: 'btn-full', onclick: toggleFull }, 'Full screen'),
+  ].filter(Boolean));
+  for (const type of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(type, () => { $('btn-full').textContent = isFull() ? 'Leave full screen' : 'Full screen'; });
   $('btn-resume').addEventListener('click', () => { $('pause').close(); if (document.body.dataset.screen === 'game') input.lock(); });
   $('btn-leave').addEventListener('click', () => leave());
   $('btn-to-lobby').addEventListener('click', () => { session?.action('lobby'); $('pause').close(); });
 }
 
 function buildHow() {
-  const column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[2]) }, h('span', {}, role === 'seeker' ? 'As Sahur' : 'As a kid')), h('p', {}, ROLE_TEXT[role].goal), keyList(role, input.touch));
+  const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[2]) }, h('span', {}, role === 'seeker' ? 'As Sahur' : 'As a kid')), h('p', {}, ROLE_TEXT[role].goal), keyList(role, touch));
   $('how-body').replaceChildren(h('div.roles', {}, column('hider'), column('seeker')),
-    h('p.how-foot', {}, input.touch ? 'Left thumb moves, push the stick past its rim to run. Drag on the right to look around.' : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores.'));
+    h('p.how-foot', {}, touch ? `${hand.move} walks: put it down anywhere on that side, and push all the way to run. ${hand.look} looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores.'));
 }
 
 /** Practice games really pause. Online the night goes on without you. */
@@ -296,27 +319,57 @@ function openPause() {
   $('btn-to-lobby').hidden = !(inGame && S?.leaderId === session?.selfId);
   input.unlock();
   $('pause').showModal();
-  $('btn-resume').focus();
+  $('btn-resume').focus({ preventScroll: true });
   if (inGame) pauseSolo(true);
   syncInput();
 }
 
 // ---- start ----------------------------------------------------------------------------------------
 
-function applyTouch() { document.body.classList.toggle('touch', input.touch); hud.setTouch(input.touch); buildHow(); }
+/** false, or the hand the buttons are under: 'right' | 'left' */
+const touchHand = () => input.touch && (prefs.lefty ? 'left' : 'right');
+function applyTouch() {
+  document.body.classList.toggle('touch', input.touch); document.body.classList.toggle('lefty', prefs.lefty);
+  hud.setTouch(touchHand()); buildHow();
+}
+
+/** The on-screen keyboard covers the lower half of a phone: make room to scroll, and bring the field being typed in into view. */
+function watchKeyboard() {
+  const view = window.visualViewport;
+  if (!view) return;
+  view.addEventListener('resize', () => {
+    const covered = Math.max(0, innerHeight - view.height * view.scale), field = document.activeElement, open = covered > 100 && field?.tagName === 'INPUT';
+    document.body.style.setProperty('--keyboard', open ? `${Math.round(covered)}px` : '0px');
+    if (open) field.scrollIntoView({ block: 'center' }); else scrollTo(0, 0);          // iOS may leave the page shifted
+  });
+}
+
+/** Counts the files of the game that have arrived, 0..1. index.html lists all of them. */
+function watchDownload(show) {
+  const wanted = new Set([...document.querySelectorAll('link[rel=modulepreload]')].map(l => l.href)), count = () => { for (const e of performance.getEntriesByType('resource')) wanted.delete(e.name); return wanted.size; };
+  const all = wanted.size || 1, tell = () => show(1 - count() / all), seen = new PerformanceObserver(tell);
+  tell();
+  seen.observe({ type: 'resource' });
+  return () => seen.disconnect();
+}
 
 async function boot() {
+  document.head.append(h('link', { rel: 'stylesheet', href: FONTS }));                 // nothing waits for these
   buildTitle(); buildLobby(); buildDialogs(); applyTouch();
   input.on('touchmode', applyTouch);
   input.on('stick', s => hud.stick(s));
   // leaving pointer lock with Esc is how people ask for the menu
   input.on('unlocked', () => { if (document.body.dataset.screen === 'game' && input.enabled && document.hasFocus() && game?.phase !== PHASE.RESULTS) openPause(); });
-  for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true });
+  // a finger only counts as a gesture once it is lifted; iOS also stops the sound for phone calls until the next one
+  for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true, passive: true });
+  watchKeyboard();
   document.addEventListener('visibilitychange', () => {
     audio.suspend(document.hidden);
-    if (!document.hidden) return;
-    input.releaseAll();
-    if (session?.mode === 'solo' && document.body.dataset.screen === 'game') openPause();
+    if (document.hidden) {
+      input.releaseAll();
+      if (document.body.dataset.screen === 'game' && session?.mode === 'solo') openPause();
+    }
+    pauseSolo(document.hidden || (document.body.dataset.screen === 'game' && $('pause').open));
   });
 
   try {
@@ -324,16 +377,18 @@ async function boot() {
     if (!gl) throw Object.assign(new Error('no webgl'), { webgl: true });
     const info = gl.getExtension('WEBGL_debug_renderer_info'), gpu = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
     gl.getExtension('WEBGL_lose_context')?.loseContext();
+    const stop = watchDownload(k => setLoading('Waking the village', { progress: 0.1 + 0.5 * k }));
     const [{ Game }, session_] = await Promise.all([import('./game.js'), import('./net/session.js')]);
+    stop();
     net = session_;
     game = new Game({
       canvas, hud, audio, input, settings: prefs, saveSettings: savePrefs, gpu, reducedMotion, onMenu: openPause, onLoading: setLoading,
       onMode: phase => { if (session) show(phase === PHASE.LOBBY ? 'lobby' : 'game'); },
     });
-    await game.loadLevel(TITLE_SEED, 'Waking the village');
+    await game.loadLevel(newSeed, 'Waking the village', 0.6);
   } catch (err) {
     console.error(err);
-    setLoading(err.webgl ? 'Your browser could not start 3D graphics (WebGL 2). Turn on hardware acceleration or try another browser.' : 'Something went wrong while loading the game. Please reload the page.', true);
+    setLoading(err.webgl ? 'Your browser could not start 3D graphics (WebGL 2). Turn on hardware acceleration or try another browser.' : 'Something went wrong while loading the game. Please reload the page.', { failed: true });
     return;
   }
   setLoading(null);

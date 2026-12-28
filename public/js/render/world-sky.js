@@ -2,8 +2,12 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { WORLD, rng } from '../shared/constants.js';
 import { MOON_DIR, DAWN_DIR, NIGHT } from './lighting.js';
+import { TONE } from './lean.js';
+import { noise } from './world-textures.js';
 
-export function createSky(seed, time) {
+export const createSky = (seed, time, low) => (low ? leanSky(seed, time) : fullSky(seed, time));
+
+function fullSky(seed, time) {
   const group = new THREE.Group();
   // the disc hangs lower than the light comes from, so it is actually in view for a player on the ground
   const disc = new THREE.Vector3(MOON_DIR.x, 0.3, MOON_DIR.z).normalize();
@@ -45,14 +49,72 @@ void main() {
 }`,
   });
   const dome = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)), domeMat);
-  const town = skyline(seed);
+  const { pos, col } = skyline(seed), town = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: false }));
+  town.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); town.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   // drawn after everything solid: this costly shader runs only where the sky really shows
-  dome.frustumCulled = false; dome.renderOrder = 4; town.renderOrder = 3;
+  dome.frustumCulled = town.frustumCulled = false; dome.renderOrder = 4; town.renderOrder = 3;
   group.add(dome, town);
   return { group, dispose() { dome.geometry.dispose(); domeMat.dispose(); town.geometry.dispose(); town.material.dispose(); } };
 }
 
-/** Unlit silhouettes on a ring around the map: hills, village roofs, palms and one mosque in front of the dawn. */
+/**
+ * The sky for phones: the same picture worked out once per vertex, so a fragment only shows its colour. One mesh and one draw call
+ * for a dome, a finer patch around the moon, stars that still twinkle, and the village.
+ */
+function leanSky(seed, time) {
+  const at = [], color = [], star = [], index = [], rnd = rng(seed ^ 0x51a7), v = new THREE.Vector3(), c = [0, 0, 0];
+  const disc = new THREE.Vector3(MOON_DIR.x, 0.3, MOON_DIR.z).normalize(), mx = new THREE.Vector3(0, 1, 0).cross(disc).normalize(), my = disc.clone().cross(mx);
+  const push = (moon, glint = 0) => { skyColor(v, c, disc, moon); at.push(v.x, v.y, v.z); color.push(...c); star.push(glint, glint && phase, 0); return at.length / 3 - 1; };
+  let phase = 0;
+  const grid = (rows, columns, point) => {
+    const first = at.length / 3;
+    rows.forEach((r, j) => { for (let i = 0; i <= columns; i++) push(point(r, i / columns * Math.PI * 2, j)); });
+    for (let j = 0; j + 1 < rows.length; j++) for (let i = 0; i < columns; i++) { const a = first + j * (columns + 1) + i, b = a + columns + 1; index.push(a, b, a + 1, a + 1, b, b + 1); }
+  };
+  const heights = [-1, -0.12, -0.02];             // rows close together near the horizon, where the colours change fast
+  for (let i = 0; i <= 30; i++) heights.push(0.985 * (i / 30) ** 1.5);
+  grid([...heights, 1], 96, (y, a) => { const r = Math.sqrt(1 - y * y); v.set(Math.cos(a) * r, y, Math.sin(a) * r); return null; });
+  const spot = (r, a) => v.copy(disc).multiplyScalar(Math.cos(r)).addScaledVector(mx, Math.sin(r) * Math.cos(a)).addScaledVector(my, Math.sin(r) * Math.sin(a));
+  grid([0.0001, 0.018, 0.034, 0.05, 0.062, 0.0695, 0.0705, 0.078, 0.09, 0.106, 0.128, 0.155, 0.19, 0.24], 40, (r, a, j) => { spot(r, a); return j < 6 ? [r * Math.cos(a) / 0.07, r * Math.sin(a) / 0.07] : null; });
+  for (let i = 0; i < 520; i++) {
+    const y = 0.08 + 0.92 * rnd(), a = rnd() * Math.PI * 2, r = Math.sqrt(1 - y * y), size = 0.0034, centre = new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r), glint = rnd() ** 1.6 * 1.5;
+    if (centre.dot(disc) > 0.985) continue;
+    phase = rnd() * 6.283;
+    const side = new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)), up = side.clone().cross(centre);
+    v.copy(centre); const mid = push(null, glint * Math.min(1, y * 3) * (1 - 0.6 * dawn(v))), ring = [[1, 0], [0, 1], [-1, 0], [0, -1]].map(([p, q]) => { v.copy(centre).addScaledVector(side, p * size).addScaledVector(up, q * size); return push(null); });
+    ring.forEach((k, n) => index.push(mid, k, ring[(n + 1) % 4]));
+  }
+  const { pos, col } = skyline(seed);
+  for (let i = 0; i < pos.length; i += 3) { index.push(at.length / 3); at.push(pos[i], pos[i + 1], pos[i + 2]); color.push(col[i], col[i + 1], col[i + 2]); star.push(0, 0, 1); }
+  const geometry = new THREE.BufferGeometry(), group = new THREE.Group();
+  for (const [name, data, size] of [['position', at, 3], ['color', color, 3], ['aStar', star, 3]]) geometry.setAttribute(name, new THREE.Float32BufferAttribute(data, size));
+  geometry.setIndex(index);
+  const material = new THREE.ShaderMaterial({ depthWrite: true, fog: false, toneMapped: false, side: THREE.DoubleSide, uniforms: { uTime: time },
+    // aStar = brightness, phase, 0: position is a direction, infinitely far away / 1: a place in the world
+    vertexShader: `attribute vec3 color, aStar; uniform float uTime; varying vec3 vC;${TONE}
+void main() { vC = tone(color + aStar.x * (0.65 + 0.35 * sin(uTime * 2.0 + aStar.y)) * vec3(0.85, 0.9, 1.0)); gl_Position = projectionMatrix * viewMatrix * vec4(position, aStar.z); gl_Position.z = min(gl_Position.z, gl_Position.w); }`,
+    fragmentShader: 'precision mediump float; varying vec3 vC; void main() { gl_FragColor = vec4(vC, 1.0); }' });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.frustumCulled = false; mesh.renderOrder = 4; group.add(mesh);
+  return { group, dispose() { geometry.dispose(); material.dispose(); } };
+}
+const FOG = new THREE.Color(NIGHT.fog), step = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const dawn = d => Math.max(0, (d.x * DAWN_DIR.x + d.z * DAWN_DIR.z) / (Math.hypot(d.x, d.z) || 1)) ** 2.2;
+/** What the shader of the full sky does, without the stars and with wider clouds, which vertices can still follow. moon = [x, y] on its disc, or null beside it. */
+function skyColor(d, out, disc, moon) {
+  const h = Math.max(d.y, 0), glow = dawn(d), c = Math.max(d.dot(disc), 0), fade = step(-0.02, 0.26, d.y), high = step(0.12, 0.75, h);
+  const cu = d.x / (h + 0.22), cv = d.z / (h + 0.22), cloud = (u, v, seed) => noise(u / 64, v / 64, 64, 64, seed);
+  const veil = step(0.47, 0.78, cloud(cu * 1.5, cv * 2.6, 301) * 0.65 + cloud(cu * 2.8, cv * 4.6, 302) * 0.35) * step(0.02, 0.2, h) * 0.55;
+  const base = [[0.045, 0.008], [0.075, 0.014], [0.21, 0.065]], fog = [FOG.r, FOG.g, FOG.b], warm = [0.95 * 0.85, 0.27 * 0.85, 0.15 * 0.85], pink = [0.42 * 0.42, 0.14 * 0.42, 0.3 * 0.42], halo = [0.42, 0.55, 0.95], veiled = [[0.1, 0.4], [0.13, 0.13], [0.27, 0.1]];
+  for (let k = 0; k < 3; k++) {
+    let v = fog[k] * 1.25 * (1 - fade) + (base[k][0] * (1 - high) + base[k][1] * high) * fade;
+    v += glow * (warm[k] * Math.exp(-h * 9) + pink[k] * Math.exp(-h * 4)) + halo[k] * (c ** 40 * 0.16 + c ** 500 * 0.5);
+    if (moon) v = [1.25, 1.2, 1.02][k] * (0.78 + 0.22 * step(0.35, 0.6, cloud(moon[0] * 2.3 + 4, moon[1] * 2.3 + 4, 303))) * (1 - 0.25 * (moon[0] ** 2 + moon[1] ** 2));
+    out[k] = v * (1 - veil) + (veiled[k][0] + glow * veiled[k][1] + c ** 60 * 0.3) * veil;
+  }
+}
+
+/** Unlit silhouettes on a ring around the map: hills, village roofs, palms and one mosque in front of the dawn. Returns { pos, col } of its triangles. */
 function skyline(seed) {
   const pos = [], col = [], rnd = rng(seed ^ 0x9e37), C = WORLD / 2;
   const far = new THREE.Color('#33406f'), mid = new THREE.Color('#222c52'), near = new THREE.Color('#18203e'), lit = new THREE.Color('#ffb255');
@@ -87,11 +149,7 @@ function skyline(seed) {
   for (let i = 0; i <= 10; i++) { const a = -0.9 + i / 10 * 4.9; ring.push([a, 0.75]); }
   for (let i = 0; i < 10; i++) { const p = k => [Math.cos(ring[k][0]) * 0.85, 16.6 + Math.sin(ring[k][0]) * 0.85], q = k => [Math.cos(ring[k][0]) * 0.55 + 0.12, 16.6 + Math.sin(ring[k][0]) * 0.55 + 0.1]; shape(mosque, 82, [p(i), p(i + 1), q(i + 1), q(i)], moonlet); }
 
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: false }));
-  mesh.frustumCulled = false;
-  return mesh;
+  return { pos, col };
 }
 function palm(shape, a, r, c, rnd) {
   const h = 7 + rnd() * 4, lean = (rnd() - 0.5) * 2, x = 6 * (rnd() - 0.5);

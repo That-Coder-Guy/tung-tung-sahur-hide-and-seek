@@ -3,23 +3,26 @@ import * as THREE from '../vendor/three.module.min.js';
 import {
   PHASE, SWING, SPOT, DOOR, CALL, TAUNT, FINAL, SCORE, SLAM, BOARD, DAMAGE, INTERP_MS, CELL, GRID, PLAYER_COLORS, angDiff, clamp, fwd,
 } from './shared/constants.js';
-import { getLevel } from './shared/level.js';
 import { getBreakables, getOpenings } from './shared/breakables.js';
 import { makeWorld, createActor, stepActor, lineOfSight, raycast, floorAt } from './shared/physics.js';
 import { moveMods, nextSeed } from './shared/sim.js';
-import { buildWorld } from './render/world.js';
+import { buildWorldAsync } from './render/world.js';
 import { setupRenderer } from './render/lighting.js';
 import { createSeeker, createHider } from './render/characters.js';
 import { createFx } from './render/fx.js';
 import { CameraRig } from './camera.js';
 import { History } from './ui/history.js';
 import { findStage, lineUp } from './ui/stage.js';
-import { Governor, SCALES, guessQuality } from './ui/quality.js';
+import { Governor, Pacer, guessQuality, pixelRatio } from './ui/quality.js';
 import { Coach } from './ui/coach.js';
 import { Boarding, boardProgress, boardsAhead, findOpening } from './ui/boarding.js';
+import { assist } from './ui/aim.js';
+import { buzz, watchBattery } from './ui/device.js';
 import { SPOT_NAMES, TIPS } from './ui/copy.js';
+import { prepareLevel } from './levels.js';
 
-const STEP = 1 / 60;
+const STEP = 1 / 60, HUD_MS = 45;            // physics step; how often texts and buttons are brought up to date
+const BUILD_STEPS = 430;                      // of buildWorldAsync, for the loading bar
 const CORAL = '#ff7d5c', HONEY = '#ffc777', TEAL = '#7cc4b4';
 const CAUGHT_SHOW_MS = 2600;                 // how long a caught kid stays visible, and how long their own camera lingers
 const JUMP_CUE_MS = 650;                     // the jump prompt opens this long before the shock wave arrives (a jump clears it for 680 ms)
@@ -32,24 +35,31 @@ const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, hammer
 const nextPaint = () => new Promise(done => { requestAnimationFrame(() => setTimeout(done, 0)); setTimeout(done, 400); });
 
 export class Game {
-  /** settings is the live preferences object, saveSettings() stores it; gpu names the graphics chip; onLoading(text | null) shows or hides the loading screen; onMode(name) follows the phase. */
+  /** settings is the live preferences object, saveSettings() stores it; gpu names the graphics chip; onLoading(text | null, { progress: 0..1, failed }) shows or hides the loading screen; onMode(name) follows the phase. */
   constructor({ canvas, hud, audio, input, settings, saveSettings, gpu, reducedMotion, onLoading, onMode, onMenu }) {
     Object.assign(this, { canvas, hud, audio, input, settings, onLoading, onMode, onMenu });
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !input.touch, powerPreference: 'high-performance' });
+    this.renderer.debug.checkShaderErrors = !input.touch;     // asking for errors makes the page wait for the graphics driver
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(66, 1, 0.06, 140);
     this.scene.add(this.camera);
     this.rig = new CameraRig(this.camera, { reducedMotion });
     this.history = new History();
+    this.understudies = [];                  // a Sahur and a kid nobody sees: they keep the shaders and shapes of all others loaded
+    this.newChar = false;                    // one was made in this frame
     this.chars = new Map();                  // player id -> { char, key, x, y, z, speed, stride, bodyYaw }
     this.session = null;
     this.level = this.world = this.view = this.fx = this.stage = null;
     this.busy = false;                       // a level is being built
     const guess = guessQuality({ touch: input.touch, gpu, memory: navigator.deviceMemory, cores: navigator.hardwareConcurrency });
+    this.pixels = guess.pixels;
     this.autoLow = guess.low;                // what 'automatic' graphics currently means
     this.detail = 1;                         // of the scenery on high graphics, lowered before they are given up
     this.governor = new Governor(guess.step);
+    this.pacer = new Pacer(input.touch);
+    if (input.touch) { this.governor.restart(this.pacer.interval); watchBattery(low => { this.pacer.calm = low; }); }
     this.rebuild = false;                    // the scene no longer fits the quality setting
+    this.lost = this.revived = false;        // the system took the graphics away; they are back, but empty
     this.coach = new Coach(settings.tips, saveSettings);
     this.boarding = new Boarding((...action) => this.session.action(...action));
     this.point = new THREE.Vector3();
@@ -58,8 +68,10 @@ export class Game {
     audio.occluded = (a, b) => !!this.world && !lineOfSight(this.world, a, b);
     input.on('press', name => this.press(name));
     input.on('release', name => { if (name === 'scores') this.showScores = false; });
-    addEventListener('resize', () => this.resize());
+    canvas.addEventListener('webglcontextlost', () => this.loseGraphics());
+    canvas.addEventListener('webglcontextrestored', () => { clearTimeout(this.lostTimer); this.lost = false; this.revived = true; });
     this.resize();
+    new ResizeObserver(() => this.resize()).observe(canvas);           // unlike the resize event it also fires once a turned phone has settled
     this.lastFrame = performance.now();
     this.frame = this.frame.bind(this);
     requestAnimationFrame(this.frame);
@@ -87,6 +99,8 @@ export class Game {
     this.tauntAt = new Map(); this.decoysSeen = new Set();
     this.callShown = null; this.lastTick = 0; this.finalShown = false;
     this.showScores = false;
+    this.hudAt = 0; this.guides = []; this.waveFrom = null;            // see showHud and follow
+    this.waveBuzz = 0;
   }
 
   // ---- session + level --------------------------------------------------------------------
@@ -107,23 +121,26 @@ export class Game {
     this.camera.clearViewOffset();
   }
 
-  /** Builds level + scene for a seed. The page stays responsive between the heavy steps. */
-  async loadLevel(seed, text = 'Building a new house') {
+  /** Builds level + scene for a seed. The page stays responsive between the heavy steps; from..1 is how far the progress bar has to go. */
+  async loadLevel(seed, text = 'Building a new house', from = 0) {
     if (this.busy) return;
     this.busy = true;
-    this.onLoading(text);
+    const step = async k => { this.onLoading(text, { progress: from + (1 - from) * k }); await nextPaint(); };
     try {
-      await nextPaint();
-      const level = getLevel(seed);
-      await nextPaint();
+      await step(0);
+      const level = await prepareLevel(seed);
+      await step(0.3);
       this.clearChars();
+      for (const char of this.understudies) { this.scene.remove(char.group); char.dispose(); }
       this.fx?.dispose();
-      if (this.view) { this.scene.remove(this.view.group); this.view.dispose(); }
+      if (this.view) { this.scene.remove(this.view.group); this.view.dispose(); this.view = null; }
+      this.revived = false;
       setupRenderer(THREE, this.renderer, this.scene, this.quality);
-      this.view = buildWorld(THREE, level, this.quality);
-      this.scene.add(this.view.group);
-      this.fx = createFx(THREE, this.scene, { lightGrid: this.view.lightGrid, quality: this.quality });
-      this.view.detail = this.detail;
+      const view = await buildWorldAsync(THREE, level, this.quality, n => this.onLoading(text, { progress: from + (1 - from) * (0.3 + 0.4 * Math.min(1, n / BUILD_STEPS)) }));
+      this.scene.add(view.group);
+      this.fx = createFx(THREE, this.scene, { lightGrid: view.lightGrid, quality: this.quality });
+      view.detail = this.detail;
+      await step(0.7);
       this.level = level;
       this.world = makeWorld(level);
       this.pieces = getBreakables(level);
@@ -136,32 +153,50 @@ export class Game {
       this.loadedSeed = seed;
       this.loadedQuality = this.quality;
       this.rebuild = false;
-      this.view.warmUp(this.renderer, this.scene, this.camera);
-      await nextPaint();
+      this.view = view;
+      await step(0.8);
+      const extra = { lightGrid: view.lightGrid, quality: this.quality, name: '', color: PLAYER_COLORS[0] };
+      this.understudies = [createSeeker(THREE, extra), createHider(THREE, extra)];
+      for (const { group } of this.understudies) { group.visible = group.matrixWorldAutoUpdate = false; this.scene.add(group); }
+      await step(0.85);
+      await view.warmUpAsync(this.renderer, this.scene, this.camera);     // hidden things included
+      await step(1);
     } finally {
       this.busy = false;
+      this.pacer.retry();
       this.governor.settle();
       this.onLoading(null);
     }
   }
 
+  /** Phones do this when memory runs short or another app needs it. The picture normally comes back by itself. */
+  loseGraphics() {
+    this.lost = true;
+    this.onLoading('Getting the picture back');
+    this.lostTimer = setTimeout(() => this.onLoading('Your device took the graphics away and did not give them back. Please reload the page.', { failed: true }), 12000);
+  }
+
   get quality() { return this.settings.quality === 'auto' ? (this.autoLow ? 'low' : 'high') : this.settings.quality; }
   /** The player picked another graphics setting. */
-  applyQuality() { this.detail = this.view.detail = 1; this.rebuild = this.loadedQuality !== this.quality; this.resize(); }
+  applyQuality() { this.detail = 1; if (this.view) this.view.detail = 1; this.rebuild = this.loadedQuality !== this.quality; this.resize(); }
 
   // ---- frame ------------------------------------------------------------------------------
 
   frame(now) {
     requestAnimationFrame(this.frame);
+    this.pacer.resting = !this.actor || this.phase === PHASE.RESULTS;                   // menus, the lobby and the scores need no more than 30
+    if (!this.pacer.due(now)) return;
     const raw = now - this.lastFrame, dt = clamp(raw / 1000, 0.001, 0.15);
     this.lastFrame = now;
-    if (this.busy) return;
+    if (this.busy || this.lost) return;
     this.clock += dt * 1000;
+    this.newChar = false;
     this.input.pollGamepad(dt);
     const S = this.session?.snapshot ?? null;
-    const wantSeed = S ? S.seed : this.loadedSeed;
-    if (this.loadedSeed !== undefined && (wantSeed !== this.loadedSeed || (this.rebuild && this.loadedQuality !== this.quality))) {
-      this.loadLevel(wantSeed, wantSeed === this.loadedSeed ? 'Adjusting the graphics' : undefined).catch(err => this.onLoading(`This house could not be built (${err.message}). Please reload the page.`, true));
+    const wantSeed = S ? S.seed : this.loadedSeed, refit = this.revived || (this.rebuild && this.loadedQuality !== this.quality);
+    if (this.loadedSeed !== undefined && (wantSeed !== this.loadedSeed || refit)) {
+      this.loadLevel(wantSeed, wantSeed !== this.loadedSeed ? undefined : this.revived ? 'Getting the picture back' : 'Adjusting the graphics')
+        .catch(err => this.onLoading(`This house could not be built (${err.message}). Please reload the page.`, { failed: true }));
       return;
     }
     if (!this.view) return;
@@ -172,25 +207,36 @@ export class Game {
   }
 
   resize() {
-    const w = innerWidth || 1, h = innerHeight || 1, cap = this.quality === 'high' ? 1.75 : 1.25;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, cap) * SCALES[this.governor.step]);
+    const w = this.canvas.clientWidth || innerWidth || 1, h = this.canvas.clientHeight || innerHeight || 1, high = this.quality === 'high', { touch } = this.input;
+    Object.assign(this, { w, h });
+    this.renderer.setPixelRatio(pixelRatio({ w, h, high, touch, dpr: devicePixelRatio || 1, step: this.governor.step, pixels: this.pixels }));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
+    this.aimView();
     this.camera.updateProjectionMatrix();
+    this.hud.resize(w, h);
   }
 
-  /** Lowers the resolution while frames stay slow. When that is not enough, automatic graphics thin out the scenery, and after
-      that go to low: with the next house, or right away if the game is hardly playable. */
+  /** In portrait the thumbs cover the bottom of the picture, so everything is moved up a little. */
+  aimView() { const { w, h, camera } = this; if (this.input.touch && h > w) camera.setViewOffset(w, h, 0, h * 0.09, w, h); else camera.clearViewOffset(); }
+
+  /** Lowers the resolution while frames stay slow. When that is not enough, a phone draws fewer frames at full sharpness;
+      after that automatic graphics thin out the scenery, and then go to low: with the next house, or right away if the game
+      is hardly playable. */
   adapt(raw) {
-    const gov = this.governor;
-    if (raw > 400) return;                                       // tab switch or level load
+    const gov = this.governor, { pacer } = this;
+    if (raw > 400 || (pacer.touch && pacer.resting)) return;     // tab switch, level load, or slow on purpose
+    if (pacer.touch && Math.abs(gov.interval - pacer.interval) > 3) { gov.restart(pacer.interval); this.resize(); }
     if (gov.frame(raw)) this.resize();
-    if (!gov.exhausted || this.autoLow || this.settings.quality !== 'auto') return;
-    if (this.detail === 1 && gov.avg <= 45) {
+    if (!gov.exhausted) return;
+    if (pacer.slower()) return;
+    if (this.settings.quality !== 'auto') return;
+    if (this.detail === 1 && (gov.avg <= 45 || pacer.touch)) {
       this.detail = this.view.detail = 0.5;
       gov.exhausted = false;
       return;
     }
+    if (this.autoLow) return;
     this.autoLow = true;
     this.rebuild = gov.avg > 45;
     gov.exhausted = gov.frozen = false;
@@ -200,12 +246,13 @@ export class Game {
 
   /** The title shows Sahur alone; in the lobby everybody who joined lines up in front of him. */
   idle(S, dt) {
-    const { stage, camera } = this, t = this.clock, w = innerWidth, h = innerHeight;
+    const { stage, camera } = this, t = this.clock, { w, h } = this;
     const cast = [{ id: 'stage', role: 'seeker', name: '', color: 0, ...stage.sahur, y: 0 }];
     S?.players.forEach((p, i) => cast.push({ ...p, role: 'hider', y: 0, ...lineUp(stage, i, S.players.length) }));
     this.pruneChars(new Set(cast.map(c => c.id)));
     for (const c of cast) {
       const rec = this.char(c);
+      if (!rec) continue;
       if (rec.char.nameTag) rec.char.nameTag.visible = false;         // the player list next to it has the names
       const knocking = c.role === 'seeker' ? (t % 11000) - 6000 : -1;      // now and then he knocks on his own chest
       rec.char.update(dt, this.pose({ ...c, pitch: 0, speed: 0 }, { t: t + rec.phase, call: knocking > 0 && knocking < 1900 ? knocking : -1 }));
@@ -238,8 +285,8 @@ export class Game {
     if (S.phase === PHASE.LOBBY) { this.clearChars(); this.hud.reset(); this.fxReset(); this.actor = null; }
     if (S.phase === PHASE.HIDING) {
       hud.reset(); this.fxReset();
-      this.camera.clearViewOffset();
-      Object.assign(this, { pings: [], watch: null, finalShown: false, callShown: null, spawnYaw: true, lastTick: 0 });
+      this.aimView();
+      Object.assign(this, { pings: [], watch: null, finalShown: false, callShown: null, spawnYaw: true, lastTick: 0, hudAt: 0 });
       this.doorGuess.clear(); this.tauntAt.clear();
       this.swing = { at: 0, readyAt: 0 };
       this.slamAt = this.stunUntil = 0; this.charged = false; this.knocked = null; this.hasMoved = false;
@@ -247,7 +294,7 @@ export class Game {
     }
     if (S.phase === PHASE.SEEKING && !first) {
       hud.hideCard();
-      if (role === 'seeker') hud.banner('Go and find them', this.input.touch ? 'Left thumb walks, right thumb looks.' : 'W A S D to move, Shift to run.');
+      if (role === 'seeker') hud.banner('Go and find them', this.input.touch ? `${this.settings.lefty ? 'Right thumb walks, left' : 'Left thumb walks, right'} thumb looks.` : 'W A S D to move, Shift to run.');
       else if (role === 'hider') hud.banner('Sahur is coming', 'Stay quiet. Answer when he knocks.', { alarm: true });
       audio.play('tung', { gain: 0.9 }); audio.play('tung', { gain: 0.9, delay: 0.22 }); audio.play('tung', { gain: 1, delay: 0.44, pitch: 0.84 });
     }
@@ -255,10 +302,8 @@ export class Game {
       this.resultsAt = this.clock;
       const won = role === 'seeker' ? S.results?.winner === 'seeker' : role === 'hider' ? S.results?.winner === 'hiders' && me.status === 'alive' : true;
       audio.play(won ? 'win' : 'lose', { gain: 0.8, delay: 0.5 });
-      if (S.results && !S.results.final) {                       // get the next house ready while everyone reads the scores
-        setTimeout(() => { if (this.session && this.phaseKey === key) getLevel(nextSeed(S.seed)); }, 4000);
-      }
     }
+    prepareLevel(S.phase === PHASE.LOBBY || S.phase === PHASE.HIDING ? S.seed : nextSeed(S.seed));       // the next house is ready long before it is needed
     this.onMode(S.phase);
   }
 
@@ -291,7 +336,8 @@ export class Game {
     const danger = role === 'hider' && alive && S.phase === PHASE.SEEKING && seekerPos ? clamp(1 - (Math.hypot(seekerPos.x - me.x, seekerPos.z - me.z) - 2) / 12, 0, 1) : 0;
     this.audio.update({ outdoors: this.outdoors(focus) ? 1 : 0.15, danger, final, charge: role === 'seeker' && this.input.enabled ? me.ult : 0 });
     this.callBeats(S, t);
-    this.showHud(S, me, alive, t, danger, final, blind, seekerPos && me ? Math.hypot(seekerPos.x - me.x, seekerPos.z - me.z) : 99);
+    if (this.clock - this.hudAt > HUD_MS) { this.hudAt = this.clock; this.showHud(S, me, alive, t, danger, final, blind, seekerPos && me ? Math.hypot(seekerPos.x - me.x, seekerPos.z - me.z) : 99); }
+    this.follow(t);
   }
 
   syncDoors(S, t) {
@@ -345,7 +391,9 @@ export class Game {
       if (spot && spot.id !== this.lastSpot) { this.input.yaw = Math.atan2(-(spot.exit.x - spot.x), -(spot.exit.z - spot.z)); this.input.pitch = 0; }
       this.lastSpot = me.spot;
     }
-    const a = this.actor, input = this.input.read();
+    const a = this.actor;
+    if (this.input.touch) this.help(S, me, t, dt);
+    const input = this.input.read();
     if (role === 'hider') this.board(S, me, input, t);
     const mods = moveMods(S, { ...me, boardOp: this.boarding.job?.op ?? -1, swingAt: Math.max(me.swingAt, this.swing.at), slamAt: me.slamAt || this.slamAt }, t);
     if (me.slamAt || t - this.slamAt > 1000) this.slamAt = 0;
@@ -368,6 +416,17 @@ export class Game {
     this.session.send({ ep: this.ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: a.pitch, crouch: a.crouch, sprint: a.sprinting, air: !a.grounded, moving: a.moving && !mods.frozen });
   }
 
+  /** Aim assist, for thumbs only: kids Sahur can see make his view a little stickier, and draw the bat. */
+  help(S, me, t, dt) {
+    const { input } = this, off = me.role !== 'seeker' || S.phase !== PHASE.SEEKING || t < this.swing.at - 1;
+    if (off) { input.grip = 1; return; }
+    const eye = { x: this.actor.x, y: this.actor.y + 1.6, z: this.actor.z };
+    const kids = S.players.filter(p => p.role === 'hider' && p.status === 'alive' && p.spot < 0).map(p => this.chars.get(p.id)).filter(rec => rec?.char.group.visible && Math.hypot(rec.x - eye.x, rec.z - eye.z) < 8 && lineOfSight(this.world, eye, { x: rec.x, y: rec.y + 0.7, z: rec.z }));
+    const { slow, turn } = assist({ x: eye.x, z: eye.z, yaw: input.yaw }, kids, { dt, steering: !!input.stick || input.looks.size > 0, striking: t - this.swing.at < SWING.windupMs });
+    input.grip = slow;
+    input.yaw += turn;
+  }
+
   /** Holding B: nail up the door or window in reach, or pull its boards off. Whoever does that stands still. */
   board(S, me, input, t) {
     const a = this.actor, able = this.alive && S.phase !== PHASE.RESULTS && me.spot < 0 && t >= me.stunUntil;
@@ -375,7 +434,7 @@ export class Game {
     const what = this.boarding.step({ t, me, boards: S.boards, held: input.board, move: Math.hypot(input.mx, input.mz), rest: this.input.touch ? 0.6 : 0.3, able: able && (a.grounded || !!this.boarding.job), target: this.opening });
     const { job } = this.boarding, door = job ? this.openings[job.op].door : -1;
     if (what === 'start' && !job.pry && door >= 0 && this.world.doors[door] && !this.isBroken(this.doorPiece.get(door))) this.guessDoor(door, false);
-    if (what === 'knock') { this.audio.play('hammer', { gain: 0.8 }); this.rig.shake(0.05); }
+    if (what === 'knock') { this.audio.play('hammer', { gain: 0.8 }); this.rig.shake(0.05); buzz('knock', this.settings); }
     if (what === 'done') this.coach.learned('board');
   }
 
@@ -390,10 +449,13 @@ export class Game {
 
   // ---- characters --------------------------------------------------------------------------------
 
+  /** The figure of a player, or null: only one is made per frame, because that takes a moment. */
   char(p) {
     const key = `${p.role === 'seeker' ? 's' : `h${p.color}`}:${p.name}`;
     let rec = this.chars.get(p.id);
     if (rec?.key === key) return rec;
+    if (this.newChar) return null;
+    this.newChar = true;
     if (rec) this.dropChar(p.id);
     const opts = { lightGrid: this.view.lightGrid, quality: this.quality, name: p.name, color: PLAYER_COLORS[p.color] };
     const char = p.role === 'seeker' ? createSeeker(THREE, opts) : createHider(THREE, opts);
@@ -420,6 +482,7 @@ export class Game {
       if (!at) continue;
       if (p.role === 'seeker') seekerPos = at;
       const rec = this.char(p), caughtT = p.status === 'caught' ? t - p.caughtAt : -1;
+      if (!rec) continue;
       // Sahur's screen never contains hidden kids, nor anybody at all while he is counting.
       const show = p.status !== 'spectating' && at.spot < 0 && p.spot < 0 && caughtT < CAUGHT_SHOW_MS && !(blind && !mine);
       rec.char.group.visible = show;
@@ -552,6 +615,7 @@ export class Game {
     this.swing = { at: t, readyAt: t + SWING.cooldownMs };
     this.session.action('swing', this.input.yaw, t - INTERP_MS);
     this.audio.play('whoosh', { gain: 0.8 });
+    buzz('swing', this.settings);
     this.coach.learned('swing');
   }
 
@@ -617,13 +681,13 @@ export class Game {
     return left < 0 ? null : { beat: clamp(Math.floor((t - c.at) / CALL.beatMs) + 1, 1, CALL.beats), open: t >= opens, left: t >= opens ? left / CALL.answerWindowMs : 1 };
   }
 
-  /** The shock wave as this player will meet it: { from, arrives (ms from now), total } or null once it has passed or cannot reach. */
+  /** The shock wave as this player will meet it: { at (id), from, arrives (ms from now), total } or null once it has passed or cannot reach. */
   waveFor(S, me, t) {
     const seeker = S.players.find(p => p.role === 'seeker');
     if (me?.role !== 'hider' || !this.alive || !seeker?.slamAt) return null;
     const from = S.slam ?? seeker, d = Math.hypot(this.actor.x - from.x, this.actor.z - from.z), travel = d / SLAM.speed * 1000;
     const arrives = seeker.slamAt + SLAM.windupMs + travel - t;
-    return d > SLAM.radius + 0.5 || arrives < -120 ? null : { from, arrives, total: SLAM.windupMs + travel };
+    return d > SLAM.radius + 0.5 || arrives < -120 ? null : { at: seeker.slamAt, from, arrives, total: SLAM.windupMs + travel };
   }
 
   /** The big timed prompt: answer the call, jump the shock wave, or get up again. */
@@ -643,7 +707,7 @@ export class Game {
     if (!c) return;
     if (this.callShown && Math.abs(this.callShown.at - c.at) < 100) {
       const beat = Math.floor((t - c.at) / CALL.beatMs);
-      if (beat > this.callShown.beat && beat < CALL.beats) { this.callShown.beat = beat; this.fx.callWave(c.x, c.z, CALL.radius); if (me?.role === 'seeker') this.rig.shake(0.12); }
+      if (beat > this.callShown.beat && beat < CALL.beats) { this.callShown.beat = beat; this.fx.callWave(c.x, c.z, CALL.radius); if (me?.role === 'seeker') this.rig.shake(0.12); if (me?.role === 'seeker' || c.targets.includes(me?.id)) buzz('knock', this.settings); }
       const mine = me && c.targets.includes(me.id), verdict = c.answered.includes(me?.id) ? 'answered' : c.failed.includes(me?.id) ? 'failed' : null;
       if (mine && verdict && !this.callShown.verdict) {
         this.callShown.verdict = verdict;
@@ -699,6 +763,7 @@ export class Game {
         const d = Math.hypot(e.x - this.audio.ear.x, e.z - this.audio.ear.z);
         audio.play('boom', { at: own ? null : { x: e.x, y: 0.5, z: e.z }, range: 60, ref: 9, gain: 1.15 });
         this.rig.shake(clamp(1.3 - d / 24, 0.2, 1.3), clamp(0.75 - d / 30, 0.1, 0.7));
+        if (d < SLAM.radius * 1.5) buzz('wave', this.settings);
         break;
       }
       case 'break': case 'crack': {
@@ -706,7 +771,7 @@ export class Game {
         if (!b) break;
         // the last smack on the boards took the door along: that sound is already playing
         audio.play('smash', { at: { x: b.x, y: 1, z: b.z }, kind: b.kind, range: 26, gain: e.type === 'crack' ? 0.6 : S.events.some(q => q.type === 'boardHit' && this.openings[q.op]?.piece === b.id && e.t - q.t < 100) ? 0.4 : 1 });
-        if (own) this.rig.shake(e.type === 'crack' ? 0.15 : 0.3);
+        if (own) { this.rig.shake(e.type === 'crack' ? 0.15 : 0.3); buzz('smash', this.settings); }
         break;
       }
       case 'boardUp': case 'boardHit': case 'boardOff': {
@@ -715,14 +780,14 @@ export class Game {
         if (e.type === 'boardUp') { audio.play('hammer', { at, last: true, range: BOARD.noiseRadius * 2 }); break; }
         audio.play(e.type === 'boardOff' ? 'pry' : 'planks', { at, last: !e.left, range: e.type === 'boardOff' ? 14 : 28, gain: 1.1 });
         fx.planks(at.x, at.y, at.z);
-        if (own && e.type === 'boardHit') this.rig.shake(e.left ? 0.25 : 0.4);
+        if (own && e.type === 'boardHit') { this.rig.shake(e.left ? 0.25 : 0.4); buzz('smash', this.settings); }
         break;
       }
       case 'knock': {
         const hit = S.players.find(p => p.id === e.target), self = e.target === me?.id;
         if (!hit) break;
         audio.play('oof', { at: self ? null : { x: hit.x, y: 0.8, z: hit.z }, range: 22 });
-        if (self) { hud.flash('dizzy'); this.rig.shake(0.7); } else if (S.slam?.by === me?.id) { if (this.knocked) this.knocked.n++; fx.reveal(e.target, hit.x, 0.8, hit.z, SLAM.stunMs); }
+        if (self) { hud.flash('dizzy'); this.rig.shake(0.7); buzz('down', this.settings); } else if (S.slam?.by === me?.id) { if (this.knocked) this.knocked.n++; fx.reveal(e.target, hit.x, 0.8, hit.z, SLAM.stunMs); }
         break;
       }
       case 'dodge': if (own) { hud.banner('Dodged!', 'Now run!', { ms: 1300 }); audio.play('bell', { f: 784, gain: 0.8 }); } break;
@@ -769,9 +834,9 @@ export class Game {
     audio.play('crack', { at: mine ? null : { x: e.x, y: 1, z: e.z }, range: 40, ref: 4, gain: 1.2 });
     if (target) hud.feed(mine ? 'Sahur caught you' : `Sahur caught ${target.name}`, PLAYER_COLORS[target.color]);
     if (mine) {
-      hud.flash('caught'); this.rig.shake(1); audio.play('lose', { gain: 0.45, delay: 0.35 });
+      hud.flash('caught'); this.rig.shake(1); buzz('caught', this.settings); audio.play('lose', { gain: 0.45, delay: 0.35 });
       hud.banner('Sahur found you', 'You can watch the others now.', { alarm: true, ms: 2600, delay: 900 });   // after the comic burst
-    } else if (e.by === me?.id) { this.rig.shake(0.5); hud.banner(`Got ${target?.name ?? 'one'}!`, `+${SCORE.catch} points`, { ms: 1700, delay: 1000 }); }
+    } else if (e.by === me?.id) { this.rig.shake(0.5); buzz('catch', this.settings); hud.banner(`Got ${target?.name ?? 'one'}!`, `+${SCORE.catch} points`, { ms: 1700, delay: 1000 }); }
   }
 
   onNoise(e, me, own) {
@@ -807,7 +872,7 @@ export class Game {
     const active = alive && S.phase !== PHASE.RESULTS, { job } = this.boarding, hiding = active && role === 'hider', spot = hiding ? this.level.spots[me.spot] : null;
     if (final && !this.finalShown && left > FINAL.lastMs - 4000) hud.banner('Last 30 seconds', role === 'seeker' ? 'You are faster now. Finish it!' : active ? 'Sahur is faster and can sense you.' : 'Sahur is faster now.', { alarm: true, ms: 3000 });
     this.finalShown ||= final;
-    if (role === 'seeker' && active && me.ult >= 1 && !this.charged) { this.audio.play('charged', { gain: 0.8 }); hud.banner('Slam is ready', this.input.touch ? 'Tap the glowing bar near a hiding kid.' : 'Press R near a hiding kid.', { ms: 2600 }); }
+    if (role === 'seeker' && active && me.ult >= 1 && !this.charged) { this.audio.play('charged', { gain: 0.8 }); buzz('ready', this.settings); hud.banner('Slam is ready', this.input.touch ? 'Tap Slam near a hiding kid.' : 'Press R near a hiding kid.', { ms: 2600 }); }
     this.charged = role === 'seeker' && me.ult >= 1;
     if (this.knocked && t > this.knocked.until) {
       const { n } = this.knocked;
@@ -817,13 +882,12 @@ export class Game {
     // count the last seconds of either phase out loud
     const second = Math.ceil(left / 1000);
     if (S.phase !== PHASE.RESULTS && second <= 5 && second > 0 && second !== this.lastTick) { this.lastTick = second; this.audio.play('tung', { gain: 0.35, pitch: 1.5 }); }
-    this.pings = this.pings.filter(p => p.until > t);
-    const eye = this.camera.position, bearing = p => angDiff(this.rig.yaw, Math.atan2(-(p.x - eye.x), -(p.z - eye.z))), hiders = S.players.filter(p => p.role === 'hider'), kids = hiders.map(p => ({ color: p.color, caught: p.status !== 'alive', name: p.name }));
+    const hiders = S.players.filter(p => p.role === 'hider'), kids = hiders.map(p => ({ color: p.color, caught: p.status !== 'alive', name: p.name }));
     this.target = active && !spot && !blind ? this.findTarget(S, me, t) : null;
     const showBoard = S.phase === PHASE.RESULTS ? this.clock - this.resultsAt > RESULTS_DELAY_MS : this.showScores;
     const { status } = this.session, call = this.callFor(S, me, t), wave = this.waveFor(S, me, t), callout = active ? this.callout(me, call, wave, t) : null;
     if (hiding && (spot || job || (this.hasMoved && t - S.phaseStart > 5000))) hud.hideCard();       // read, or already doing it
-    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot) : [], tip = active && !blind && !callout ? this.coach.pick(this.tips(S, me, t, seeking, seekerDist), t) : null;
+    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot, callout?.press === 'jump' && callout.open) : [], crowded = this.input.touch && !!(this.target || this.opening), tip = active && !blind && !callout && !crowded ? this.coach.pick(this.tips(S, me, t, seeking, seekerDist), t) : null;
     hud.update({
       phase: S.phase, timed: true, left, total: Math.max(1, S.phaseEnd - S.phaseStart), final, round: S.round, rounds: S.rounds,
       me: { role, color: me?.color ?? 0 }, score: me?.score ?? 0, caught: me?.status === 'caught', kids,
@@ -833,13 +897,13 @@ export class Game {
       hints: active && !blind && !callout && !job ? this.hints(S, me, spot, tip, t - S.phaseStart) : [],
       work: active && job ? { k: boardProgress(job, t), text: job.pry ? 'Pulling the boards off' : `Boarding up the ${this.openings[job.op].kind}` } : null,
       slam: active && !blind && role === 'seeker' ? { charge: me.ult, ready: me.ult >= 1 && !me.slamAt && !this.slamAt, active: !!(this.slamAt || me.slamAt) && !(S.slam && t - S.slam.at > SLAM.recoverMs) } : null,
-      abilities, tip: tip && abilities.some(a => a.id === tip.id) ? tip : null, markers: hiding && !spot && !callout ? this.markers(S, me, t) : [],
+      abilities, tip: tip && abilities.some(a => a.id === tip.id) ? tip : null,
       callout, blindfold: blind && active ? second : null,
       watching: !active && S.phase !== PHASE.RESULTS && !(me?.status === 'caught' && t - me.caughtAt < CAUGHT_SHOW_MS) ? this.watching : null,
-      // what is ahead already has its ring in the world
-      pointers: this.pings.map(p => ({ id: p.id, kind: p.kind, color: p.color, alpha: clamp((p.until - t) / 500, 0, 1), angle: bearing(p) }))
-        .concat(wave && active ? { id: 'slam', kind: 'slam', color: CORAL, alpha: 1, angle: bearing(wave.from) } : []).filter(p => Math.abs(p.angle) > 0.5),
     });
+    this.guides = hiding && !spot && !callout ? this.nearSpots(S, me, t) : [];
+    this.waveFrom = wave && active ? wave.from : null;
+    if (callout?.kind === 'wave' && callout.open && this.waveBuzz !== wave.at) { this.waveBuzz = wave.at; buzz('ready', this.settings); }        // jump now
     const leader = S.leaderId === this.session.selfId;
     hud.board(showBoard ? {
       results: S.phase === PHASE.RESULTS ? S.results : null, selfId: this.session.selfId, caught: kids.filter(k => k.caught).length,
@@ -851,13 +915,12 @@ export class Game {
 
   /** The context hints above the stamina bar: at most two. press = what a tap on one does, hold = what holding it does. */
   hints(S, me, spot, tip, sincePhase) {
-    const { input, opening, target } = this, list = [me.role === 'seeker' ? this.smackHint(S) : null, this.hint(me, spot, tip, sincePhase)].filter(Boolean).slice(0, 1);
+    const { input, opening } = this, list = [me.role === 'seeker' ? this.smackHint(S) : null, this.hint(me, spot, tip, sincePhase)].filter(Boolean).slice(0, 1);
     if (!opening || spot || input.wantsClick) return list;
     const { kind } = opening.o;
     if (opening.blocked) return input.read().board && me.planks ? [{ key: null, text: opening.blocked === 'self' ? `Step out of the ${kind} first` : 'Somebody is in the way', press: null }] : list;
     if (!opening.pry && !me.planks) return list;
-    const rest = input.touch && target?.kind !== 'spot' ? [] : list;                 // little room, and the other buttons say it with their icons
-    return [...rest, { key: input.touch ? null : 'Hold B', text: `${input.touch ? 'Hold: ' : ''}${opening.pry ? 'Pull the boards off' : `Board up the ${kind} (${me.planks} left)`}`, hold: 'board' }];
+    return [...(input.touch ? [] : list), { key: input.touch ? null : 'Hold B', text: input.touch ? `Hold Planks: ${opening.pry ? 'pull the boards off' : `board up the ${kind}`}` : opening.pry ? 'Pull the boards off' : `Board up the ${kind} (${me.planks} left)`, hold: 'board' }];
   }
   /** Sahur in front of a boarded door or window. */
   smackHint(S) {
@@ -867,11 +930,12 @@ export class Game {
   hint(me, spot, tip, sincePhase) {
     const { input, target } = this, key = k => (input.touch ? null : k);
     if (input.wantsClick) return { key: 'Click', text: 'to look around', press: null };
+    if (input.touch && me.role === 'hider' && (spot || target)) return null;           // the big button says it
     if (spot) return { key: key('E'), text: 'Climb out', press: 'interact' };
     if (target?.kind === 'spot') return { key: key('E'), text: `Hide ${SPOT_NAMES[this.level.spots[target.id].type]}`, press: 'interact' };
     if (target?.kind === 'door') return { key: key('E'), text: this.world.doors[target.id] ? 'Close the door' : 'Open the door', press: 'interact' };
     if (tip?.id === 'look') return { key: null, text: tip.text, press: null };
-    if (!this.hasMoved && sincePhase > 4000 && !this.opening) return { key: key('W A S D'), text: input.touch ? 'Left thumb moves you' : 'Move', press: null };
+    if (!this.hasMoved && sincePhase > 4000 && !this.opening) return { key: key('W A S D'), text: input.touch ? `${this.settings.lefty ? 'Right' : 'Left'} thumb moves you` : 'Move', press: null };
     if (me.role !== 'hider') return null;
     const a = this.actor, [fx, fz] = fwd(input.yaw);
     const near = this.level.windows.some(w => { const dx = w.x - a.x, dz = w.z - a.z, d = Math.hypot(dx, dz); return d < 1.5 && (dx * fx + dz * fz) / (d || 1) > 0.6 && !this.openings.some(o => this.world.boards[o.index] && Math.hypot(o.x - w.x, o.z - w.z) < 1); });
@@ -895,35 +959,45 @@ export class Game {
     return list;
   }
 
-  /** Screen positions of the nearest free hiding places. */
-  markers(S, me, t) {
-    const [count, reach] = MARKERS[S.phase] ?? [0, 0], a = this.actor, taken = new Set(S.players.map(p => p.spot)), v = this.point;
+  /** The free hiding places worth pointing out, with their distance. */
+  nearSpots(S, me, t) {
+    const [count, reach] = MARKERS[S.phase] ?? [0, 0], a = this.actor, taken = new Set(S.players.map(p => p.spot));
     if (t < me.noSpotUntil) return [];
-    return this.level.spots.map(s => ({ s, d: Math.hypot(s.x - a.x, s.z - a.z) }))
-      .filter(({ s, d }) => d < reach && !taken.has(s.id) && !this.isBroken(this.spotPiece.get(s.id))).sort((p, q) => p.d - q.d).slice(0, count)
-      .flatMap(({ s, d }) => {
-        v.set(s.x, s.box.y1 + 0.35, s.z).project(this.camera);
-        if (v.z > 1 || Math.abs(v.x) > 0.96 || Math.abs(v.y) > 0.9) return [];
-        const x = (v.x + 1) / 2 * innerWidth, y = (1 - v.y) / 2 * innerHeight;
-        if (y < 170 && Math.abs(x - innerWidth / 2) < 140) return [];                // that is where the clock is
-        return { x, y, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
-      });
+    return this.level.spots.map(s => ({ s, d: Math.hypot(s.x - a.x, s.z - a.z), reach }))
+      .filter(({ s, d }) => d < reach && !taken.has(s.id) && !this.isBroken(this.spotPiece.get(s.id))).sort((p, q) => p.d - q.d).slice(0, count);
   }
 
-  abilities(S, me, t, seeking, spot) {
-    const cool = (readyAt, total) => ({ ready: clamp(1 - (readyAt - t) / total, 0, 1), left: readyAt - t }), always = { ready: 1, left: 0 };
+  /** On every frame: whatever on the screen is tied to a place in the world. */
+  follow(t) {
+    const { w, h, point: v } = this, eye = this.camera.position, bearing = p => angDiff(this.rig.yaw, Math.atan2(-(p.x - eye.x), -(p.z - eye.z)));
+    this.hud.updateMarkers(this.guides.flatMap(({ s, d, reach }) => {
+      v.set(s.x, s.box.y1 + 0.35, s.z).project(this.camera);
+      if (v.z > 1 || Math.abs(v.x) > 0.96 || Math.abs(v.y) > 0.9) return [];
+      const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
+      if (y < 170 && Math.abs(x - w / 2) < 140) return [];                           // that is where the clock is
+      return { x, y, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
+    }));
+    if (this.pings.some(p => p.until <= t)) this.pings = this.pings.filter(p => p.until > t);
+    const pointers = this.pings.map(p => ({ id: p.id, kind: p.kind, color: p.color, alpha: clamp((p.until - t) / 500, 0, 1), angle: bearing(p) }));
+    if (this.waveFrom) pointers.push({ id: 'slam', kind: 'slam', color: CORAL, alpha: 1, angle: bearing(this.waveFrom) });
+    this.hud.updatePointers(pointers.filter(p => Math.abs(p.angle) > 0.5));           // what is ahead already has its ring in the world
+  }
+
+  /** jump = now is the moment to do so. */
+  abilities(S, me, t, seeking, spot, jump) {
+    const cool = (readyAt, total) => ({ ready: clamp(1 - (readyAt - t) / total, 0, 1), left: readyAt - t }), always = { ready: 1, left: 0 }, { touch } = this.input;
     if (me.role === 'seeker') return [
-      { id: 'swing', slot: 'primary', icon: 'bat', label: 'Swing', key: 'Click', press: 'primary', ...cool(Math.max(me.swingReadyAt, this.swing.readyAt), SWING.cooldownMs) },
-      { id: 'call', slot: 's1', icon: 'call', label: 'Knock', key: 'Q', press: 'ability', ...cool(me.callReadyAt, CALL.cooldownMs) },
-      { id: 'slam', slot: 's2', icon: 'slam', label: 'Slam', key: 'R', press: 'slam', ready: me.ult, left: 0, charged: me.ult >= 1 && !me.slamAt },
+      { id: 'swing', slot: 'primary', icon: 'bat', label: touch ? 'Bat' : 'Swing', key: 'Click', press: 'primary', ...cool(Math.max(me.swingReadyAt, this.swing.readyAt), SWING.cooldownMs) },
+      { id: 'call', slot: 's4', icon: 'call', label: 'Knock', key: 'Q', press: 'ability', ...cool(me.callReadyAt, CALL.cooldownMs) },
+      { id: 'slam', slot: 's5', icon: 'slam', label: 'Slam', key: 'R', press: 'slam', ready: me.ult, left: 0, charged: me.ult >= 1 && !me.slamAt },
       { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', press: 'jump', touchOnly: true, ...always },
     ];
-    const { job } = this.boarding, useIcon = spot ? 'exit' : this.target?.kind === 'door' ? 'door' : 'hide';
+    const { job } = this.boarding, door = this.target?.kind === 'door', use = spot ? ['exit', 'Get out'] : door ? ['door', this.world.doors[this.target.id] ? 'Close' : 'Open'] : ['hide', 'Hide'];
     return [
-      { id: 'use', slot: 'primary', icon: useIcon, label: 'Use', press: 'interact', touchOnly: true, idle: !spot && !this.target, ...always },
-      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', key: 'Space', press: 'jump', used: !!spot, ...always },
+      { id: 'use', slot: 'primary', icon: use[0], label: use[1], press: 'interact', touchOnly: true, idle: !spot && !this.target, ...always },
+      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', key: 'Space', press: 'jump', used: !!spot, charged: jump, ...always },
       { id: 'crouch', slot: 's4', icon: 'crouch', label: 'Sneak', key: 'C', press: 'crouch', used: !!spot, on: !spot && this.actor.crouch, ...always },
-      { id: 'board', slot: 's5', icon: 'planks', label: 'Board up', key: 'B', hold: 'board', count: me.planks, used: !!spot || !(me.planks || this.opening?.pry), on: !!job, ready: job ? boardProgress(job, t) : 1, left: 0 },
+      { id: 'board', slot: 's5', icon: 'planks', label: touch ? 'Planks' : 'Board up', key: 'B', hold: 'board', count: me.planks, used: !!spot || !(me.planks || this.opening?.pry), on: !!job, idle: !this.opening || !!this.opening.blocked, ready: job ? boardProgress(job, t) : 1, left: 0 },
       { id: 'taunt', slot: 's1', icon: 'taunt', label: 'Taunt', key: 'Q', press: 'ability', used: !seeking, ...cool(me.tauntReadyAt, TAUNT.cooldownMs) },
       { id: 'decoy', slot: 's2', icon: 'clock', label: 'Alarm', key: 'F', press: 'decoy', used: !seeking || me.decoys < 1 || !!spot, ...always },
     ];

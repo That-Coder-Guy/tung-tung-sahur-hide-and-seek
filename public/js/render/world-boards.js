@@ -116,14 +116,16 @@ export function createBoards(level, survey, damage, material, debris, high) {
     update(dt, building = []) {
       healing = false;
       for (const o of ops) {
-        const share = building.find(b => b[0] === o.index)?.[1], target = share === undefined ? (o.left ? FACE_PLANKS : 0) : clamp(Math.floor((share - 0.15) * FACE_PLANKS / 0.8), 0, FACE_PLANKS);
+        let share;
+        for (const b of building) if (b[0] === o.index) share = b[1];
+        const target = share === undefined ? (o.left ? FACE_PLANKS : 0) : clamp(Math.floor((share - 0.15) * FACE_PLANKS / 0.8), 0, FACE_PLANKS);
         o.busy = share !== undefined;
         for (let i = 0, free = true; i < FACE_PLANKS; i++) {       // one after the other
           if (i >= target) { if (o.shown[i]) { o.shown[i] = 0; dirty = true; shed(o, o.planks.filter(p => p.i === i), null); } continue; }
           if (free && o.shown[i] < 1) { o.shown[i] = Math.min(1, o.shown[i] + dt / LANDING); dirty = true; }
           free = o.shown[i] === 1;
         }
-        if (o.hit < SETTLE) { o.hit += dt; dirty = true; } else o.hit = Infinity;
+        if (o.hit < SETTLE) { o.hit += dt; dirty = true; }
       }
       if (dirty) { draw(); dirty = false; }
     },

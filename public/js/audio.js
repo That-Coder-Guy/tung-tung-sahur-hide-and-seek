@@ -3,27 +3,34 @@
 import { FLOOR, clamp } from './shared/constants.js';
 
 const REF = 2.2;                                             // metres at which a sound has full level
+const MOOD_S = 0.1;                                          // how often the continuous layers follow the game
 
 export class AudioEngine {
-  constructor(settings) {
+  /** light: a phone, which gets fewer sounds at once and a larger buffer */
+  constructor(settings, { light = false } = {}) {
     this.settings = settings;                                // live object: { volume }
+    this.light = light;
+    this.maxSources = light ? 44 : 120;
     this.ctx = null;
+    this.asleep = false;
     this.ear = { x: 0, y: 1.5, z: 0, yaw: 0 };
     this.occluded = () => false;                             // (from, to) => bool, set by the game
-    this.nextHeart = this.nextPulse = this.nextCricket = 0;
     this.pulseStep = 0;
   }
 
-  /** Call from a click or key press. Safe to call repeatedly. */
+  /** Call from a click, tap or key press. Safe to call repeatedly. Also gets the sound back after a phone call. */
   unlock() {
+    if (this.asleep) return;
     try {
-      if (!this.ctx) this.build(new (window.AudioContext ?? window.webkitAudioContext)({ latencyHint: 'interactive' }));
+      if (!this.ctx) this.build(new (window.AudioContext ?? window.webkitAudioContext)({ latencyHint: this.light ? 'balanced' : 'interactive' }));
       if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     } catch { this.ctx = null; }                              // no audio device: the game stays silent
   }
 
   build(ctx) {
     this.ctx = ctx;
+    this.nextMood = this.nextHeart = this.nextPulse = this.nextCricket = 0;      // in the time of this context
+    this.ends = [];                                          // when each running oscillator or noise stops
     const squash = new DynamicsCompressorNode(ctx, { threshold: -14, ratio: 5, attack: 0.003, release: 0.18 });
     this.master = new GainNode(ctx, { gain: this.settings.volume });
     this.master.connect(squash).connect(ctx.destination);
@@ -50,23 +57,42 @@ export class AudioEngine {
   }
 
   setVolume(v) { this.settings.volume = v; if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
-  suspend(yes) { if (this.ctx) (yes ? this.ctx.suspend() : this.ctx.resume()).catch(() => {}); }
+  /** The page went out of sight, or came back. */
+  suspend(yes) {
+    const { ctx } = this;
+    this.asleep = yes;
+    if (!ctx) return;
+    (yes ? ctx.suspend() : ctx.resume()).catch(() => {});
+    if (yes) return;
+    // iOS sometimes brings a context back that claims to run while its clock stands still: the next tap builds a new one
+    setTimeout(() => {
+      const t = ctx.currentTime;
+      setTimeout(() => { if (!this.asleep && this.ctx === ctx && ctx.state === 'running' && ctx.currentTime === t) { ctx.close().catch(() => {}); this.ctx = null; } }, 300);
+    }, 700);
+  }
+
+  /** Whether one more sound of this loudness (0..1) fits. The quieter ones give way first. */
+  hasRoom(level) {
+    const now = this.ctx.currentTime;
+    this.ends = this.ends.filter(end => end > now);
+    return this.ends.length < this.maxSources * (level > 0.5 ? 1.6 : level > 0.15 ? 1 : 0.6);
+  }
 
   /** Play a recipe. With at:{x,y,z} it is positional: full level up to `ref` metres, silent at `range`. */
   play(name, { at, gain = 1, range = 22, ref = REF, delay = 0, ...opts } = {}) {
     if (!this.ctx || this.ctx.state !== 'running') return;
-    const t = this.ctx.currentTime + 0.005 + Math.max(0, delay), out = new GainNode(this.ctx, { gain });
-    let tail = out;
+    let level = gain, place = null;
     if (at) {
       const dx = at.x - this.ear.x, dz = at.z - this.ear.z, dist = Math.hypot(dx, dz, (at.y ?? 1) - this.ear.y);
       if (dist > range) return;
       const fade = (ref / Math.max(ref, dist)) * (1 - dist / range) ** 0.6, muffled = dist > 1.2 && this.occluded(this.ear, { x: at.x, y: at.y ?? 1, z: at.z });
-      out.gain.value = gain * fade * (muffled ? 0.7 : 1);
+      level = gain * fade * (muffled ? 0.7 : 1);
       const side = dist < 0.3 ? 0 : (dx * Math.cos(this.ear.yaw) - dz * Math.sin(this.ear.yaw)) / dist;
-      const tone = new BiquadFilterNode(this.ctx, { type: 'lowpass', frequency: muffled ? 750 : clamp(16000 - dist * 420, 3000, 16000) });
-      tail = out.connect(tone).connect(new StereoPannerNode(this.ctx, { pan: clamp(side * 0.85, -1, 1) }));
+      place = { frequency: muffled ? 750 : clamp(16000 - dist * 420, 3000, 16000), pan: clamp(side * 0.85, -1, 1) };
     }
-    tail.connect(this.sfx);
+    if (!this.hasRoom(level)) return;
+    const t = this.ctx.currentTime + 0.005 + Math.max(0, delay), out = new GainNode(this.ctx, { gain: level });
+    (place ? out.connect(new BiquadFilterNode(this.ctx, { type: 'lowpass', frequency: place.frequency })).connect(new StereoPannerNode(this.ctx, { pan: place.pan })) : out).connect(this.sfx);
     RECIPES[name](this, out, t, opts);
   }
 
@@ -76,7 +102,7 @@ export class AudioEngine {
     const o = new OscillatorNode(this.ctx, { type, frequency: f }), g = new GainNode(this.ctx, { gain: 0 });
     if (f2 !== f) { o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f2, t + glide); }
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.02);
+    o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.02); this.ends.push(t + dur);
     return { o, g };
   }
   /** Filtered noise burst, filter sweeping f -> f2. */
@@ -84,7 +110,7 @@ export class AudioEngine {
     const s = new AudioBufferSourceNode(this.ctx, { buffer: this.noise, loop: true }), b = new BiquadFilterNode(this.ctx, { type, frequency: f, Q: q }), g = new GainNode(this.ctx, { gain: 0 });
     if (f2 !== f) { b.frequency.setValueAtTime(f, t); b.frequency.exponentialRampToValueAtTime(f2, t + dur); }
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    s.connect(b).connect(g).connect(out); s.start(t, Math.random() * 1.5); s.stop(t + dur + 0.02);
+    s.connect(b).connect(g).connect(out); s.start(t, Math.random() * 1.5); s.stop(t + dur + 0.02); this.ends.push(t + dur);
   }
   /** Sung vowel: a buzzy source through moving formants. keys = [[time, pitch, formant1, formant2, level], ...] */
   voice(out, t, keys, { type = 'sawtooth', gain = 1, vibrato = 0 } = {}) {
@@ -95,16 +121,18 @@ export class AudioEngine {
     });
     if (vibrato) { const lfo = new OscillatorNode(ctx, { frequency: 5.5 }), d = new GainNode(ctx, { gain: vibrato }); lfo.connect(d).connect(src.frequency); lfo.start(t); lfo.stop(t + end); }
     src.connect(f1).connect(level); src.connect(f2).connect(g2).connect(level); level.connect(out);
-    src.start(t); src.stop(t + end + 0.05);
+    src.start(t); src.stop(t + end + 0.05); this.ends.push(t + end);
   }
 
   /** Continuous layers. mood = { outdoors 0..1, danger 0..1, final: bool, charge 0..1 (own slam, silent below half) } */
   update(mood) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
+    if (t < this.nextMood) return;
+    this.nextMood = t + MOOD_S;
     this.bed.gain.setTargetAtTime(0.25 + 0.75 * mood.outdoors, t, 0.4);
     const k = Math.max(0, (mood.charge ?? 0) * 2 - 1), full = mood.charge >= 1;
-    this.humLevel.gain.setTargetAtTime(full ? 0.05 + 0.035 * Math.sin(t * 7) : 0.07 * k ** 2, t, 0.05);
+    this.humLevel.gain.setTargetAtTime(full ? 0.05 + 0.035 * Math.sin(t * 7) : 0.07 * k ** 2, t, 0.08);
     this.humTone.frequency.setTargetAtTime(120 + 520 * k ** 2, t, 0.1);
     for (const o of this.hums) o.frequency.setTargetAtTime(48 * 2 ** (k * 1.2), t, 0.1);
     if (t > this.nextCricket) {                               // two or three chirps, then a pause
@@ -121,12 +149,12 @@ export class AudioEngine {
       if (fear > 0.45) RECIPES.tung(this, out, t + 0.34, { pitch: 0.62, level: (fear - 0.45) * 0.5 });
       this.nextHeart = t + 1.15 - 0.6 * fear;
     }
-    if (mood.final && t > this.nextPulse) {                    // 144 bpm eighths, a minor second leaning on the root
-      const step = this.pulseStep++ % 16, root = step < 8 ? 73.4 : 77.8;
-      this.tone(this.sfx, t, { type: 'triangle', f: root * (step % 4 === 2 ? 2 : 1), dur: 0.19, gain: step % 4 ? 0.16 : 0.3 });
-      if (step % 4 === 0) this.hiss(this.sfx, t, { type: 'highpass', f: 5200, dur: 0.05, gain: 0.05 });
-      if (step === 12 || step === 14) RECIPES.tung(this, this.sfx, t, { pitch: 1.3, level: 0.16 });
-      this.nextPulse = t + 60 / 144 / 2;
+    for (this.nextPulse = Math.max(this.nextPulse, t); mood.final && this.nextPulse < t + 1.5 * MOOD_S;) {      // 144 bpm eighths, a minor second leaning on the root
+      const at = this.nextPulse, step = this.pulseStep++ % 16, root = step < 8 ? 73.4 : 77.8;
+      this.tone(this.sfx, at, { type: 'triangle', f: root * (step % 4 === 2 ? 2 : 1), dur: 0.19, gain: step % 4 ? 0.16 : 0.3 });
+      if (step % 4 === 0) this.hiss(this.sfx, at, { type: 'highpass', f: 5200, dur: 0.05, gain: 0.05 });
+      if (step === 12 || step === 14) RECIPES.tung(this, this.sfx, at, { pitch: 1.3, level: 0.16 });
+      this.nextPulse = at + 60 / 144 / 2;
     }
   }
 }

@@ -16,7 +16,7 @@ export const ROLE_TEXT = {
   hider: {
     title: 'Hide!', goal: 'Stay free until dawn.',
     brief: [
-      ['W A S D', 'move', 'Move. Hold Shift to run.', 'Move. Push further to run.'],
+      ['W A S D', 'move', 'Move. Hold Shift to run.', 'Move. Push all the way to run.'],
       ['Mouse', 'look', 'Look around.'],
       ['E', 'interact', 'Hide in furniture and bushes.'],
     ],
@@ -31,9 +31,11 @@ export const ROLE_TEXT = {
     ],
   },
 };
-const TOUCH_KEYS = { move: 'Left thumb', look: 'Right thumb', primary: 'Bat', ability: 'Knock', slam: 'Slam', interact: 'Big button', answer: 'Tap', jump: 'Jump', crouch: 'Sneak', decoy: 'Alarm', board: 'Planks' };
-/** What to call a control on this device, e.g. "E" or "Big button". */
-export const keyName = (key, control, touch, role) => (touch ? (control === 'ability' && role === 'hider' ? 'Taunt' : TOUCH_KEYS[control]) : key);
+const TOUCH_KEYS = { primary: 'Bat', ability: 'Knock', slam: 'Slam', interact: 'Big button', answer: 'Tap', jump: 'Jump', crouch: 'Sneak', decoy: 'Alarm', board: 'Planks' };
+/** Which thumb does what. touch = 'right' or 'left': the hand the buttons are under. */
+export const thumbs = touch => (touch === 'left' ? { move: 'Right thumb', look: 'Left thumb' } : { move: 'Left thumb', look: 'Right thumb' });
+/** What to call a control on this device, e.g. "E" or "Big button". touch = false, 'right' or 'left'. */
+export const keyName = (key, control, touch, role) => (touch ? (control === 'ability' && role === 'hider' ? 'Taunt' : TOUCH_KEYS[control] ?? thumbs(touch)[control]) : key);
 
 /** Shown once each, the first time they matter. */
 export const TIPS = {
