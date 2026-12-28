@@ -1,0 +1,95 @@
+// Shared tuning + catalogues. Everything here is used by server, host and client alike.
+export const CELL = 0.5;              // metres per MarkovJunior cell
+export const GRID = 80;               // cells per side -> 40 m x 40 m
+export const WORLD = GRID * CELL;
+export const WALL_H = 2.7, DOOR_H = 2.25, SILL_H = 0.85, WINDOW_TOP = 2.15, FENCE_H = 2.0;
+
+export const MAX_PLAYERS = 10, MIN_PLAYERS = 2;
+export const TICK_MS = 50;            // simulation step on the host
+export const SNAP_MS = 66;            // snapshot cadence
+export const SEND_MS = 66;            // client state cadence
+export const INTERP_MS = 140;         // remote players are drawn this far in the past
+
+export const PLAYER_COLORS = ['#ff6b4a', '#ffc53d', '#5ed3a0', '#4db8ff', '#c08bff', '#ff8fc7', '#f4f1de', '#9be564', '#ff9f5a', '#7ee0e0'];
+
+// movement (metres, seconds). Hiders are small and nimble, Sahur is tall, fast and stiff.
+export const ROLE = {
+  hider:  { radius: 0.27, height: 1.2, crouchHeight: 0.75, eye: 1.05, crouchEye: 0.62, walk: 3.1, sprint: 5.0, crouch: 1.6, jump: 4.6, canCrouch: true },
+  seeker: { radius: 0.32, height: 2.0, crouchHeight: 2.0, eye: 1.75, crouchEye: 1.75, walk: 3.7, sprint: 5.4, crouch: 3.7, jump: 4.6, canCrouch: false },
+};
+export const GRAVITY = 11.5, STEP_UP = 0.3, ACCEL = 40, AIR_ACCEL = 12;
+export const STAMINA = { drain: 1 / 5, regen: 1 / 7, regenDelay: 0.8, minToSprint: 0.15 };   // per second, full bar = 1
+export const WATER_SLOW = 0.55, SWING_SLOW = 0.6, FINAL_SPEEDUP = 1.12;
+
+export const SWING = { windupMs: 220, activeMs: 120, cooldownMs: 950, whiffExtraMs: 350, range: 1.75, arcDeg: 105, vertical: 2.7, maxRewindMs: 350 };
+export const SPOT = { reach: 1.7, stuffyMs: 40000, coughEveryMs: 9000, rustleMinMs: 8000, rustleMaxMs: 14000, reenterMs: 1500 };
+export const DOOR = { reach: 1.8, toggleCooldownMs: 350 };
+export const CALL = { cooldownMs: 28000, beatMs: 520, beats: 3, radius: 16, answerFromMs: 0, answerWindowMs: 1300, revealMs: 4500 };
+export const TAUNT = { cooldownMs: 9000, points: 15, radius: 14 };
+export const DECOY = { perRound: 1, fuseMs: 3000, ringMs: 9000 };
+export const NOISE = { sprintEveryMs: 420, sprintRadius: 11, landRadius: 9, doorRadius: 12 };
+export const FINAL = { lastMs: 30000, pingEveryMs: 10000 };     // "Sahur is near": seeker speeds up, hiders get pinged
+
+export const SCORE = { survivePerSec: 1, surviveBonus: 100, catch: 60, allCaught: 100 };
+
+export const PHASE = { LOBBY: 'lobby', HIDING: 'hiding', SEEKING: 'seeking', RESULTS: 'results' };
+export const RESULTS_MS = 12000;
+export const DEFAULT_SETTINGS = { hideSec: 25, seekSec: 180, rounds: 0, bots: 3, seekerMode: 'rotate' };
+export const SETTING_LIMITS = { hideSec: [10, 60], seekSec: [60, 420], rounds: [0, 10], bots: [0, 9] };  // rounds 0 = everyone seeks once
+export const SEEKER_MODES = ['rotate', 'bot'];
+
+// ---- prop catalogue --------------------------------------------------------------------
+// w (local x) and d (local z) are footprint metres at rot 0, always multiples of CELL; h is collision height.
+// rot is a quarter-turn count: object.rotation.y = rot * PI/2. At rot 0 the FRONT of the prop faces -Z
+// (its back is on the +Z side, i.e. against a wall lying at larger z). spot = players can hide in it.
+// solid:false = purely visual. trunk = collision footprint is this centred square instead of w x d.
+export const PROPS = {
+  // indoors
+  bed:       { w: 1.5, d: 2.0, h: 0.6,  spot: true },
+  wardrobe:  { w: 1.5, d: 1.0, h: 2.1,  spot: true },
+  bathtub:   { w: 2.0, d: 1.0, h: 0.65, spot: true },
+  laundry:   { w: 1.0, d: 1.0, h: 1.0,  spot: true },
+  sofa:      { w: 2.0, d: 1.0, h: 0.8 },
+  armchair:  { w: 1.0, d: 1.0, h: 0.8 },
+  table:     { w: 2.0, d: 1.0, h: 0.75 },
+  counter:   { w: 0.5, d: 0.5, h: 0.9 },
+  stove:     { w: 1.0, d: 0.5, h: 0.9 },
+  fridge:    { w: 1.0, d: 1.0, h: 1.9 },
+  toilet:    { w: 0.5, d: 0.5, h: 0.5 },
+  sink:      { w: 0.5, d: 0.5, h: 0.85 },
+  bookshelf: { w: 1.5, d: 0.5, h: 2.0 },
+  tv:        { w: 1.5, d: 0.5, h: 0.6 },
+  plant:     { w: 0.5, d: 0.5, h: 0.9 },
+  rug:       { w: 2.0, d: 1.5, h: 0,    solid: false },
+  // yard
+  bush:      { w: 1.5, d: 1.5, h: 1.3,  spot: true },
+  bin:       { w: 1.0, d: 1.0, h: 1.2,  spot: true },
+  doghouse:  { w: 1.5, d: 1.5, h: 1.25, spot: true },
+  tree:      { w: 1.5, d: 1.5, h: 4.0,  trunk: 0.5 },
+  car:       { w: 2.0, d: 4.0, h: 1.4 },
+  bench:     { w: 1.5, d: 0.5, h: 0.5 },
+  rock:      { w: 1.0, d: 1.0, h: 0.7 },
+  lamp:      { w: 0.5, d: 0.5, h: 3.0,  trunk: 0.25 },
+  crate:     { w: 1.0, d: 1.0, h: 0.9 },
+  flowers:   { w: 0.5, d: 0.5, h: 0,    solid: false },
+};
+// floor kinds stored per cell in Level.floor
+export const FLOOR = { GRASS: 0, PATH: 1, PATIO: 2, WATER: 3, WOOD: 4, TILE: 5, CARPET: 6, CONCRETE: 7 };
+// structure kinds stored per cell in Level.struct
+export const STRUCT = { OPEN: 0, WALL: 1, WINDOW: 2, DOOR: 3, FENCE: 4, HEDGE: 5 };
+export const HEDGE_H = 1.7;
+
+// forward(yaw) = (-sin yaw, -cos yaw) on (x, z); right(yaw) = (cos yaw, -sin yaw). Models face -Z at yaw 0.
+export const fwd = yaw => [-Math.sin(yaw), -Math.cos(yaw)];
+export const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+/** Small deterministic PRNG (mulberry32) for anything that must agree between peers. */
+export function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}

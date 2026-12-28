@@ -1,0 +1,12 @@
+# claude.ai `room` capability: the parts this game uses
+
+`const room = await window.claude?.use?.('room')` -> namespace or null (null can take 60+ s if nobody answers; it is null for signed-out viewers). Never read `window.claude.room`.
+- `room.presence(patch): Promise<void>`: merge patch into MY presence (top-level fields replaced whole, `null` removes). Coalesced, sent ~30/s. Budget ~40/s shared by all rooms. Merged object <= 4 KiB of UTF-8 JSON, else rejects `invalid_argument` and is NOT applied. Plain JSON; nesting <= 8.
+- `room.peers(): readonly Peer[]` sync snapshot, includes me. `Peer = { peer, by, isMe, sameTab, kind: 'viewer'|'agent', guest, presence, updatedAt }`. `peer` = opaque id for one open document, the same label on everyone's page, new on reload. `sameTab` = this document. `updatedAt` = my local Date.now() when their presence last CHANGED. An unchanged peer is the same frozen object. Ignore kind 'agent'.
+- `room.onPeers(({peers, joined, left, updated}) => {}, onError?) -> unsubscribe`: at most once per animation frame (so it may stall in hidden tabs: also poll `peers()` from the timer loop). First delivery lists everyone as joined; more join for 1-2 s.
+- `room.connected(): boolean`, `room.onConnection(fn, onError?) -> unsubscribe`. Brief reconnects are normal; only treat > 2 s as a disconnect.
+- `room.join(name): Promise<NamedRoom>`: name `^[a-z0-9][a-z0-9_.-]{0,47}$`. NamedRoom has the same presence/peers/onPeers/connected/onConnection + `leave()`. Joining a room twice returns the same object. Rejects with `{code}`: invalid_argument, limit_reached, not_permitted, upstream_error (transient/10 s timeout).
+- `emit`/`on` topics exist but viewers may not send, so this game does not use them.
+- onError fires once, terminal: revoked, not_granted, capability_disabled, ... A new version of the page reloads every view and empties the room.
+- Everything received is untrusted. Peers dropping out show up in `left` (possibly several seconds after a crash).
+- Page runs in a sandboxed iframe on claude.ai: CSP blocks fetch/WebSocket to other hosts (own files by relative path are fine); alert/confirm/prompt are ignored; pointer lock, fullscreen, audio and clipboard.writeText only from a click, and may be refused; no WebRTC; Workers only from own files or blob: URLs; localStorage may throw. Only a plain `#name` hash passes between the outer URL and location.hash (no `=` or `/`).

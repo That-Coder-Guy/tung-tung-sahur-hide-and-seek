@@ -1,0 +1,181 @@
+# Tung Tung Tung Sahur: Hide & Seek. Engineering spec
+
+Browser game, plain ES modules, no bundler, three.js r180 vendored (`public/vendor/three.module.min.js`,
+import by RELATIVE path). The same `public/` folder is (a) served by `server/server.js` (Node + ws) and
+(b) published as a claude.ai artifact, where multiplayer runs peer-hosted over the `room` capability.
+`public/js/shared/**` must run unchanged in Node >= 20 and browsers: no DOM, no three.js, no Math.random/Date.now
+in anything that must agree between peers (use `rng(seed)` from constants).
+Tuning and catalogues: `public/js/shared/constants.js` (READ IT FIRST; change only if you own it or note it in your report).
+
+## Game
+
+- 2-10 players (humans + AI bots). One is the SEEKER: Tung Tung Tung Sahur, a tall wooden log creature with a
+  baseball bat. The rest are HIDERS: small, chunky, colourful night-shirt kids. Setting: pre-dawn (sahur time), moonlit
+  yard, warm lamp-lit house. Spooky-funny, never gory.
+- Phases: `lobby -> hiding -> seeking -> results -> (hiding ... next round) -> lobby` after the last round.
+  - hiding (default 25 s): seeker is frozen at `level.seekerSpawn` with a blindfold overlay; hiders run and hide.
+  - seeking (default 180 s): seeker hunts. Last 30 s = FINAL: seeker 12% faster, all free hiders pinged every 10 s.
+  - Round ends when all hiders are caught (seeker wins), time runs out (hiders win), the seeker leaves (hiders win,
+    reason `seeker_left`) or no hiders remain.
+- Seeker rotation: `rotate` = among connected humans, fewest seeks so far, ties by join order. `bot` = an AI Sahur always
+  seeks. If a mode can't be satisfied, fall back sensibly (add a bot if needed so there is always 1 seeker + >=1 hider).
+- `settings.bots` = number of bots the host keeps in the game (trimmed so total <= MAX_PLAYERS). In `bot` mode one of them seeks.
+- Late joiners during a round are spectators until the next round. Every new round gets a new map seed.
+- SEEKER actions: bat **swing** (LMB / tap): windup -> hit test arc+range+line of sight, whiffs cost extra cooldown.
+  A swing also opens closed doors it hits, and searches a hiding spot it hits: an occupant is dragged out and caught, an
+  empty spot just rattles. **Sahur call** (Q): three "tung" beats; every free or hidden hider within 16 m must ANSWER (E or
+  tap the big prompt) after the third beat within the window, or be revealed (marker visible to the seeker for 4.5 s).
+  Pressing before the third beat = failed. This is the meme's lore: he calls three times; if you don't answer, he comes.
+- HIDER actions: sprint (stamina), crouch (silent, low), jump, vault through windows (Sahur is too tall to fit),
+  **E** open/close doors and enter/leave hiding spots (one hider per spot), **Q taunt** (points if Sahur is within 14 m, but makes
+  noise), **F decoy**: drop one alarm clock per round that rings after 3 s and pings the seeker.
+  Hidden hiders: `breath` drains over 40 s, then they cough (noise ping) every 9 s until they leave; occupied spots
+  rustle softly every 8-14 s (audible close by only). A hider can't re-enter a spot for 1.5 s after leaving one.
+- Caught hiders become ghosts: free spectate (cycle through players).
+- Score: see SCORE/TAUNT in constants. Persisted across rounds of a match; reset on a new match.
+
+## World conventions
+
+Metres, y up, ground y = 0, world is x,z in [0, 40]. Grid cell (cx, cz) covers x in [cx*.5, cx*.5+.5]; index = cx + cz*80
+(MarkovJunior's x -> x, y -> z). Yaw/forward: see `fwd` in constants (yaw 0 looks toward -Z, positive yaw turns left).
+AABB = `{x0,y0,z0,x1,y1,z1}`.
+
+## Level, `shared/level.js` (+ `shared/house-yard.model.js`)
+
+`generateLevel(seed) -> Level`, pure and deterministic, < 1.5 s in Node. `getLevel(seed)` = same with a 3-entry cache.
+The whole layout (rooms, walls, doors, windows, furniture, shed, hedges, trees, path, pond ...) comes from the MarkovJunior model;
+level.js only DECODES the grid (connected letters -> props/doors) and adds derived data. If a run fails validation
+(connectivity, counts), retry with derived seeds `(seed + 7919*k)`; `level.attempt` = k.
+
+```
+Level {
+  seed, attempt, size: 80,
+  cells: string            // raw 80*80 MarkovJunior output, one char per cell
+  struct: Uint8Array       // STRUCT per cell
+  floor: Uint8Array        // FLOOR per cell
+  roomId: Int16Array       // indoor cells: room index, else -1 (door cells -1)
+  rooms: [{ id, kind: 'living'|'kitchen'|'bedroom'|'bathroom'|'hall'|'study'|'shed', cells: n, x, z, x0,z0,x1,z1 }]   // centre + bbox metres
+  props: [{ id, type, x, z, rot, spot }]       // type in PROPS; x,z footprint centre; spot = spot id or -1
+  spots: [{ id, prop, type, x, z, y, exit: {x, z}, box: AABB }]   // exit = free standing point beside it
+  doors: [{ id, x, z, axis: 'x'|'z', w, box: AABB, exterior: bool }]  // axis = direction the leaf spans when closed; w = width m
+  windows: [{ x, z, axis, w }]
+  solids: [AABB & { kind: 'wall'|'sill'|'lintel'|'fence'|'hedge'|'prop'|'roof', prop?: id }]   // merged rectangles, not per cell. No doors here.
+  seekerSpawn: { x, z, yaw }, hiderSpawns: [{ x, z, yaw } x 10]     // seeker outside by the gate; hiders inside/near the front door, >= 8 m from the seeker
+  walkable: Uint8Array      // 1 if a 0.32 m radius actor can stand on that cell's centre on the ground (door cells = 1)
+}
+```
+Roof: solids kind 'roof' over all enclosed cells from WALL_H to WALL_H+0.2. Door lintel: solid from DOOR_H to WALL_H above doors.
+Targets: house >= 20x16 m footprint w/ 5-8 rooms, 6-14 interior+exterior doors (>= 2 exterior), 6+ windows, 1 shed or garage, 14-26 hiding spots split
+between house and yard, every room reachable on the ground with doors open, loops (at least 2 rooms with 2+ exits), no dead map areas.
+Walls are 1 cell thick. Doors are exactly 2 cells wide (1 m). Fence rings the map. No furniture may block a door.
+
+## Physics, `shared/physics.js`
+
+```
+makeWorld(level) -> World { level, doors: boolean[] (true = open), hash }   // spatial hash over solids; closed doors collide
+createActor(role, x, z, yaw) -> Actor { role, x, y, z, vx, vy, vz, yaw, pitch, crouch, grounded, stamina, sprinting, height, ... }
+stepActor(world, actor, input, dt, mods?)   // input { mx (right), mz (forward), yaw, pitch, jump, crouch, sprint }; mods { speed: 1, frozen: false }
+    // mutates actor; substeps internally so it is stable at 10..240 Hz and never tunnels; cannot stand up under low solids; step-up STEP_UP; slides along walls
+overlaps(world, x, y, z, radius, height, {doors: true}?) -> solid|null
+raycast(world, ox,oy,oz, dx,dy,dz, maxDist, {doors: true}?) -> { dist, solid } | null     // dir normalised
+lineOfSight(world, a, b) -> bool        // a,b {x,y,z}
+checkMove(world, role, from, to, dtMs, credit) -> { ok, credit }    // host-side validation: speed budget w/ slack for bursty delivery + swept collision (slightly shrunk radius)
+floorAt(level, x, z) -> FLOOR
+```
+
+## Nav + bots, `shared/nav.js`, `shared/bots.js`
+
+`findPath(level, from, to, opts?) -> [{x,z}] | null` (A* on walkable cells, 8-dir w/o corner cutting, string-pulled; doors passable), `randomReachable(level, rnd, near?, radius?)`.
+```
+class BotBrain { constructor(id, seed, skill = 1)
+  think(view, dtMs) -> { input, actions: [[type, ...args]] } }
+view = { t, world, level, self: Player & {actor}, phase, phaseEnd, players: Player[], events: Event[] (new since last think), spotsTaken: Set, call }
+```
+Bots are fair: seeker bot only uses what it could see (LOS + ~110 deg FOV, range) or hear (noise events), else patrols rooms/yard,
+checks hiding spots with some probability, opens doors, chases last-seen position, swings when in range, uses the call. It never reads
+hidden positions. Hider bots pick a spot or a corner out of sight, flee when chased, leave when stuffy or when the seeker checks nearby, answer calls (85%), sometimes
+taunt/decoy. Bots must never get stuck: detect no progress for 1.2 s and repath/jump/strafe.
+
+## Sim, `shared/sim.js`, wire format, `shared/protocol.js`
+
+Host-authoritative game rules; movement is client-simulated and host-validated. The transport is lossy "latest state wins" in BOTH directions, so
+everything is absolute state, plus acked actions and a rolling event list.
+```
+class Sim {
+  constructor({ seed, term = 1, getLevel })
+  static restore(snapshot, { term, getLevel, peers: Set<id> }) -> Sim    // host migration: continue from the last decoded snapshot
+  addPlayer(id, { name, color })   removePlayer(id)      // names trimmed to 16 chars, control chars stripped; colour index
+  clientState(id, cs)     // decoded uplink; ignore movement if cs.ep !== player.ep; run unseen actions (seq > ack) in order
+  step(dtMs)              // advances sim time; runs bots, phases, swings, noise, breath, calls, decoys
+  snapshot() -> Snapshot  // plain decoded object, JSON-safe
+  level, world, t
+}
+Snapshot {
+  v: 1, term, seq, t,            // t = sim ms, monotonic, survives migration
+  phase, phaseEnd, phaseStart, round, rounds, seed, seekerId, leaderId,      // leader = longest-connected human; may change settings/start
+  settings { hideSec, seekSec, rounds, bots, seekerMode },
+  doors: boolean[],
+  players: [{ id, name, color, bot, role: 'hider'|'seeker'|'none', status: 'alive'|'caught'|'spectating',
+     ep, x, y, z, yaw, pitch, crouch, sprint, air, moving,      // all booleans except numbers
+     spot, breath, swingAt, swingReadyAt, callReadyAt, tauntReadyAt, decoys, revealUntil,
+     score, roundScore, seeks, catches, caughtAt, ack, noSpotUntil }],
+  decoys: [{ id, x, z, ringAt, until, by }],
+  call: { at, by, x, z, answered: [id], failed: [id], done } | null,       // third beat at `at + 2*beatMs`, window follows
+  events: [{ id, t, type, ... }],     // last ~2 s, max ~16, id strictly increasing
+  results: { winner: 'seeker'|'hiders', reason: 'all_caught'|'time'|'seeker_left'|'no_hiders', final: bool } | null
+}
+```
+Event types (x,z always present when positional): `swing{by}`, `hit{by,target,x,z}`, `whiff{by}`, `search{by,spot,found}`, `door{door,open,by}`, `enter{by,spot}`, `leave{by,spot}`,
+`noise{x,z,r,kind:'step'|'land'|'cough'|'taunt'|'decoy'|'rustle'|'ping',by}`, `call{by,x,z}`, `reveal{target,x,z}`, `answer{by}`, `taunt{by,points}`, `decoy{by,x,z}`,
+`phase{phase}`, `join{by}`, `left{name}`.
+
+Actions (client -> host), `[seq, type, ...args]`: `start`, `settings {partial}`, `lobby` (leader: abort to lobby), `door id`, `enter spotId`, `leave`, `swing yaw rt` (rt = render-time sim ms of remote players, for lag
+compensation, clamped to SWING.maxRewindMs), `call`, `answer`, `taunt`, `decoy`, `chat?` not implemented. The host re-checks EVERYTHING (role, phase, status, reach with ~0.8 m latency slack, cooldowns, leader).
+
+Epochs: whenever the host moves a player (round start, spot enter/leave, caught, rejected move) it bumps `ep` and sets the position; the client must adopt position + ep, and echo
+`ep` in its uplink. The host ignores positions with a stale ep. In a spot, x/z = spot centre and movement is ignored.
+
+`protocol.js`: `encodeSnapshot(S) -> JSON-safe compact object`, `decodeSnapshot(o) -> S` (throws or returns null on malformed), `encodeClient(cs)`, `decodeClient(o) -> cs|null` (fully defensive: untrusted).
+cs = `{ name, color, ep, x, y, z, yaw, pitch, crouch, sprint, air, moving, t (latest snapshot t seen), actions: [[seq,type,...args]] }`.
+HARD LIMIT: encoded snapshot with 10 players (22-char ids), 16 events, 20 doors <= 3000 bytes of UTF-8 JSON. Encoded client state <= 700 bytes. Quantise to cm / 0.01 rad.
+
+## Net, `net/session.js` (client entry), `net/host.js`, `net/room-transport.js`, `net/ws-transport.js`, `server/server.js`
+
+```
+detectBackend() -> Promise<{ kind: 'room'|'ws'|'none', room? }>     // window.claude?.use('room') (may take long: UI must not block), else GET ./api/info -> {tung:1} , else none
+listRooms(backend, cb) -> stop()          // cb([{ code, players, max, phase, host }]) live list of open games
+createSession({ backend, mode: 'solo'|'online', code, name, color, visible: ()=>bool }) -> Promise<Session>
+Session (EventTarget-like .on(type, fn) -> off):
+  selfId, code, mode, isHost, status: 'connecting'|'online'|'reconnecting'|'closed'
+  snapshot              // latest decoded Snapshot or null
+  events: 'snapshot'(S), 'status'(status), 'migrate'(), 'error'({code,message})
+  send(state)           // cs without actions; call every frame, throttled + latest wins inside
+  action(type, ...args) // queued, resent until acked by snapshot.players[self].ack
+  now()                 // estimated sim time in ms (smoothed, monotonic)
+  leave()
+```
+`HostRunner` (net/host.js) wraps Sim: fixed-step loop from a steady clock (cap catch-up), feeds uplinks, emits encoded snapshots every SNAP_MS. Used by solo mode, by the elected room peer, and by the Node server.
+- **ws**: server authoritative, one HostRunner per room code; messages `{t:'hello',code,name,color,token}`, `{t:'s',d:clientState}`, `{t:'snap',d}`, ping. Token lets a reload/reconnect within 20 s reclaim
+  the same player. Validate sizes/rates, cap rooms, delete empty rooms. Serves `public/` statically with safe path handling, correct MIME, gzip optional. `PORT` env, default 3000, prints LAN URLs.
+- **room** (claude.ai): API contract is in `docs/room-capability.md`. PRESENCE ONLY, never `emit` (viewers may not emit). `room.join('g-'+code)`; my presence = `{ c: clientState, j: joinedAt, vis: bool, h?: {term, s: encodedSnapshot} }`.
+  Total presence object must stay < 4 KiB. A peer's game id = its `peer`. Election: follow the live `h` with the highest term (tie: smallest peer id); if none is updating for 2.5 s (or that peer left), the best candidate
+  (visible first, then smallest j, then peer id) restores Sim from the last snapshot with term+1; others wait progressively longer. A host that sees a better `h` steps down. When the host tab becomes hidden and a visible peer exists, it hands over
+  (`h.resign`). First peer in an empty room waits ~1.2 s to hear others before founding a game. Peer data is untrusted. In the lobby room, presence `{ code, n, max, phase }` advertises open games for listRooms.
+- Hidden tabs: run loops off a Worker timer (blob URL, fall back to setInterval).
+
+## Rendering, `render/world.js`, `render/lighting.js`, `render/characters.js`, `render/fx.js`
+
+```
+buildWorld(THREE, level, quality) -> { group, update(dt, t, { doors: bool[], camera, focus }), doorPulse(id), spotShake(id, strong), spotOpen(id, bool), dispose(), lightGrid, sky }
+applyLightGrid(material, lightGrid)      // lighting.js: injects baked light into any Lambert/Standard material via onBeforeCompile
+createSeeker(THREE, { lightGrid }) / createHider(THREE, { color, name, lightGrid }) -> Character {
+  group, update(dt, pose), dispose() }
+  pose = { x,y,z,yaw,pitch, speed, crouch, air, sprint, swingT (ms since swing start or -1), caughtT (ms since caught or -1), stun, taunt, blindfold, call (ms since call or -1), alpha, t }
+createFx(THREE, scene, { lightGrid }) -> { hit(x,y,z), dust(x,y,z), ping(x,z,color,radius), callWave(x,z,radius), leaves(x,y,z), splash(x,z), reveal(id, x,y,z, ms), clock(id,x,z,ringing), removeClock(id), update(dt,t,camera), dispose() }
+```
+Quality levels 'high'|'low'. Target 60 fps on an integrated GPU: < 150 draw calls (merge/instance), <= 1 shadow-casting light, light from a baked light grid.
+
+## Client, `index.html`, `css/style.css`, `main.js`, `game.js`, `input.js`, `camera.js`, `hud.js`, `audio.js`
+
+Third-person camera with collision (V toggles first person). Keyboard+mouse with pointer lock (drag-to-look fallback if refused), touch controls, gamepad optional. All sounds synthesised with WebAudio.
+Test hook: `window.__tung = { session, game, level, ... }`.
