@@ -1,170 +1,162 @@
-// The seven hiding places. Each keeps its shape and size but is somebody: eyes (eyes.js), a mouth where it opens, some have shoes.
-// Local space as in props.js: front = -Z, y = 0 on the ground. Nothing else in the house has eyes, that is how players know them.
+// The seven hiding places: ordinary things, each with one sign that somebody could be in there (SPOT_SIGNS): the bed skirt is lifted, a wardrobe
+// door stands ajar, a lid sits askew. Near the player they also get a soft light round their feet, see spot-glow.js.
+// Local space as in props.js: front = -Z, y = 0 on the ground.
 import { rng } from '../shared/constants.js';
 import { LAYER as L } from './world-textures.js';
 import { curtain } from './world-house.js';
-import { pick, sneaker, grin, moustache, rubberDuck, LOUD, WHITE, INK, CHROME, TONGUE, GUMS } from './props-kit.js';
+import { METAL, CLOTH, CERAMIC, PAPER, WICKER } from './world-look.js';
+import { pick, panel, cushion, pillow, folded, LIGHT, DEEP } from './props-kit.js';
 
-// ---- a bed that lies there with its tongue out --------------------------------------------------
-function bed(g, { tone }) {
-  g.paint(tone); g.box(0, 0.12, 0, 1.44, 0.2, 1.92, 0.05);
-  for (const x of [-0.62, 0.62]) for (const z of [-0.85, 0.85]) g.cyl(x, 0, z, 0.05, 0.05, 0.14, 8);
-  g.loft(0, 0.12, 0.92, [[0, 1.5, 0.14, 0.06], [0.72, 1.5, 0.14, 0.06], [0.84, 1.42, 0.13, 0.06], [0.9, 1.24, 0.1, 0.04]]);
-  g.loft(0, 0.12, -0.93, [[0, 1.48, 0.1, 0.045], [0.34, 1.48, 0.1, 0.045], [0.4, 1.4, 0.06, 0.02]]);
-  for (const s of [-1, 1]) g.ball(s * 0.33, 0.98, 0.93, 0.25, 0.25, 0.1, 14);
-  g.paint(GUMS); g.box(0, 0.3, 0.7, 1.38, 0.38, 0.3, 0.03);                     // the mouth: pillows are its two front teeth
-  g.paint('#ff9ab8', L.FABRIC); g.loft(0, 0.3, -0.06, [[0, 1.36, 1.64, 0.1], [0.03, 1.4, 1.68, 0.12], [0.17, 1.4, 1.68, 0.12], [0.21, 1.3, 1.58, 0.12]]);
-  g.paint('#ffffff'); for (const s of [-1, 1]) g.at(s * 0.32, 0.47, 0.71, { rx: -0.5, rz: s * -0.03 }, () => g.loft(0, 0, 0, [[0, 0.52, 0.1, 0.045], [0.07, 0.6, 0.19, 0.08], [0.3, 0.6, 0.17, 0.08], [0.37, 0.5, 0.07, 0.03]]));
+/** What tells a hiding place from the same thing without one. */
+export const SPOT_SIGNS = { bed: 'skirt lifted at the foot', wardrobe: 'door ajar', bathtub: 'curtain half drawn, towel over the edge', laundry: 'lid askew, a sleeve hanging out', bush: 'a dark way in between the leaves', bin: 'lid askew', doghouse: 'flap in the doorway' };
+
+// ---- a bed with a wooden headboard ----------------------------------------------------------------
+function bed(g, { rnd, style }) {
+  const c = style.wood, G = L.GRAIN, S = g.simple, slats = style.dice < 0.4, post = [[0.034, 0], [0.034, 0.06], [0.034, 1.0], [0.044, 1.02], [0.044, 1.05], [0.024, 1.065], [0.045, 1.1], [0.03, 1.14], [0.002, 1.15]];
+  for (const s of [-1, 1]) { g.paint(c, G); if (S) g.box(s * 0.7, 0, 0.94, 0.07, 1.1, 0.07, 0, 'b'); else g.lathe(s * 0.7, 0, 0.94, post, 8); g.box(s * 0.7, 0, -0.93, 0.075, 0.42, 0.075, 0, 'b'); g.box(s * 0.715, 0.2, 0, 0.03, 0.16, 1.8, 0, 'fk'); }
+  g.box(0, 0.2, -0.945, 1.36, 0.16, 0.03, 0, 'lr'); g.box(0, 0.94, 0.94, 1.36, 0.08, 0.045, 0.016); g.box(0, 0.5, 0.94, 1.36, 0.07, 0.035, 0, 'lr');
+  if (slats) for (let i = 0; i < 7; i++) g.box(-0.54 + i * 0.18, 0.56, 0.94, 0.09, 0.39, 0.02, 0, 'tb'); else { g.box(0, 0.56, 0.95, 1.36, 0.39, 0.02, 0, 'tblr'); for (const x of [-0.45, 0, 0.45]) panel(g, x, 0.575, 0.928, 0.42, 0.36, c, G, { rail: 0.05, back: 0 }); }
+  g.paint('#1d1a1c'); g.box(0, 0.19, 0, 1.38, 0.01, 1.84, 0, 'tlrfk'); g.box(0, 0.005, 0.05, 1.3, 0.008, 1.7, 0, 'blrfk');          // dark under there
+  g.paint(CLOTH.white, L.FABRIC); g.loft(0, 0.34, 0.0, [[0, 1.36, 1.82, 0.07], [0.03, 1.39, 1.85, 0.09], [0.19, 1.39, 1.85, 0.09], [0.22, 1.33, 1.79, 0.09]], { capEnd: true });
+  // skirt: pleated cloth from the frame to the floor, at the foot it is pushed up on one side
+  const skirt = (n, at, low) => { g.paint(CLOTH.oatmeal, L.FABRIC); g.thin(() => g.skin([0, 1].map(up => Array.from({ length: n + 1 }, (_, i) => at(i / n, up, up ? 0.34 : low(i / n), (i & 1) * (up ? 0.004 : 0.02)))), { closed: false })); };
+  for (const s of [-1, 1]) skirt(S ? 8 : 26, (t, up, y, p) => [s * (0.7 + p), y, s * (0.88 - t * 1.76)], () => 0.02);
+  skirt(S ? 10 : 24, (t, up, y, p) => [-0.66 + t * 1.32, y, -0.925 - p], t => 0.02 + 0.27 * Math.max(0, 1 - ((t - 0.66) / 0.3) ** 2) ** 0.7);
+  const sleep = (x, y, z, rx, w, color, layer) => g.at(x, y, z, { rx, rz: (rnd() - 0.5) * 0.06 }, () => cushion(g, 0, 0, 0, w, 0.15, 0.4, 0.08, layer, color));
+  for (const s of [-1, 1]) sleep(s * 0.335, 0.55, 0.66, -0.2, 0.6, CLOTH.white, L.FABRIC); for (const s of [-1, 1]) if (!S || s > 0) sleep(s * 0.33, 0.62, 0.7, -0.75, 0.56, LIGHT(style.cloth[0], 1.15), L.STRIPES);
+  pillow(g, -0.04, 0.72, 0.47, 0.6, 0.06, 0.36, style.accent[0], L.QUILT);
+  g.paint(CLOTH.white, L.FABRIC); g.box(0, 0.555, 0.41, 1.43, 0.045, 0.2, 0.018); for (const s of [-1, 1]) g.box(s * 0.712, 0.4, 0.41, 0.012, 0.18, 0.2, 0, s > 0 ? 'l' : 'r');          // the sheet folded over the quilt
 }
-// ---- a gentleman of a wardrobe --------------------------------------------------------------------
-function wardrobe(g, { rnd, tone, colors }) {
-  g.paint(tone);
-  g.box(0, 0.08, 0.45, 1.44, 1.94, 0.06, 0.01);
-  for (const s of [-1, 1]) g.box(s * 0.7, 0.08, 0.02, 0.06, 1.94, 0.88, 0.012);
-  g.box(0, 0.08, 0.02, 1.4, 0.06, 0.88, 0.012);
-  g.loft(0, 1.97, 0.0, [[0, 1.46, 0.94, 0.08], [0.03, 1.5, 0.98, 0.1], [0.09, 1.5, 0.98, 0.1], [0.12, 1.42, 0.9, 0.08]]);
-  g.paint(INK); g.box(0, 0.14, 0.4, 1.34, 1.82, 0.02, 0);
-  g.paint(CHROME); g.tube([[-0.68, 1.78, 0.02], [0.68, 1.78, 0.02]], 0.015, 6);
-  for (let i = 0; i < 6; i += g.simple ? 2 : 1) { // clothes, visible when the doors open
-    const x = -0.55 + i * 0.21, h = 0.75 + rnd() * 0.45;
-    g.paint(pick(rnd, [...colors, WHITE]), pick(rnd, [L.FABRIC, L.STRIPES])); g.loft(x, 1.72 - h, 0.02, [[0, 0.1, 0.56, 0.04], [h * 0.8, 0.09, 0.5, 0.04], [h, 0.04, 0.2, 0.015]]);
+// ---- a wooden wardrobe -----------------------------------------------------------------------------
+function wardrobe(g, { rnd, style }) {
+  const c = style.wood, G = L.GRAIN, S = g.simple;
+  g.paint(c, G); g.box(0, 0.1, 0.46, 1.42, 1.86, 0.03, 0, 'tb'); for (const s of [-1, 1]) { g.box(s * 0.715, 0.1, 0.02, 0.045, 1.86, 0.9, 0, 'tb'); if (!S) { g.paint(DEEP(c, 0.86), G); g.at(0, 0, 0, { ry: s * -Math.PI / 2 }, () => { for (const [y, h] of [[0.2, 0.72], [1.02, 0.84]]) panel(g, 0.02 * s, y, -0.7385, 0.74, h, c, G, { rail: 0.02, back: 0 }); }); g.paint(c, G); } }
+  g.box(0, 0.1, 0.02, 1.4, 0.05, 0.88, 0, 'b'); g.box(0, 0, 0.02, 1.46, 0.1, 0.9, 0, 'bt'); g.loft(0, 1.95, 0.0, [[0, 1.44, 0.92, 0.01], [0.05, 1.48, 0.96, 0.01], [0.11, 1.54, 1.02, 0.01], [0.13, 1.54, 1.02, 0.01]], { capStart: true, capEnd: true });
+  g.paint('#2a211c'); g.box(0, 0.15, 0.36, 1.38, 1.8, 0.01, 0, 'kbtlr'); for (const s of [-1, 1]) g.box(s * 0.69, 0.15, 0.02, 0.004, 1.8, 0.84, 0, s > 0 ? 'rfkbt' : 'lfkbt');
+  g.paint(METAL.nickel); g.tube([[-0.69, 1.74, 0.04], [0.69, 1.74, 0.04]], 0.014, 5); g.paint(DEEP(c, 0.7), G); g.box(0, 1.82, 0.05, 1.38, 0.022, 0.8, 0, 'klr');
+  const wear = [...style.cloth, CLOTH.white, CLOTH.denim, CLOTH.rust];
+  for (let i = 0; i < (S ? 4 : 8); i++) {         // coats and shirts on hangers, seen when a door opens
+    const x = -0.6 + i * (S ? 0.36 : 0.165) + rnd() * 0.03, h = 0.7 + rnd() * 0.5; g.paint(pick(rnd, wear), L.FABRIC); g.loft(x, 1.69 - h, 0.05, [[0, 0.09, 0.5, 0.035], [h * 0.86, 0.085, 0.48, 0.035], [h, 0.03, 0.14, 0.012]], { capEnd: true });
   }
-  for (const x of [-0.6, 0.6]) g.box(x, 0, 0.36, 0.09, 0.1, 0.09, 0.01);
-  const shoe = pick(rnd, [LOUD.red, LOUD.lime, LOUD.blue]); for (const s of [-1, 1]) sneaker(g, s * 0.36, 0, -0.27, shoe, 0.95, s * -0.12);
-  if (rnd() < 0.6) { const hat = -0.32 + rnd() * 0.64; g.at(hat, 2.08, -0.05, { rz: hat * -0.22 }, () => { g.paint(INK); g.lathe(0, 0, 0, [[0.2, 0.01], [0.33, 0], [0.35, 0.03], [0.2, 0.035], [0.2, 0.12], [0.18, 0.22], [0.1, 0.28], [0.01, 0.29]], 18); g.paint(LOUD.pink); g.lathe(0, 0, 0, [[0.206, 0.035], [0.206, 0.085]], 18); }); }
+  for (const [x, q] of [[-0.42, CLOTH.leather], [0.1, CLOTH.brick]]) for (const s of [-0.06, 0.06]) { g.paint(q); g.loft(x + s, 0.15, -0.12, [[0, 0.09, 0.26, 0.035], [0.05, 0.085, 0.25, 0.035], [0.08, 0.07, 0.13, 0.03]], { capEnd: true }); }
+  if (rnd() < 0.75) {                             // suitcase, boxes on top
+    const q = pick(rnd, ['#7b4e35', '#4a5a4a', '#5a3b3b']); g.paint(q); g.box(-0.3, 2.08, 0.1, 0.62, 0.19, 0.44, 0.025); g.paint(DEEP(q, 0.55)); for (const x of [-0.5, -0.1]) g.box(x, 2.078, 0.1, 0.035, 0.195, 0.445, 0, 'b'); g.paint(METAL.brass); g.box(-0.3, 2.17, -0.13, 0.13, 0.022, 0.022, 0);
+    g.paint(PAPER); g.box(0.36, 2.08, 0.14, 0.36, 0.15, 0.3, 0); g.paint(style.accent[0]); g.box(0.36, 2.19, 0.14, 0.375, 0.05, 0.315, 0);
+  } else folded(g, 0.2, 2.08, 0.1, 0.6, 0.08, 0.42, 3, [CLOTH.oatmeal, style.cloth[0], CLOTH.white]);
 }
-// ---- a hippo of a bathtub --------------------------------------------------------------------------
-const TUB = '#ff7fb2';
-function bathtub(g, { rnd }) {
-  g.paint(TUB);
-  g.loft(0, 0.09, 0, [[0, 1.5, 0.52, 0.24], [0.08, 1.66, 0.68, 0.32], [0.42, 1.84, 0.84, 0.4], [0.5, 1.94, 0.94, 0.45], [0.54, 1.96, 0.96, 0.46], [0.56, 1.92, 0.92, 0.44], [0.53, 1.8, 0.8, 0.38], [0.2, 1.6, 0.64, 0.3], [0.1, 1.4, 0.5, 0.23]], { capStart: true, capEnd: true });
-  for (const x of [0.36, 0.74]) g.ball(x, 0.64, -0.33, 0.17, 0.17, 0.13, 12);
-  g.at(0.55, 0.47, -0.449, { rx: -0.2 }, () => { grin(g, 0, 0, 0, 0.66, 0.19, 5, { bend: 0.05 }); g.paint(TUB); });
-  g.paint('#7fe6f0'); g.loft(0, 0.36, 0, [[0, 1.68, 0.7, 0.33], [0.001, 1.68, 0.7, 0.33]], { capEnd: true });
-  g.paint('#ffffff'); for (let i = 0; i < (g.simple ? 6 : 9); i++) g.ball(-0.62 + rnd() * 0.75, 0.37, (rnd() - 0.5) * 0.42, 0.07 + rnd() * 0.07, 0.05 + rnd() * 0.05, 0.08, 7);
-  rubberDuck(g, 0.1, 0.38, 0.12);
-  g.paint(LOUD.yellow); for (const x of [-0.62, 0.62]) for (const z of [-0.24, 0.24]) { g.ball(x, 0.05, z, 0.07, 0.055, 0.07, 7); if (z < 0 && !g.simple) for (const k of [-1, 0, 1]) g.ball(x + k * 0.045, 0.028, z - 0.07, 0.024, 0.026, 0.04, 6); }
-  g.paint(CHROME); g.tube([[0.9, 0.62, 0.3], [0.9, 0.86, 0.3], [0.84, 0.92, 0.28], [0.72, 0.92, 0.22], [0.68, 0.86, 0.2]], 0.026, 7);
-  for (const z of [0.18, 0.42]) g.ball(0.92, 0.7, z, 0.035, 0.035, 0.035, 7);
-  // curtain rail, held by two posts at the back
-  g.paint(WHITE); g.tube([[-0.97, 2.02, 0.46], [-0.97, 2.02, -0.46], [0.97, 2.02, -0.46], [0.97, 2.02, 0.46]], 0.014, 6);
-  for (const s of [-0.97, 0.97]) g.tube([[s, 0.05, 0.46], [s, 2.02, 0.46]], 0.016, 6);
+// ---- a white tub -------------------------------------------------------------------------------------
+function bathtub(g, { style }) {
+  const S = g.simple; g.paint(CERAMIC);
+  g.box(0, 0.0, -0.44, 1.94, 0.5, 0.06, 0, 'btk'); for (const s of [-1, 1]) g.box(s * 0.945, 0, 0.02, 0.05, 0.5, 0.88, 0, 'btf'); g.paint(DEEP(CERAMIC, 0.9)); g.box(0, 0.0, -0.473, 1.94, 0.07, 0.01, 0, 'bk'); g.paint(CERAMIC); if (!S) for (const y of [0.13, 0.42]) g.box(0, y, -0.474, 1.7, 0.016, 0.01, 0, 'k');
+  g.loft(0, 0.49, 0, [[0, 1.95, 0.97, 0.05], [0.055, 1.97, 0.985, 0.06], [0.075, 1.95, 0.965, 0.06], [0.075, 1.95, 0.965, 0.06], [0.074, 1.74, 0.76, 0.3], [0.05, 1.68, 0.7, 0.3], [-0.3, 1.5, 0.56, 0.26], [-0.35, 1.3, 0.4, 0.18]], { capEnd: true });
+  g.paint(METAL.chrome); g.cyl(0.5, 0.142, 0, 0.03, 0.03, 0.006, 8);
+  // taps and shower at the right end, seen from inside the room
+  g.tube([[0.97, 0.7, 0.16], [0.88, 0.7, 0.16], [0.84, 0.69, 0.16], [0.83, 0.65, 0.16]], 0.022, 6); g.box(0.96, 0.67, 0.16, 0.03, 0.09, 0.09, 0.012); for (const z of [0.04, 0.28]) { g.cyl(0.93, 0.7, z, 0.03, 0.03, 0.03, 8); g.box(0.93, 0.725, z, 0.014, 0.012, 0.08, 0); }
+  g.tube([[0.97, 0.6, 0.44], [0.97, 1.96, 0.44], [0.9, 2.02, 0.38], [0.8, 1.98, 0.3]], 0.011, 5); g.at(0.78, 1.94, 0.28, { rz: 0.55, rx: 0.4 }, () => g.lathe(0, 0, 0, [[0.07, 0], [0.066, 0.015], [0.016, 0.05]], 10, { capStart: true }));
+  // rail for the curtain
+  g.tube([[-0.97, 2.02, 0.46], [-0.97, 2.02, -0.46], [0.97, 2.02, -0.46], [0.97, 2.02, 0.46]], 0.012, 6); for (const s of [-0.97, 0.97]) g.tube([[s, 0.55, 0.46], [s, 2.02, 0.46]], 0.012, 5);
+  const [t, u] = style.cloth; g.paint(t, L.FABRIC); g.box(0.42, 0.565, -0.41, 0.44, 0.014, 0.2, 0, 'b'); g.box(0.42, 0.24, -0.5, 0.44, 0.34, 0.014, 0); g.paint(DEEP(t, 0.8), L.FABRIC); g.box(0.42, 0.29, -0.5085, 0.44, 0.035, 0.002, 0, 'kbtlr');             // towel over the edge
+  for (const [x, z, h, q] of [[-0.6, 0.43, 0.2, '#5f8aa0'], [-0.5, 0.435, 0.16, '#d9cfa8'], [-0.41, 0.43, 0.18, '#7f9a6a']]) { g.paint(q); g.cyl(x, 0.565, z, 0.032, 0.03, h, 8); g.paint(PAPER); g.cyl(x, 0.565 + h, z, 0.014, 0.014, 0.03, 6); }
+  g.paint(u === t ? CLOTH.sage : u, L.FABRIC); g.box(-0.02, 0.565, 0.43, 0.14, 0.05, 0.08, 0.016);
 }
-// ---- a laundry basket that swallowed a sock ---------------------------------------------------------
-const BASKET = '#ffcf1f', BASKET_DARK = '#e39a00';
-function laundry(g, { rnd }) {
-  g.paint(BASKET); g.loft(0, 0, 0, [[0, 0.7, 0.7, 0.16], [0.03, 0.76, 0.76, 0.18], [0.7, 0.9, 0.9, 0.22], [0.72, 0.95, 0.95, 0.24], [0.79, 0.95, 0.95, 0.24], [0.79, 0.84, 0.84, 0.2], [0.68, 0.82, 0.82, 0.2]], { capStart: false, capEnd: false });
-  g.paint(GUMS); g.loft(0, 0.7, 0, [[0, 0.84, 0.84, 0.2], [0.02, 0.84, 0.84, 0.2]], { capEnd: true });
-  g.paint(BASKET_DARK); for (const [ry, front] of [[0, 1], [Math.PI / 2, 0], [Math.PI, 0], [-Math.PI / 2, 0]]) g.at(0, 0, 0, { ry }, () => { for (let i = -2; i <= 2; i++) for (const y of front ? [0.12] : [0.14, 0.42]) g.at(i * 0.13, y, -0.392 - y * 0.098, { rx: -0.1 }, () => g.box(0, 0, 0, 0.055, 0.2, 0.012, 0, 'kb')); });
-  for (const s of [-1, 1]) { g.paint(BASKET_DARK); g.tube([[s * 0.44, 0.5, -0.12], [s * 0.5, 0.55, -0.08], [s * 0.5, 0.55, 0.08], [s * 0.44, 0.5, 0.12]], 0.022, 6); }
-  const sock = pick(rnd, [LOUD.pink, LOUD.blue, LOUD.red]);                     // hangs out like a tongue
-  g.thin(() => { g.paint(sock, L.STRIPES); const w = 0.09, x = 0.06; g.skin([[0.74, -0.38], [0.81, -0.46], [0.74, -0.5], [0.5, -0.487], [0.38, -0.475]].map(([y, z], i) => Array.from({ length: 5 }, (_, k) => { const t = k / 4 - 0.5; return [x + t * 2 * w * (i === 4 ? 0.7 : 1), y - (i > 2 ? 0.02 * Math.cos(t * 5) : 0), z - 0.02 * Math.cos(t * 3)]; })), { closed: false, flip: true }); });
-  for (let i = 0; i < (g.simple ? 1 : 2); i++) { g.paint(pick(rnd, [LOUD.aqua, WHITE, LOUD.violet]), L.FABRIC); const a = i * 2.4 + 0.6; g.at(Math.cos(a) * 0.36, 0.79, Math.sin(a) * 0.36, { ry: -a, rz: -0.5 }, () => g.ball(0.04, -0.03, 0, 0.13, 0.05, 0.11, 8)); }
+// ---- a wicker hamper --------------------------------------------------------------------------------------
+function laundry(g, { rnd, style }) {
+  const S = g.simple, W = L.WICKER, dark = DEEP(WICKER, 0.7);
+  g.paint(WICKER, W); g.loft(0, 0, 0, [[0, 0.76, 0.76, 0.12], [0.4, 0.84, 0.84, 0.14], [0.76, 0.88, 0.88, 0.15]], {}); g.paint(DEEP(WICKER, 0.86), W); for (const [y, w] of S ? [[0.7, 0.9]] : [[0.0, 0.79], [0.36, 0.86], [0.7, 0.91]]) g.loft(0, y, 0, [[0, w - 0.01, w - 0.01, 0.13], [0.012, w + 0.015, w + 0.015, 0.14], [0.055, w + 0.015, w + 0.015, 0.14], [0.07, w - 0.01, w - 0.01, 0.13]], { capEnd: false });
+  g.paint(CLOTH.oatmeal, L.FABRIC); g.loft(0, 0.62, 0, [[0, 0.905, 0.905, 0.15], [0.17, 0.93, 0.93, 0.15], [0.18, 0.86, 0.86, 0.13], [0.04, 0.82, 0.82, 0.12]], {});          // linen lining turned over the edge
+  g.paint('#2a231d'); g.loft(0, 0.7, 0, [[0, 0.84, 0.84, 0.12], [0.001, 0.84, 0.84, 0.12]], { capEnd: true });
+  for (const s of [-1, 1]) { g.paint(dark, W); g.tube([[s * 0.44, 0.52, -0.13], [s * 0.5, 0.58, -0.1], [s * 0.5, 0.58, 0.1], [s * 0.44, 0.52, 0.13]], 0.02, 5); }
+  const wash = [style.cloth[0], CLOTH.white, CLOTH.sky, CLOTH.denim];
+  for (let i = 0; i < 3; i++) { const a = i * 2.2 + 0.5; g.paint(wash[i], L.FABRIC); g.at(Math.cos(a) * 0.2, 0.74, Math.sin(a) * 0.2, { ry: a }, () => g.ball(0, 0, 0, 0.2, 0.075, 0.15, 8)); }
+  g.thin(() => { g.paint(pick(rnd, [CLOTH.denim, CLOTH.brick, CLOTH.sage]), L.FABRIC); const w = 0.12, x = 0.17; g.skin([[0.78, -0.34, 1.3], [0.825, -0.455, 1.2], [0.78, -0.492, 1.1], [0.6, -0.492, 1], [0.41, -0.486, 0.92]].map(([y, z, k], i) => Array.from({ length: 6 }, (_, j) => { const t = j / 5 - 0.5; return [x + t * w * k * 1.3 + (i > 2 ? 0.02 * (i - 2) : 0), y, z - 0.016 * Math.cos(t * 5) + (j & 1) * 0.006]; })), { closed: false, flip: true }); });          // a sleeve
 }
-// ---- a bin on foot -------------------------------------------------------------------------------------
-const BIN = '#16b4dc', BIN_LID = '#ff4f9e';
+// ---- a metal trash can ---------------------------------------------------------------------------------------
 function bin(g) {
-  g.paint(BIN); g.loft(0, 0.1, 0, [[0, 0.62, 0.64, 0.08], [0.02, 0.64, 0.66, 0.08], [0.93, 0.84, 0.84, 0.1], [0.94, 0.9, 0.9, 0.1], [1.0, 0.9, 0.9, 0.1], [1.0, 0.82, 0.82, 0.08], [0.7, 0.78, 0.78, 0.08]], { capStart: true, capEnd: true });
-  g.at(0, 0.94, -0.436, { rx: -0.1 }, () => grin(g, 0, 0, 0, 0.6, 0.22, 6, { bend: 0.05, lower: true, tooth: 0.36 }));
-  g.at(0.17, 0.75, -0.44, { rx: 0.1, rz: 0.2 }, () => { g.paint(TONGUE); g.loft(0, -0.2, 0, [[0, 0.1, 0.02, 0.008], [0.03, 0.15, 0.035, 0.015], [0.2, 0.15, 0.03, 0.012]]); });
-  g.paint(INK); for (const s of [-1, 1]) g.at(s * 0.34, 0.12, 0.34, { rz: Math.PI / 2 }, () => g.cyl(0, -0.04, 0, 0.12, 0.12, 0.08, 14)); g.tube([[-0.34, 0.12, 0.34], [0.34, 0.12, 0.34]], 0.02, 6);
-  for (const s of [-1, 1]) sneaker(g, s * 0.19, 0, -0.22, LOUD.yellow, 1.1, s * -0.16);
+  const S = g.simple, n = S ? 16 : 40, ring = (y, r, rib) => Array.from({ length: n }, (_, i) => { const a = i / n * 6.283, q = r - (i & 1 ? rib : 0); return [Math.cos(a) * q, y, Math.sin(a) * q]; }), c = METAL.bin;
+  g.paint(c); g.skin([ring(0.02, 0.36, 0.012), ring(0.34, 0.385, 0.012)]); g.skin([ring(0.4, 0.39, 0.012), ring(0.72, 0.412, 0.012)]); g.skin([ring(0.78, 0.417, 0.012), ring(1.0, 0.43, 0.012)]);
+  g.paint(LIGHT(c, 1.18)); for (const [y, r, h] of [[0, 0.365, 0.035], [0.335, 0.393, 0.07], [0.715, 0.42, 0.07], [0.99, 0.435, 0.045]]) g.lathe(0, y, 0, [[r, 0], [r + 0.012, h * 0.3], [r + 0.012, h * 0.7], [r, h]], 20);
+  g.paint('#202226'); g.cap(ring(0.97, 0.42, 0), false); g.paint('#eceae4'); if (!S) g.thin(() => g.skin([ring(1.036, 0.425, -0.012), ring(1.04, 0.455, -0.012), ring(0.93, 0.462, -0.014), ring(0.87, 0.45, 0.012)], { flip: true }));            // the bag, turned over the rim
+  g.paint(DEEP(c, 0.75)); for (const s of [-1, 1]) g.tube([[s * 0.42, 0.79, -0.09], [s * 0.485, 0.77, -0.08], [s * 0.485, 0.77, 0.08], [s * 0.42, 0.79, 0.09]], 0.013, 5);
 }
-// ---- a doghouse, larger than its dog --------------------------------------------------------------------
-function doghouse(g) {
-  const c = LOUD.red, wall = '#ffd84a';
-  g.paint(LOUD.aqua); g.box(0, 0, 0.05, 1.34, 0.09, 1.34, 0.02);
-  g.paint(wall, L.SIDING); for (const s of [-1, 1]) g.box(s * 0.6, 0.08, 0.06, 0.06, 0.66, 1.16, 0.01); g.box(0, 0.08, 0.61, 1.2, 0.66, 0.06, 0.01);
-  // front wall with an arched hole: left, right, and a gable over the arch
-  g.paint(wall); for (const s of [-1, 1]) g.box(s * 0.445, 0.08, -0.5, 0.33, 0.66, 0.07, 0.01);
-  const arch = []; for (let i = 0; i <= 8; i++) { const a = Math.PI - i / 8 * Math.PI; arch.push([Math.cos(a) * 0.285, 0.5 + Math.sin(a) * 0.27]); }
-  for (const [z, f] of [[-0.535, 1], [-0.465, -1]]) for (let i = 0; i < 8; i++) { const [x0, y0] = arch[i], [x1, y1] = arch[i + 1], q = [[x1, y1, z], [x0, y0, z], [x0, 0.75, z], [x1, 0.75, z]]; if (f < 0) q.reverse(); g.quad(...q); }
-  for (let i = 0; i < 8; i++) { const [x0, y0] = arch[i], [x1, y1] = arch[i + 1]; g.quad([x0, y0, -0.535], [x1, y1, -0.535], [x1, y1, -0.465], [x0, y0, -0.465]); }
-  for (const [z, f] of [[-0.535, -1], [0.64, 1]]) { const v = [[-0.63 * f, 0.73, z], [0.63 * f, 0.73, z], [0, 1.2, z]]; g.tri(...v.map(p => g.vert(...p, 0, 0, f, p[0], p[1]))); }
-  g.paint('#2a1030'); g.box(0, 0.09, 0.05, 1.1, 0.02, 1.0, 0); g.box(0, 0.7, 0.05, 1.1, 0.03, 1.0, 0);
-  for (const s of [-1, 1]) g.at(s * 0.37, 0.94, 0, { rz: s * -0.64 }, () => { g.paint(c, L.ROOF); g.box(0, 0, 0, 0.98, 0.07, 1.46, 0.02); });
-  g.paint(WHITE); g.box(0, 1.2, 0, 0.12, 0.05, 1.48, 0.02);
-  for (const s of [-1, 1]) { g.paint(c); g.ball(s * 0.24, 1.08, -0.62, 0.19, 0.19, 0.11, 12); g.paint('#ffffff'); g.at(s * 0.1, 0.77, -0.545, () => g.loft(0, -0.17, 0, [[0, 0.07, 0.03, 0.012], [0.05, 0.15, 0.045, 0.02], [0.17, 0.17, 0.045, 0.02]])); }       // fangs
-  g.paint(INK); g.ball(0, 0.88, -0.56, 0.075, 0.05, 0.04, 9);
-  g.paint(LOUD.blue); g.lathe(0.52, 0, -0.62, [[0.11, 0], [0.09, 0.07], [0.075, 0.07], [0.06, 0.03]], 12); g.paint('#a8562f'); g.ball(0.52, 0.045, -0.62, 0.065, 0.03, 0.065, 7);
+// ---- a wooden doghouse --------------------------------------------------------------------------------------------
+function doghouse(g, { rnd }) {
+  const wall = pick(rnd, ['#e9e4d8', '#a9b8ae', '#b7835a']), trim = wall === '#b7835a' ? '#8a5f3f' : '#f4f1ea', roof = '#5b5753', S = g.simple;
+  g.paint('#8a6a4c', L.GRAIN); g.box(0, 0, 0.05, 1.3, 0.08, 1.24, 0, 'b');
+  g.paint(wall, L.SIDING); for (const s of [-1, 1]) g.box(s * 0.6, 0.08, 0.06, 0.05, 0.68, 1.12, 0, 'bt'); g.box(0, 0.08, 0.6, 1.2, 0.68, 0.05, 0, 'bt');
+  const arch = [[-0.285, 0.1], ...Array.from({ length: 9 }, (_, i) => { const a = Math.PI - i / 8 * Math.PI; return [Math.cos(a) * 0.285, 0.44 + Math.sin(a) * 0.25]; }), [0.285, 0.1]];
+  for (const s of [-1, 1]) g.box(s * 0.4425, 0.08, -0.5, 0.315, 0.68, 0.05, 0, 'bt');
+  for (const [z, f] of [[-0.525, 1], [-0.475, -1]]) for (let i = 1; i < 9; i++) { const [x0, y0] = arch[i], [x1, y1] = arch[i + 1], q = [[x1, y1, z], [x0, y0, z], [x0, 0.76, z], [x1, 0.76, z]]; if (f < 0) q.reverse(); g.quad(...q, q.map(p => [p[0], p[1]])); }
+  for (const [z, f] of [[-0.525, -1], [0.625, 1]]) { const v = [[-0.625 * f, 0.755, z], [0.625 * f, 0.755, z], [0, 1.17, z]]; g.tri(...v.map(p => g.vert(...p, 0, 0, f, p[0], p[1]))); }
+  g.paint(trim); g.skin([arch.map(([x, y]) => [x, y, -0.55]), arch.map(([x, y]) => [x * 1.17, y > 0.44 ? 0.44 + (y - 0.44) * 1.19 : y, -0.55])], { closed: false }); g.skin([arch.map(([x, y]) => [x, y, -0.47]), arch.map(([x, y]) => [x, y, -0.55])], { closed: false });
+  for (const x of [-0.6, 0.6]) g.box(x, 0.08, -0.51, 0.055, 0.66, 0.06, 0, 'bt');
+  g.paint('#2a211c'); g.box(0, 0.085, 0.05, 1.1, 0.01, 1.06, 0, 'blrfk'); g.box(0, 0.74, 0.05, 1.1, 0.01, 1.0, 0, 'tlrfk'); g.box(0, 0.09, 0.565, 1.1, 0.65, 0.01, 0, 'kbtlr'); for (const s of [-1, 1]) g.box(s * 0.57, 0.09, 0.05, 0.008, 0.65, 1.0, 0, s > 0 ? 'rfkbt' : 'lfkbt');
+  for (const s of [-1, 1]) g.at(s * 0.37, 0.935, 0, { rz: s * -0.585 }, () => { g.paint(roof, L.ROOF); g.box(0, 0, 0, 0.94, 0.05, 1.42, 0); g.paint(trim); for (const z of [-0.715, 0.715]) g.box(0, -0.045, z, 0.94, 0.09, 0.03, 0); });
+  g.paint(DEEP(roof, 0.8)); g.box(0, 1.19, 0, 0.13, 0.035, 1.43, 0, 'b');
+  g.at(0, 0.88, -0.535, () => { g.paint(trim); g.box(0, -0.03, 0, 0.17, 0.06, 0.016, 0, 'k'); for (const s of [-1, 1]) for (const y of [-0.028, 0.028]) g.ball(s * 0.095, y, 0, 0.038, 0.038, 0.012, 6); });          // a bone for a name plate
+  g.paint('#8f3b30'); g.lathe(0.5, 0, -0.62, [[0.12, 0], [0.095, 0.075], [0.08, 0.075], [0.07, 0.04]], 12); g.paint('#6f97a8'); g.lathe(0.5, 0, -0.62, [[0.075, 0.05], [0.002, 0.051]], 10);
+  if (!S && rnd() < 0.7) { g.paint('#c9c2b2'); g.box(-0.48, 0.015, -0.66, 0.13, 0.025, 0.03, 0); for (const s of [-1, 1]) for (const z of [-0.02, 0.02]) g.ball(-0.48 + s * 0.07, 0.028, -0.66 + z, 0.024, 0.02, 0.024, 5); }
 }
-function bush(g, { rnd }) { g.paint('#8a4f74'); for (let i = 0; i < 4; i++) { const a = i * 1.6 + rnd(); g.tube([[Math.cos(a) * 0.1, 0, Math.sin(a) * 0.1], [Math.cos(a) * 0.32, 0.45, Math.sin(a) * 0.32]], 0.03, 5); } }
+function bush(g, { rnd }) { g.paint('#5f4a38'); for (let i = 0; i < 5; i++) { const a = i * 1.3 + rnd(); g.tube([[Math.cos(a) * 0.08, 0, Math.sin(a) * 0.08], [Math.cos(a) * 0.3, 0.42, Math.sin(a) * 0.3]], 0.022, 4); } }
 
 export const SPOT_MODELS = { bed, wardrobe, bathtub, laundry, bush, bin, doghouse };
-/** Colours a kind comes in; the moving parts are tinted with the same one. */
-export const SPOT_TONES = { bed: [LOUD.aqua, LOUD.orange, LOUD.violet], wardrobe: ['#19c9ba', '#ff9a2e', '#a05cff', '#ff6a5a'] };
 
 // ---- moving parts, see props.js -------------------------------------------------------------------------
-const PLAIN = () => '#ffffff';
+const PLAIN = () => '#ffffff', GREEN = [0.36, 0.42, 0.34];
 export const SPOT_MOVERS = {
-  bed: [{                                         // the blanket is its tongue
-    at: [0, 0.46, 0.34], tint: PLAIN,
+  bed: [{                                         // the quilt
+    at: [0, 0.46, 0.34], tint: (rnd, style) => style.cloth[0],
     build(g) {
-      g.paint(TONGUE); g.loft(0, -0.12, -0.7, [[0, 1.46, 1.14, 0.16], [0.16, 1.47, 1.18, 0.18], [0.21, 1.36, 1.08, 0.18], [0.215, 0.9, 0.66, 0.14]], { capEnd: true });
-      g.paint('#e23a72'); g.loft(0, 0.09, -0.62, [[0, 0.05, 0.86, 0.024], [0.012, 0.03, 0.8, 0.014]]);
-      g.paint(TONGUE); g.box(0, 0.0, -0.13, 1.46, 0.1, 0.2, 0.045);
+      const n = g.simple ? 5 : 6, W = 1.46, X = i => (i / n - 0.5) * W, y = v => 0.125 + (v === 0 ? -0.02 : 0), Z = j => -(1.29 * j) / 6;
+      g.paint('#ffffff', L.QUILT); g.loft(0, -0.14, -0.64, [[0, W + 0.03, 1.28, 0.05], [0.05, W + 0.05, 1.3, 0.06], [0.22, W + 0.03, 1.28, 0.08], [0.26, W - 0.05, 1.2, 0.1]], { capEnd: true });
+      const shade = [[1, 1, 1], [0.86, 0.86, 0.86], [1, 0.96, 0.86]];           // patchwork on top
+      for (let j = 0; j < 5; j++) for (let i = 0; i < n; i++) { const k = (i * 2 + j) % 3; if (!k) continue; g.paint(shade[k], L.QUILT); const x0 = X(i) * 0.93, x1 = X(i + 1) * 0.93, z0 = -0.07 + Z(j) * 1.0, z1 = z0 - 0.215; g.quad([x0, y(1), z0], [x1, y(1), z0], [x1, y(1), z1], [x0, y(1), z1]); }
     },
-    pose(o, open, shake) { o.rotation.x = open * 0.55 + Math.abs(shake) * 0.07; o.rotation.z = shake * 0.03; o.scale.y = 1 + Math.abs(shake) * 0.35; },
+    pose(o, open, shake) { o.rotation.x = open * 0.5 + Math.abs(shake) * 0.07; o.rotation.z = shake * 0.03; o.scale.y = 1 + Math.abs(shake) * 0.35; },
   }],
   wardrobe: [-1, 1].map(s => ({
-    at: [s * 0.71, 0.12, -0.44],
+    at: [s * 0.712, 0.12, -0.44], tint: (rnd, style) => style.wood,
     build(g) {
-      const x = -s * 0.354; g.paint('#ffffff'); g.box(x, 0, 0, 0.703, 1.84, 0.05, 0.02);
-      g.paint([0.84, 0.82, 0.86]); g.box(x, 0.1, -0.02, 0.52, 0.62, 0.035, 0.018); g.at(x, 1.4, -0.02, { rx: -Math.PI / 2 }, () => g.cyl(0, 0, 0, 0.235, 0.235, 0.03, 20));
-      g.paint(LOUD.yellow); g.ball(-s * 0.642, 1.12, -0.05, 0.045, 0.05, 0.04, 9);                      // nose and handles in one
-      moustache(g, -s * 0.69, 0.98, -0.055, 1.35, -s);
+      const x = -s * 0.354, wood = '#ffffff', G = L.GRAIN; g.paint(wood, G); g.box(x, 0, 0, 0.7, 1.82, 0.034, 0);
+      for (const [y, h] of [[0.03, 0.66], [0.73, 1.06]]) panel(g, x, y, -0.03, 0.64, h, wood, G, { rail: 0.075, deep: 0.013 });
+      g.paint([1.2, 1.0, 0.72]); g.at(-s * 0.655, 0.92, -0.03, { rx: -Math.PI / 2 }, () => g.lathe(0, 0, 0, [[0.012, 0], [0.012, 0.015], [0.024, 0.028], [0.018, 0.045], [0.002, 0.05]], 8));
     },
-    pose(o, open, shake) { o.rotation.y = s * (-open * 1.85 - Math.abs(shake) * 0.14); },
+    pose(o, open, shake) { o.rotation.y = s * (-(s > 0 ? 0.24 : 0.02) - open * 1.6 - Math.abs(shake) * 0.14); },          // one door never quite shuts
   })),
   bathtub: [{                                     // drawn back to the wall: anywhere else it hangs between the camera and a kid beside the tub
     at: [-0.97, 0, 0.41], thin: true, tint: PLAIN,
-    build(g) { g.at(0, 0, 0, { ry: Math.PI / 2 }, () => { g.paint('#59e0d4', L.STRIPES); curtain(g, 0.18, 0, 0.36, 2.0, 0.34, 0.05, 6, 1); g.paint(WHITE); for (let i = 0; i < 7; i++) g.ball(0.02 + i * 0.053, 2.015, 0, 0.022, 0.026, 0.022, 5); }); },
+    build(g) { g.at(0, 0, 0, { ry: Math.PI / 2 }, () => { g.paint('#e6ecec', L.STRIPES); curtain(g, 0.18, 0, 0.36, 2.0, 0.34, 0.05, 6, 1); g.paint(METAL.chrome); for (let i = 0; i < 7; i++) g.box(0.02 + i * 0.053, 1.995, 0, 0.012, 0.05, 0.03, 0); }); },
     pose(o, open, shake) { o.scale.z = 1 - open * 0.4 + shake * 0.12; o.rotation.z = shake * 0.06; },
   }],
   laundry: [{
-    at: [0, 0.82, 0.4], tint: PLAIN,
+    at: [0, 0.8, 0.42], tint: PLAIN,
     build(g) {
-      g.paint(BASKET); g.loft(0, 0.03, -0.4, [[0, 0.94, 0.94, 0.24], [0.05, 0.97, 0.97, 0.25], [0.1, 0.8, 0.8, 0.24], [0.135, 0.45, 0.45, 0.2], [0.14, 0.2, 0.2, 0.09]]);
-      for (const s of [-1, 1]) g.ball(s * 0.2, 0.16, -0.7, 0.18, 0.18, 0.12, 12);
-      g.paint('#ffffff'); for (const s of [-1, 1]) g.box(s * 0.075, -0.07, -0.855, 0.13, 0.12, 0.04, 0.018);
+      g.paint(WICKER, L.WICKER); g.size *= 0.6; g.loft(0, 0.0, -0.42, [[0, 0.92, 0.92, 0.15], [0.055, 0.94, 0.94, 0.16], [0.1, 0.8, 0.8, 0.15], [0.125, 0.5, 0.5, 0.12], [0.13, 0.2, 0.2, 0.06]], { capStart: true, capEnd: true });
+      g.paint(DEEP(WICKER, 0.7), L.WICKER); g.tube([[-0.09, 0.12, -0.42], [-0.07, 0.17, -0.42], [0.07, 0.17, -0.42], [0.09, 0.12, -0.42]], 0.016, 5);
     },
-    pose(o, open, shake) { o.rotation.x = open * 1.15 + Math.abs(shake) * 0.2; o.position.y += Math.abs(shake) * 0.03; },
+    pose(o, open, shake) { o.rotation.x = 0.09 + open * 1.0 + Math.abs(shake) * 0.2; o.rotation.y = 0.1; o.position.y += Math.abs(shake) * 0.03; },
   }],
   bin: [{
-    at: [0, 1.1, 0.44], tint: PLAIN,
+    at: [0, 1.055, 0.4], tint: PLAIN,
     build(g) {
-      g.paint(BIN_LID); g.loft(0, 0, -0.45, [[0, 0.94, 0.96, 0.12], [0.04, 0.96, 0.98, 0.13], [0.09, 0.82, 0.84, 0.12], [0.11, 0.5, 0.52, 0.1]]);
-      for (const s of [-1, 1]) g.ball(s * 0.2, 0.17, -0.74, 0.18, 0.18, 0.12, 12);
+      const c = METAL.bin; g.paint(LIGHT(c, 1.1)); g.lathe(0, -0.03, -0.4, [[0.468, 0], [0.475, 0.02], [0.468, 0.045], [0.4, 0.07], [0.4, 0.07], [0.36, 0.085], [0.2, 0.115], [0.05, 0.125]], 22, { capStart: true, capEnd: true });
+      g.paint(DEEP(c, 0.7)); g.tube([[-0.09, 0.075, -0.4], [-0.08, 0.13, -0.4], [0.08, 0.13, -0.4], [0.09, 0.075, -0.4]], 0.013, 5);
     },
-    pose(o, open, shake) { o.rotation.x = open * 1.7 + Math.abs(shake) * 0.24; },
+    pose(o, open, shake) { o.rotation.set(0.1 + open * 1.5 + Math.abs(shake) * 0.24, 0, 0.09 * (1 - open)); o.position.x = 0.03; },
   }],
   bush: [{
-    at: [0, 0, 0], thin: true, tint: rnd => pick(rnd, ['#4fd06a', '#7fd63e', '#3fc488']),
+    at: [0, 0, 0], thin: true, tint: rnd => pick(rnd, ['#6f9a52', '#5d8a4a', '#86a65a']),
     build(g) {
-      const rnd = rng(9), c = [[0.36, 0.42, 0.5], [1.2, 1.25, 1.1]];
-      for (const [x, y, z, r] of [[0, 0.78, 0, 0.55], [-0.34, 0.5, 0.18, 0.42], [0.36, 0.52, 0.1, 0.42], [0.05, 0.46, -0.36, 0.42], [-0.02, 0.48, 0.36, 0.38], [-0.3, 0.42, -0.26, 0.36]]) g.foliage(x, y, z, r, r * 0.9, r, c, rnd, { leaves: 28, leaf: 0.165, sway: 0.02, seg: 10 });
-      for (let i = 0; i < 12; i++) { const a = rnd() * 6.283, h = 0.35 + rnd() * 0.3, r = 0.74; g.paint([5.5, 0.12, 3.2], L.FLAT, 0.03); g.ball(Math.cos(a) * r, h, Math.sin(a) * r, 0.045, 0.045, 0.045, 5); }
+      const rnd = rng(9), c = [GREEN, [1.15, 1.2, 1.05]];
+      for (const [x, y, z, r] of [[0, 0.8, 0.06, 0.54], [-0.38, 0.5, 0.12, 0.4], [0.4, 0.52, 0.08, 0.4], [0.06, 0.48, 0.34, 0.4], [-0.36, 0.44, -0.3, 0.33], [0.37, 0.42, -0.3, 0.33]]) g.foliage(x, y, z, r, r * 0.9, r, c, rnd, { leaves: 28, leaf: 0.15, sway: 0.02, seg: 10 });
+      g.paint([0.03, 0.035, 0.03]); g.ball(0, 0.33, -0.22, 0.26, 0.34, 0.24, 10);          // the way in
+      g.paint([0.95, 0.62, 0.55], L.GRAIN); for (const [x, a] of [[-0.12, 0.5], [0.13, -0.7], [0.03, 0.2]]) g.at(x, 0.0, -0.5, { rz: a, rx: 0.25 }, () => g.box(0, 0, 0, 0.014, 0.42, 0.014, 0, 'b'));
+      const blooms = []; for (let i = 0; i < (g.simple ? 5 : 13); i++) { const a = rnd() * 6.283, s = Math.sin(a), h = 0.5 + rnd() * 0.55, r = (h > 0.8 ? 0.52 : 0.74) * (s < -0.5 ? 0.86 : 1), at = [Math.cos(a) * r, h, s * r]; if (blooms.some(b => Math.hypot(b[0] - at[0], b[1] - at[1], b[2] - at[2]) < 0.34)) continue; blooms.push(at); g.paint([2.3, 1.55, 2.6], L.FLAT, 0.02); g.ball(...at, 0.05, 0.045, 0.05, 5); }          // white blossom, never two side by side: they look like eyes
     },
     pose(o, open, shake) { o.scale.set(1 + open * 0.12 + Math.abs(shake) * 0.05, 1 - open * 0.1 + shake * 0.07, 1 + open * 0.12 + Math.abs(shake) * 0.05); o.rotation.x = shake * 0.1; o.rotation.z = shake * 0.13; },
   }],
-  doghouse: [{
-    at: [0, 0.6, -0.49], tint: PLAIN,
-    build(g) { g.paint(TONGUE); g.loft(0, -0.5, 0, [[0, 0.24, 0.02, 0.008], [0.05, 0.38, 0.035, 0.015], [0.14, 0.44, 0.04, 0.018], [0.56, 0.44, 0.03, 0.012]]); g.paint('#e23a72'); g.box(0, -0.4, -0.02, 0.022, 0.4, 0.012, 0, 'k'); },
-    pose(o, open, shake) { o.rotation.x = -open * 1.25 + shake * 0.3; },
+  doghouse: [{                                    // strips of cloth against the wind
+    at: [0, 0.665, -0.495], tint: PLAIN,
+    build(g) { for (const [x, l, k] of [[-0.19, 0.4, 0.9], [-0.065, 0.45, 1], [0.065, 0.36, 0.92], [0.19, 0.42, 1.04]]) { const top = Math.abs(x) > 0.1 ? -0.075 : 0; g.paint(DEEP('#7d6a4e', k), L.FABRIC); g.box(x, -l + top, k * 0.012 - 0.012, 0.122, l, 0.008, 0, 't'); } },
+    pose(o, open, shake) { o.rotation.x = -0.12 - open * 1.2 + shake * 0.3; },
   }],
-};
-
-/**
- * Eyes per kind: part = index of the moving part they sit on (none = the fixed body), the rest as in eyes.js. tone = lid in the colour of
- * the thing itself. `pair` mirrors one entry to both sides; big and small pupils and crooked lids are what makes them look alive.
- */
-const pair = e => [{ ...e, at: [-e.at[0], e.at[1], e.at[2]], side: -(e.side ?? 0), tilt: -(e.tilt ?? 0) }, { ...e, ...e.right }];
-export const SPOT_EYES = {
-  bed: pair({ at: [0.33, 1.0, 0.86], r: 0.21, up: 0.16, lid: 0.35, tilt: -0.16, pupil: 0.36, tone: true }),
-  wardrobe: [0, 1].map(i => ({ part: i, at: [(i ? -1 : 1) * 0.354, 1.4, -0.05], r: 0.205, lid: i ? 0.3 : 0.55, tilt: (i ? -1 : 1) * 0.28, pupil: 0.36, tone: true })),
-  bathtub: pair({ at: [0.19, 0.67, -0.42], r: 0.16, up: 0.22, lid: 0.62, pupil: 0.44, skin: TUB }).map(e => ({ ...e, at: [e.at[0] + 0.55, e.at[1], e.at[2]] })),
-  laundry: pair({ part: 0, at: [0.2, 0.18, -0.78], r: 0.165, up: 0.2, pupil: 0.34, skin: BASKET, right: { r: 0.185, pupil: 0.27 } }),
-  bush: pair({ part: 0, at: [0.21, 0.86, -0.56], r: 0.185, up: 0.1, pupil: 0.38, orbit: true, lid: 1.1, skin: '#3fae5a' }),
-  bin: pair({ part: 0, at: [0.2, 0.19, -0.82], r: 0.17, up: 0.18, lid: 0.12, tilt: 0.34, pupil: 0.33, skin: BIN_LID }),
-  doghouse: pair({ at: [0.24, 1.1, -0.69], r: 0.17, up: 0.08, lid: 0.7, tilt: -0.34, pupil: 0.48, skin: LOUD.red }),
 };

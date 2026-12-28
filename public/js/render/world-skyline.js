@@ -4,8 +4,10 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { WORLD, rng } from '../shared/constants.js';
 import { MOON_DIR, MAGENTA_DIR } from './lighting.js';
-import { SKY, LOUD, WHITE, INK } from './world-look.js';
+import { SKY, LOUD } from './world-look.js';
 import { Geo, STRIDE, rgb } from './world-geo.js';
+
+const WHITE = '#fff8f2', INK = '#2a1b3d';          // the giants keep their own white and black
 
 const C = WORLD / 2, EAST = Math.atan2(MAGENTA_DIR.z, MAGENTA_DIR.x), step = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const mix = (a, b, k) => a + (b - a) * k;

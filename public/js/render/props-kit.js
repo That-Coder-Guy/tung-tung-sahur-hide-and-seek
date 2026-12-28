@@ -1,43 +1,89 @@
-// Small things that several models share.
-import { LOUD, WHITE, INK, CHROME } from './world-look.js';
+// Small things that several models share, and how a room is furnished.
+import { rng, PROPS, STRUCT } from '../shared/constants.js';
+import { LAYER as L } from './world-textures.js';
+import { rgb } from './world-geo.js';
+import { LOUD, WHITE, INK, CHROME, FURNISH, METAL, PAPER } from './world-look.js';
 
 export { LOUD, WHITE, INK, CHROME };
 export const pick = (rnd, a) => a[Math.floor(rnd() * a.length)];
-export const TONGUE = '#ff5c8a', GUMS = '#5c1240';
+export const LIGHT = (c, k = 1.12) => rgb(c).map(v => Math.min(1, v * k + 0.02)), DEEP = (c, k = 0.6) => (typeof c === 'string' ? rgb(c) : c).map(v => v * k);
 
-/** A high-top sneaker about 0.3 m long at size 1, toe towards -Z, heel at the origin. */
-export function sneaker(g, x, y, z, color, s = 1, ry = 0) {
-  g.at(x, y, z, { ry, s }, () => {
-    g.paint(WHITE); g.loft(0, 0, -0.11, [[0, 0.13, 0.31, 0.055], [0.045, 0.14, 0.32, 0.06]]);
-    g.ball(0, 0.05, -0.21, 0.063, 0.045, 0.058, 8);
-    g.paint(color); g.ball(0, 0.05, -0.12, 0.062, 0.075, 0.12, 8); g.loft(0, 0.04, -0.02, [[0, 0.12, 0.14, 0.05], [0.13, 0.12, 0.13, 0.05]]);
-    if (!g.simple) { g.paint(WHITE); for (let i = 0; i < 3; i++) g.box(0, 0.1 + i * 0.026, -0.155 + i * 0.03, 0.075, 0.012, 0.014, 0); g.paint(LOUD.yellow); g.ball(0.055, 0.115, -0.02, 0.012, 0.03, 0.03, 6); }
-  });
+/**
+ * What everything in room number id (-1 = outdoors) is made of, so that a room looks bought together: one wood, one cabinet paint, one worktop,
+ * one metal, cloth and accents in the order in which they are used, dice = 0..1 for variants that should match (two armchairs).
+ */
+export function roomStyle(level, id = -1) {
+  const F = FURNISH[level.rooms[id]?.kind ?? 'yard'] ?? FURNISH.hall, r = rng((level.seed * 7919 + (id + 2) * 104729) >>> 0);
+  const mix = a => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const k = Math.floor(r() * (i + 1)); [b[i], b[k]] = [b[k], b[i]]; } return b; };
+  const kitchen = F === FURNISH.kitchen;                                     // its paint is also on the cabinets that world-house.js hangs on the wall
+  return { wood: pick(r, F.wood), paint: kitchen ? F.paint[(level.seed >>> 3) % F.paint.length] : pick(r, F.paint), top: pick(r, F.top), cloth: mix(F.cloth), accent: mix(F.accent), metal: F.metal, dice: r() };
 }
-/** Open mouth with a row of teeth, facing -Z, curved upwards at the corners; (x, y) = middle of its upper edge. */
-export function grin(g, x, y, z, w, h, teeth, { bend = 0.12, lower = false, tooth = 0.45 } = {}) {
-  const n = g.simple ? 6 : 10, up = t => bend * t * t, deep = t => h * Math.sqrt(Math.max(0, 1 - t * t * 0.9));
-  g.paint(GUMS);
-  for (let i = 0; i < n; i++) { const a = -1 + i / n * 2, b = -1 + (i + 1) / n * 2, p = (t, k) => [x + t * w / 2, y + up(t) - k * deep(t), z]; g.quad(p(b, 1), p(a, 1), p(a, 0), p(b, 0)); }
-  g.paint('#ffffff');
-  for (const low of lower ? [0, 1] : [0]) for (let i = 0; i < teeth; i++) {
-    const c = (i + 0.5) / teeth * 1.86 - 0.93, W = 0.42 / teeth * w, base = y + up(c) - low * deep(c), t = (low ? 1 : -1) * tooth * deep(c), [a, b] = low ? [base, base + t] : [base + t, base];
-    g.box(x + c * w / 2, a, z - 0.012, W * 2, b - a, 0.03, 0.0, 'k');
+
+/** Front of a drawer or cabinet door that faces -Z: a flat frame round a sunk panel. z = its front; back = depth of the sides, 0 = flush. */
+export function panel(g, x, y, z, w, h, color, layer = L.FLAT, { rail = 0.055, deep = 0.012, back = 0.02 } = {}) {
+  const X = [x + w / 2, x - w / 2], Y = [y, y + h], r = Math.min(rail, w * 0.3, h * 0.3), b = Math.min(0.012, r * 0.4), q = (a, c, d, e, turn) => { const p = [a, c, d, e]; g.quad(...p, p.map(([u, v]) => (turn ? [v, u] : [u, v]))); };
+  g.paint(color, layer);
+  const o = [[X[0], Y[0]], [X[1], Y[0]], [X[1], Y[1]], [X[0], Y[1]]], i = o.map(([u, v], k) => [u + (k === 0 || k === 3 ? -r : r), v + (k < 2 ? r : -r)]), n = i.map(([u, v], k) => [u + (k === 0 || k === 3 ? -b : b), v + (k < 2 ? b : -b)]);
+  const at = ([u, v], k) => [u, v, k];
+  for (let k = 0; k < 4; k++) { const m = (k + 1) % 4; q(at(o[k], z), at(o[m], z), at(i[m], z), at(i[k], z), !(k & 1)); }
+  q(...n.map(p => at(p, z + deep)));
+  g.paint(DEEP(color, 0.62), layer);
+  for (let k = 0; k < 4; k++) { const m = (k + 1) % 4; q(at(i[k], z), at(i[m], z), at(n[m], z + deep), at(n[k], z + deep)); if (back) q(at(o[m], z), at(o[k], z), at(o[k], z + back), at(o[m], z + back)); }
+  g.paint(color, layer);
+}
+/** Round knob that sticks out towards -Z. */
+export function knob(g, x, y, z, color, r = 0.017) { g.paint(color); if (g.simple) g.box(x, y - r, z - 0.018, r * 1.8, r * 1.8, 0.036, 0, 'k'); else g.at(x, y, z, { rx: -Math.PI / 2 }, () => g.lathe(0, 0, 0, [[r * 0.45, 0], [r * 0.45, 0.012], [r, 0.02], [r * 0.8, 0.034], [0.002, 0.038]], 7)); }
+/** Bar handle that stands off a front, len along x or (up) along y. */
+export function handle(g, x, y, z, len, color, up = false, r = 0.008) {
+  g.paint(color); const h = len / 2, p = up ? [[x, y - h, z], [x, y - h, z - 0.03], [x, y + h, z - 0.03], [x, y + h, z]] : [[x - h, y, z], [x - h, y, z - 0.03], [x + h, y, z - 0.03], [x + h, y, z]];
+  if (g.simple) { if (up) g.box(x, y - h, z - 0.022, r * 2.4, len, 0.02, 0, 'kbt'); else g.box(x, y - r, z - 0.022, len, r * 2.4, 0.02, 0, 'klr'); } else g.tube(p, r, 4);
+}
+/** Tapered leg of a chair, table or sofa; (dx, dz) = how far its foot stands out. */
+export function leg(g, x, z, h, r, color, dx = 0, dz = 0, layer = L.GRAIN) { g.paint(color, layer); g.tube([[x + dx, 0, z + dz], [x, h, z]], [r * 0.62, r], g.simple ? 4 : 7); }
+/** Soft cushion: a stuffed box. (x, z) = centre, y = bottom. */
+export function cushion(g, x, y, z, w, h, d, r = 0.06, layer = L.FABRIC, color = null) {
+  if (color) g.paint(color, layer); const e = Math.min(r * 0.55, h * 0.3), k = Math.min(r * 0.9, w * 0.2, d * 0.3);
+  g.loft(x, y, z, [[0, w - k, d - k, r * 0.7], [e, w, d, r], [h - e, w, d, r], [h, w - k, d - k, r * 0.7]], { capStart: false, capEnd: true });
+}
+const SIDE = [[0, 1], [1, 0], [0, -1], [-1, 0]];       // from a prop to the wall behind it, per rot
+/** Is there nothing but wall all along the back of a prop? */
+export function backed(level, p) {
+  const { w, d } = PROPS[p.type], up = (p.storey ?? 0) * level.size ** 2, [dx, dz] = SIDE[p.rot], k = d / 2 + 0.25;
+  for (let t = 0.25 - w / 2; t < w / 2; t += 0.5) if (level.struct?.[Math.floor((p.x + dx * k + dz * t) * 2) + Math.floor((p.z + dz * k - dx * t) * 2) * level.size + up] !== STRUCT.WALL) return false;
+  return true;
+}
+/** Square scatter cushion that leans back; (x, y, z) = its middle, rx = how far. */
+export function pillow(g, x, y, z, rx, rz, size, color, layer = L.FABRIC) {
+  g.at(x, y, z, { rx, rz }, () => { g.paint(color, layer); const h = size / 2, f = (d, k) => [[-h, -h], [-h * 0.05, -h * 0.9], [h, -h], [h * 0.9, 0], [h, h], [0, h * 0.9], [-h, h], [-h * 0.9, 0]].map(([u, v]) => [u * k, v * k, d]); g.skin([f(0.062, 0.45), f(0.05, 0.75), f(0, 1), f(-0.05, 0.75), f(-0.062, 0.45)], { capStart: true, capEnd: true, flip: true }); });
+}
+/** Books side by side from x0 to x1 (standing on y, backs at the front, z = middle); every few of them a gap or one that leans. */
+export function books(g, x0, x1, y, z, tall, depth, rnd, colors) {
+  let c = pick(rnd, colors);
+  for (let x = x0; x < x1;) {
+    const w = (g.simple ? 0.075 : 0.036) + rnd() * (g.simple ? 0.05 : 0.03), h = tall * (0.72 + rnd() * 0.27), d = depth * (0.82 + rnd() * 0.18); if (x + w > x1) break;
+    if (rnd() < 0.6) c = pick(rnd, colors);
+    g.paint(DEEP(c, 0.66 + rnd() * 0.36)); g.box(x + w / 2, y, z + (depth - d) / 2, w - 0.003, h, d, 0, 'bk');
+    if (!g.simple && rnd() < 0.3) { g.paint(rnd() < 0.5 ? METAL.brass : PAPER); g.box(x + w / 2, y + h * 0.72, z + (depth - d) / 2 - d / 2 - 0.001, w - 0.008, h * 0.07, 0.002, 0, 'bktlr'); }
+    x += w + (rnd() < 0.06 ? 0.03 : 0);
   }
 }
-/** Curled ends, facing -Z; side 0 = the whole thing, +1 or -1 = one half that starts at x. */
-export function moustache(g, x, y, z, s = 1, side = 0) {
-  g.paint(INK);
-  for (const k of side ? [side] : [-1, 1]) g.tube([[x + k * 0.01 * s, y, z], [x + k * 0.1 * s, y - 0.035 * s, z - 0.012], [x + k * 0.22 * s, y - 0.02 * s, z], [x + k * 0.3 * s, y + 0.06 * s, z], [x + k * 0.27 * s, y + 0.12 * s, z]], [0.045, 0.055, 0.036, 0.018, 0.006].map(r => r * s), 7);
+/** A few books lying on top of each other. */
+export function bookStack(g, x, y, z, n, rnd, colors, w = 0.25, d = 0.18) {
+  for (let i = 0; i < n; i++) { const h = 0.025 + rnd() * 0.022; g.at(x, y, z, { ry: (rnd() - 0.5) * 0.5 }, () => { g.paint(DEEP(colors[i % colors.length], 0.9)); g.box(0, 0, 0, w, h, d, 0, 'b'); if (!g.simple) { g.paint(PAPER); g.box(0.004, 0.005, -0.002, w - 0.004, h - 0.01, d, 0, 'btkr'); } }); y += h; }
+  return y;
 }
-export function rubberDuck(g, x, y, z, ry = 0.8) {
-  g.at(x, y, z, { ry }, () => { g.paint(LOUD.yellow); g.ball(0, 0.03, 0, 0.06, 0.045, 0.085, 8); g.ball(0, 0.1, -0.045, 0.04, 0.04, 0.04, 8); g.paint('#ff7a1f'); g.ball(0, 0.095, -0.09, 0.02, 0.009, 0.022, 5); g.paint(INK); for (const s of [-1, 1]) g.ball(s * 0.032, 0.115, -0.066, 0.008, 0.008, 0.006, 4); });
+/** Framed photograph on a stand: grass, sky, a hill. No people. */
+export function photo(g, x, y, z, w, h, frame, ry = 0) {
+  g.at(x, y, z, { ry, rx: 0.16 }, () => { g.paint(frame); g.box(0, 0, 0, w, h, 0.014, 0, 'b'); const q = (c, a, b, u, v, k) => { g.paint(c); g.quad([b, u, -0.008 - k * 0.001], [a, u, -0.008 - k * 0.001], [a, v, -0.008 - k * 0.001], [b, v, -0.008 - k * 0.001]); }; const m = 0.014;
+    q('#b9cfdd', -w / 2 + m, w / 2 - m, m, h - m, 0); q('#7f9a6a', -w / 2 + m, w / 2 - m, m, h * 0.42, 1); if (!g.simple) q('#e9d9a8', -w * 0.1, w * 0.2, h * 0.5, h * 0.68, 1); });
 }
-/** Glass column in which something slowly changes its mind. Shines by itself. */
-export function lavaLamp(g, glow, halo, x, y, z, color, s = 1) {
-  g.paint(CHROME); g.lathe(x, y, z, [[0.06 * s, 0], [0.036 * s, 0.09 * s], [0.055 * s, 0.13 * s]], 10); g.lathe(x, y + 0.38 * s, z, [[0.036 * s, 0], [0.022 * s, 0.05 * s], [0.002, 0.052 * s]], 10);
-  const c = glow.paint(color).c; glow.paint(c.map(v => v * 1.1 + 0.08)); glow.lathe(x, y + 0.13 * s, z, [[0.055 * s, 0], [0.06 * s, 0.06 * s], [0.036 * s, 0.25 * s]], 10);
-  if (!glow.simple) { glow.paint([2.3, 1.9, 0.7]); for (const [q, h, r] of [[0.012, 0.2, 0.052], [-0.012, 0.3, 0.045]]) glow.ball(x + q * s, y + h * s, z, r * s, r * 1.25 * s, r * s, 7); }
-  halo?.(x, y + 0.24 * s, z, 0.55 * s, c.map(v => v * 0.2 + 0.02));
+/** Mug with a handle. */
+export function mug(g, x, y, z, color, ry = 0.5) { g.at(x, y, z, { ry }, () => { g.paint(color); g.lathe(0, 0, 0, [[0.036, 0], [0.04, 0.09], [0.034, 0.09], [0.032, 0.07]], 8, { capEnd: true }); if (!g.simple) g.tube([[0.038, 0.07, 0], [0.066, 0.062, 0], [0.062, 0.03, 0], [0.037, 0.022, 0]], 0.006, 4); }); }
+/** Folded towels or blankets, a pile of n. */
+export function folded(g, x, y, z, w, h, d, n, colors) { for (let i = 0; i < n; i++) { g.paint(colors[i % colors.length], L.FABRIC); g.box(x, y, z, w * (1 - (i % 2) * 0.05), h * 0.94, d, 0.018); y += h; } return y; }
+/** Table lamp: turned foot and cloth shade that glows. */
+export function tableLamp(g, glow, halo, x, y, z, foot, s = 1) {
+  g.paint(foot); g.lathe(x, y, z, [[0.07 * s, 0], [0.07 * s, 0.012 * s], [0.03 * s, 0.03 * s], [0.055 * s, 0.11 * s], [0.05 * s, 0.16 * s], [0.012 * s, 0.22 * s], [0.012 * s, 0.27 * s]], 10);
+  glow.paint([1.0, 0.72, 0.42]); glow.thin(() => glow.lathe(x, y + 0.25 * s, z, [[0.135 * s, 0], [0.085 * s, 0.19 * s]], 12, { capEnd: true }));
+  halo?.(x, y + 0.34 * s, z, 0.8 * s, [0.2, 0.13, 0.065]);
 }
-export const CARDBOARD = '#eab072';

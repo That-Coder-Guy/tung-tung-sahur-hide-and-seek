@@ -1,89 +1,93 @@
 // What stands in the garden besides the hiding places. Same rules as in props.js.
 import { LAYER as L } from './world-textures.js';
 import { STRIDE, rgb } from './world-geo.js';
-import { BULBS } from './world-look.js';
-import { pick, sneaker, LOUD, WHITE, INK, CHROME, CARDBOARD } from './props-kit.js';
+import { BULBS, WOOD, METAL, CERAMIC, RUBBER, TERRACOTTA, SOIL, PAPER } from './world-look.js';
+import { pick, DEEP } from './props-kit.js';
 
 function tree(g, { rnd }) {
-  const bark = pick(rnd, ['#9a5f7a', '#8a567a', '#a5687a']), fruit = rnd() < 0.5, tall = 0.9 + rnd() * 0.25, lean = (rnd() - 0.5) * 0.3;
-  g.paint(bark); g.lathe(0, 0, 0, [[0.34, 0], [0.24, 0.12], [0.19, 0.5], [0.165, 1.3], [0.15, 2.1 * tall]], 10);
-  if (!g.simple) for (let i = 0; i < 5; i++) { const a = i / 5 * 6.283 + 0.4; g.tube([[Math.cos(a) * 0.12, 0.16, Math.sin(a) * 0.12], [Math.cos(a) * 0.3, 0.04, Math.sin(a) * 0.3], [Math.cos(a) * 0.46, -0.03, Math.sin(a) * 0.46]], [0.09, 0.06, 0.02], 6); }
+  const bark = pick(rnd, ['#6f5644', '#7a6350', '#5f4c3f']), apples = rnd() < 0.25, tall = 0.9 + rnd() * 0.25, lean = (rnd() - 0.5) * 0.3, S = g.simple;
+  g.paint(bark, L.GRAIN); g.lathe(0, 0, 0, [[0.33, 0], [0.24, 0.12], [0.19, 0.5], [0.165, 1.3], [0.15, 2.1 * tall]], 10);
+  if (!S) for (let i = 0; i < 5; i++) { const a = i / 5 * 6.283 + 0.4; g.tube([[Math.cos(a) * 0.12, 0.16, Math.sin(a) * 0.12], [Math.cos(a) * 0.3, 0.04, Math.sin(a) * 0.3], [Math.cos(a) * 0.46, -0.03, Math.sin(a) * 0.46]], [0.09, 0.06, 0.02], 6); }
   const top = 2.05 * tall, clumps = [[lean, top + 1.35, 0, 1.05]];
   for (let i = 0; i < 5; i++) { const a = i / 5 * 6.283 + rnd() * 0.7, r = 0.75 + rnd() * 0.3; clumps.push([Math.cos(a) * r + lean, top + 0.62 + rnd() * 0.5, Math.sin(a) * r, 0.68 + rnd() * 0.2]); }
-  for (const [x, y, z] of clumps.slice(1, 5)) { g.paint(bark); g.tube([[0, top * 0.82, 0], [x * 0.45, top + 0.1, z * 0.45], [x * 0.85, y - 0.1, z * 0.85]], [0.1, 0.07, 0.04], 6); }
-  const greens = pick(rnd, [['#1f7f5a', '#7fe04a'], ['#1c7a70', '#5fe08a'], ['#2f8a45', '#b4ec4a']]);
+  for (const [x, y, z] of clumps.slice(1, 5)) { g.paint(bark, L.GRAIN); g.tube([[0, top * 0.82, 0], [x * 0.45, top + 0.1, z * 0.45], [x * 0.85, y - 0.1, z * 0.85]], [0.1, 0.07, 0.04], S ? 4 : 6); }
+  const greens = pick(rnd, [['#2c4f2e', '#6f9a4a'], ['#2a4a38', '#5f8f58'], ['#3a5630', '#8aa84e'], ['#4f4a26', '#a89a48']]);
   for (const [x, y, z, r] of clumps) g.foliage(x, y, z, r, r * 0.76, r, greens, rnd, { leaves: 34, leaf: 0.185, sway: 0.05, seg: 11 });
-  if (fruit) for (let i = 0; i < (g.simple ? 6 : 9); i++) { const c = clumps[1 + i % 5], a = rnd() * 6.283; g.paint(pick(rnd, [LOUD.orange, LOUD.pink, LOUD.yellow]), L.FLAT, 0.06); g.ball(c[0] + Math.cos(a) * c[3] * 0.8, c[1] - c[3] * (0.45 + rnd() * 0.15), c[2] + Math.sin(a) * c[3] * 0.8, 0.095, 0.095, 0.095, 6); }
-  else if (rnd() < 0.7) {                         // somebody's shoes, up there since last summer
-    const c = clumps[1], x = c[0] * 1.1, z = c[2] * 1.1, y = 1.75, color = pick(rnd, [LOUD.red, LOUD.blue, LOUD.pink]);
-    for (const s of [-1, 1]) { const Y = y + s * 0.12; g.paint(WHITE); g.tube([[x, c[1] - 0.3, z], [x + s * 0.07, Y + 0.3, z]], 0.008, 3); g.at(x + s * 0.09, Y, z, { rx: -1.0 }, () => sneaker(g, 0, 0, 0, color, 1.05)); }
-  }
+  if (apples) for (let i = 0; i < (S ? 4 : 9); i++) { const c = clumps[1 + i % 5], a = rnd() * 6.283; g.paint('#a63a30', L.FLAT, 0.06); g.ball(c[0] + Math.cos(a) * c[3] * 0.8, c[1] - c[3] * (0.45 + rnd() * 0.15), c[2] + Math.sin(a) * c[3] * 0.8, 0.033, 0.033, 0.033, 6); }
+  else if (rnd() < 0.3) g.at(0, 1.62, 0, { ry: rnd() * 6 }, () => {          // nesting box
+    g.paint(WOOD.painted, L.GRAIN); g.box(0, 0, -0.24, 0.17, 0.22, 0.15, 0); g.paint('#8f3b30', L.GRAIN); g.at(0, 0.22, -0.25, { rx: 0.25 }, () => g.box(0, 0, 0, 0.22, 0.02, 0.22, 0)); g.paint('#1d1a1c'); g.at(0, 0.13, -0.316, { rx: -Math.PI / 2 }, () => g.cyl(0, 0, 0, 0.026, 0.026, 0.003, 8)); });
 }
-/** A small car, and the baguette it was built to carry. */
+/** A family saloon that has seen a few winters. */
 function car(g, { rnd, glow, halo }) {
-  const c = pick(rnd, [LOUD.pink, LOUD.yellow, LOUD.aqua, LOUD.orange]), body = rgb(c);
-  g.paint(INK); g.box(0, 0.24, 0, 1.6, 0.2, 3.5, 0.04);
-  g.paint(body); g.loft(0, 0.3, 0, [[0, 1.78, 3.72, 0.22], [0.06, 1.88, 3.84, 0.28], [0.3, 1.9, 3.86, 0.3], [0.3, 1.9, 3.86, 0.3], [0.33, 1.93, 3.88, 0.31], [0.36, 1.9, 3.86, 0.3], [0.44, 1.84, 3.76, 0.32], [0.5, 1.7, 3.6, 0.34]]);
-  g.paint(WHITE); g.loft(0, 0.62, 0, [[0, 1.915, 3.875, 0.3], [0.035, 1.915, 3.875, 0.3]], {});
-  // cabin: dark glass block, then painted roof and pillars over it
-  const cabin = (y, w, d, z, r) => [y, w, d, r, z], levels = [cabin(0.78, 1.6, 2.3, 0.22, 0.28), cabin(1.28, 1.34, 1.72, 0.26, 0.24)];
-  const ring = ([y, w, d, r, z], s = 1) => { const p = []; const hw = w / 2 * s - r, hd = d / 2 * s - r; for (const [sx, sz, a0] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]]) for (let i = 0; i <= 3; i++) { const a = (a0 + i / 3) * Math.PI / 2; p.push([sx * hw + Math.cos(a) * r, y, z + sz * hd + Math.sin(a) * r]); } return p; };
-  g.paint('#2a2258'); g.skin(levels.map(l => ring(l)));
-  g.paint(WHITE); g.skin([ring([1.26, 1.4, 1.78, 0.25, 0.26]), ring([1.33, 1.42, 1.8, 0.26, 0.26]), ring([1.39, 1.3, 1.66, 0.26, 0.26]), ring([1.41, 1.0, 1.3, 0.24, 0.26])], { capStart: true, capEnd: true });
-  g.paint(body); for (const sx of [-1, 1]) for (const [z0, z1] of [[-0.86, -0.54], [0.3, 0.27], [1.3, 1.06]]) g.tube([[sx * 0.77, 0.78, z0], [sx * 0.665, 1.29, z1]], 0.035, 6);
-  g.paint('#9f9cff'); for (const s of [-1, 1]) g.quad(...(s > 0 ? [[0.62, 0.85, -0.925], [0.2, 0.85, -0.925], [0.26, 1.22, -0.655], [0.44, 1.22, -0.655]] : [[-0.1, 0.85, -0.925], [-0.3, 0.85, -0.925], [-0.14, 1.22, -0.655], [0.02, 1.22, -0.655]]));
-  for (const sx of [-1, 1]) for (const z of [-1.18, 1.18]) {
-    g.at(sx * 0.82, 0.32, z, { rz: Math.PI / 2 }, () => { g.paint(INK); g.cyl(0, -0.13, 0, 0.32, 0.32, 0.26, 18); g.paint(WHITE); g.cyl(0, sx > 0 ? -0.155 : 0.125, 0, 0.2, 0.2, 0.03, 16); g.paint(LOUD.yellow); g.cyl(0, sx > 0 ? -0.17 : 0.13, 0, 0.09, 0.09, 0.04, 10); });
-    g.paint(body.map(v => v * 0.8)); const arch = []; for (let i = 0; i <= 8; i++) { const a = i / 8 * Math.PI; arch.push([sx * 0.94, 0.34 + Math.sin(a) * 0.4, z + Math.cos(a) * 0.4]); } g.tube(arch, 0.045, 6);
-  }
+  const c = rgb(pick(rnd, ['#7d2a26', '#2f4a6b', '#a7acb0', '#3f5a48', '#d9d6cd', '#5b6f85'])), dark = '#1f2126', glass = '#2b3846', S = g.simple;
+  g.paint(dark); g.box(0, 0.2, 0, 1.56, 0.16, 3.5, 0, 't');
+  // body: cross-sections from the nose to the tail, [z, half width, height of the bonnet, of its edge, bottom]
+  const cut = [[-1.93, 0.74, 0.58, 0.52, 0.36], [-1.88, 0.83, 0.66, 0.6, 0.28], [-1.6, 0.9, 0.74, 0.69, 0.24], [-0.88, 0.93, 0.83, 0.78, 0.24], [0.3, 0.94, 0.86, 0.81, 0.24], [1.22, 0.93, 0.89, 0.83, 0.24], [1.72, 0.89, 0.88, 0.81, 0.26], [1.88, 0.84, 0.82, 0.74, 0.3], [1.93, 0.77, 0.74, 0.66, 0.38]];
+  const ring = ([z, w, top, edge, low]) => { const half = [[w * 0.93, low], [w * 0.985, low + 0.1], [w, 0.56 * edge + 0.44 * low + 0.06], [w * 0.975, edge], [w * 0.88, top], [w * 0.45, top + 0.02]]; return [...half, ...half.map(([x, y]) => [-x, y]).reverse()].map(([x, y]) => [x, y, z]); };
+  g.paint(c); g.skin(cut.map(ring), { capStart: true, capEnd: true, flip: true });
+  // cabin: glass all round, then roof and pillars
+  const box = ([y, w, z0, z1, r]) => { const p = [], hw = w / 2 - r, hd = (z1 - z0) / 2 - r, m = (z0 + z1) / 2; for (const [sx, sz, a0] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]]) for (let i = 0; i <= 2; i++) { const a = (a0 + i / 2) * Math.PI / 2; p.push([sx * hw + Math.cos(a) * r, y, m + sz * hd + Math.sin(a) * r]); } return p; };
+  g.paint(glass); g.skin([box([0.82, 1.62, -0.98, 1.36, 0.12]), box([1.3, 1.24, -0.22, 0.86, 0.12])]);
+  g.paint(c); g.skin([box([1.285, 1.29, -0.28, 0.92, 0.13]), box([1.33, 1.3, -0.28, 0.92, 0.13]), box([1.385, 1.18, -0.16, 0.8, 0.14]), box([1.4, 0.9, 0.02, 0.62, 0.14])], { capStart: true, capEnd: true });
+  for (const s of [-1, 1]) for (const [z0, z1, r] of [[-0.9, -0.2, 0.032], [0.22, 0.28, 0.034], [1.26, 0.84, 0.045]]) g.tube([[s * 0.785, 0.83, z0], [s * 0.6, 1.31, z1]], r, S ? 4 : 5);
+  g.paint('#8fa6b8'); g.quad([0.48, 0.92, -0.845], [0.12, 0.92, -0.845], [0.2, 1.22, -0.355], [0.4, 1.22, -0.355]); g.quad([0.02, 0.92, -0.845], [-0.08, 0.92, -0.845], [0.03, 1.22, -0.355], [0.1, 1.22, -0.355]);          // streaks of light on the windscreen
   for (const s of [-1, 1]) {
-    g.at(s * 0.64, 0.62, -1.88, { rx: -Math.PI / 2 }, () => { g.paint(CHROME); g.cyl(0, 0, 0, 0.17, 0.16, 0.06, 16); }); glow.paint([1.15, 1.0, 0.68]); glow.ball(s * 0.64, 0.62, -1.93, 0.125, 0.125, 0.035, 12);
-    glow.paint([0.75, 0.07, 0.05]); glow.ball(s * 0.7, 0.62, 1.9, 0.1, 0.1, 0.04, 10); halo(s * 0.64, 0.62, -1.99, 0.55, [0.12, 0.1, 0.06]);
-    g.paint(CHROME); g.box(s * 0.97, 0.62, 0.25, 0.03, 0.03, 0.16, 0.01); g.paint(body); g.at(s * 0.93, 0.86, -0.72, () => g.ball(0, 0, 0, 0.06, 0.055, 0.09, 8));
+    for (const z of [-1.2, 1.18]) g.at(s * 0.79, 0.32, z, { rz: -s * Math.PI / 2 }, () => {                                  // wheel, looking up the axle outwards
+      g.paint('#141518'); g.cyl(0, 0.118, 0, 0.385, 0.385, 0.02, 16); g.paint(RUBBER); g.lathe(0, 0, 0, [[0.27, 0], [0.31, 0.03], [0.32, 0.12], [0.3, 0.165], [0.22, 0.17], [0.21, 0.15]], 18, { capEnd: true });
+      g.paint(METAL.steel); g.lathe(0, 0.15, 0, [[0.205, 0], [0.19, 0.018], [0.08, 0.008], [0.06, 0.022], [0.002, 0.024]], 14); if (!S) { g.paint('#3a3d42'); for (let i = 0; i < 5; i++) g.at(0, 0.163, 0, { ry: i * 1.2566 }, () => g.box(0.125, 0, 0, 0.055, 0.004, 0.036, 0, 'b')); }
+    });
+    g.paint(c.map(v => v * 0.35)); for (const [z, h] of [[-0.82, 0.48], [0.25, 0.5], [1.0, 0.42]]) g.box(s * 0.942, 0.3, z, 0.008, h, 0.012, 0, 'tb'); g.box(s * 0.938, 0.27, 0.1, 0.014, 0.05, 1.8, 0);          // door gaps, sill
+    g.paint(METAL.chrome); for (const z of [0.1, 0.86]) g.box(s * 0.95, 0.69, z, 0.022, 0.026, 0.13, 0); g.paint(c); g.box(s * 0.89, 0.86, -0.72, 0.13, 0.09, 0.075, 0.016); g.paint('#b9cbd6'); g.box(s * 0.89, 0.875, -0.681, 0.1, 0.06, 0.002, 0, 'f');
+    g.paint(METAL.chrome); g.at(s * 0.62, 0.545, -1.905, { ry: s * 0.12 }, () => g.box(0, 0, 0, 0.34, 0.14, 0.05, 0)); glow.paint([1.15, 1.0, 0.72]); glow.at(s * 0.62, 0.56, -1.933, { ry: s * 0.12 }, () => glow.box(0, 0, 0, 0.29, 0.11, 0.012, 0, 'k'));
+    glow.paint([0.55, 0.045, 0.035]); glow.at(s * 0.64, 0.6, 1.915, { ry: s * -0.1 }, () => glow.box(0, 0, 0, 0.27, 0.13, 0.03, 0, 'f')); glow.paint([0.7, 0.36, 0.08]); glow.at(s * 0.79, 0.45, -1.88, { ry: s * 0.4 }, () => glow.box(0, 0, 0, 0.09, 0.05, 0.02, 0, 'k')); halo(s * 0.62, 0.6, -2.0, 0.6, [0.11, 0.095, 0.06]);
   }
-  g.paint(CHROME); for (const s of [-1, 1]) g.box(0, 0.3, s * 1.93, 1.7, 0.12, 0.09, 0.03); for (let i = 0; i < 3; i++) g.box(0, 0.5 + i * 0.06, -1.94, 0.7, 0.025, 0.02, 0.006); g.paint(WHITE); g.box(0, 0.36, -1.985, 0.4, 0.1, 0.012, 0.004); g.box(0, 0.36, 1.985, 0.4, 0.1, 0.012, 0.004);
-  g.paint(INK); for (const z of [-0.25, 0.78]) g.box(0, 1.4, z, 1.16, 0.05, 0.05, 0.01);
-  g.at(0, 1.64, 0.2, { ry: 0.05 }, () => {
-    g.paint('#e8a457'); g.tube([[0, -0.02, -1.62], [0, 0, -1.45], [0, 0.02, -0.8], [0, 0.03, 0], [0, 0.02, 0.8], [0, 0, 1.45], [0, -0.02, 1.62]], [0.05, 0.16, 0.225, 0.235, 0.225, 0.16, 0.05], 10);
-    g.paint('#ffe3b0'); for (let i = -3; i <= 3; i++) g.at(0, 0.2 - Math.abs(i) * 0.008, i * 0.4, { ry: 0.75 }, () => g.ball(0, 0, 0, 0.17, 0.05, 0.05, 8));
-    g.paint(LOUD.red); for (const z of [-0.45, 0.58]) { const p = []; for (let i = 0; i <= 8; i++) { const a = i / 8 * Math.PI; p.push([Math.cos(a) * 0.25, Math.sin(a) * 0.255 - 0.02, z]); } g.tube([[0.42, -0.2, z], ...p, [-0.42, -0.2, z]], 0.02, 4); }
-  });
+  g.paint(dark); g.box(0, 0.5, -1.925, 0.8, 0.15, 0.03, 0); g.paint(METAL.chrome); for (let i = 0; i < 3; i++) g.box(0, 0.525 + i * 0.045, -1.945, 0.78, 0.012, 0.012, 0, 'k');
+  g.paint(METAL.steel); for (const s of [-1, 1]) g.box(0, 0.33, s * 1.94, 1.62, 0.12, 0.09, 0.025); g.paint(CERAMIC); for (const s of [-1, 1]) { g.box(0, s < 0 ? 0.335 : 0.54, s * (s < 0 ? 1.99 : 1.935), 0.36, 0.11, 0.014, 0); } g.paint(dark); g.box(-0.45, 0.27, 1.92, 0.06, 0.06, 0.14, 0);
 }
 function bench(g) {
-  g.paint(LOUD.pink); for (const z of [-0.17, 0, 0.17]) g.box(0, 0.42, z, 1.46, 0.045, 0.145, 0.018); for (const y of [0.62, 0.8]) g.at(0, y, 0.235, { rx: 0.12 }, () => g.box(0, 0, 0, 1.46, 0.13, 0.035, 0.016));
-  g.paint(WHITE); for (const s of [-1, 1]) { g.box(s * 0.58, 0, -0.17, 0.06, 0.43, 0.06, 0.012); g.at(s * 0.58, 0, 0.19, { rx: 0.08 }, () => g.box(0, 0, 0, 0.06, 0.92, 0.05, 0.012)); g.box(s * 0.58, 0.37, 0, 0.055, 0.05, 0.42, 0.01); }
+  const w = '#a67c50'; g.paint(w, L.GRAIN); for (const z of [-0.18, -0.06, 0.06]) g.box(0, 0.42, z, 1.42, 0.03, 0.1, 0); for (const y of [0.55, 0.67, 0.79]) g.at(0, y, 0.165 + (y - 0.5) * 0.18, { rx: 0.18 }, () => g.box(0, 0, 0, 1.42, 0.09, 0.025, 0));
+  g.paint(METAL.iron); for (const s of [-1, 1]) { const x = s * 0.6; g.tube([[x, 0, -0.22], [x, 0.2, -0.17], [x, 0.4, -0.2]], 0.02, 5); g.tube([[x, 0, 0.23], [x, 0.4, 0.13], [x, 0.9, 0.24]], 0.02, 5); g.tube([[x, 0.4, -0.2], [x, 0.405, 0.13]], 0.018, 4); g.tube([[x, 0.4, -0.2], [x, 0.6, -0.2], [x, 0.63, -0.14], [x, 0.63, 0.16]], 0.017, 5); }
 }
 function rock(g, { rnd }) {
-  const lump = (x, z, r, h, c) => { g.paint(c, L.CONCRETE); const p = rnd() * 6, rows = [], first = g.n, moss = rgb('#5fd06a');
+  const lump = (x, z, r, h, c) => { g.paint(c, L.CONCRETE); const p = rnd() * 6, rows = [], first = g.n, moss = rgb('#6d8a55');
     for (let j = 0; j <= 5; j++) { const e = -0.35 + (j / 5) * (Math.PI / 2 + 0.35), ring = []; for (let i = 0; i < 9; i++) { const a = i / 9 * 6.283, k = 1 + 0.16 * Math.sin(a * 2 + p) + 0.1 * Math.sin(a * 5 + j * 1.7 + p); ring.push([x + Math.cos(a) * r * Math.max(0.01, Math.cos(e)) * k, Math.sin(e) * h, z + Math.sin(a) * r * Math.max(0.01, Math.cos(e)) * k]); } rows.push(ring); } g.skin(rows);
-    for (let i = first; i < g.n; i++) { const v = g.v, o = i * STRIDE, k = Math.max(0, Math.min(1, (v[o + 4] - 0.55) * 2.2 + 0.35 * Math.sin(v[o] * 9 + v[o + 2] * 7))); for (let q = 0; q < 3; q++) v[o + 6 + q] += (moss[q] - v[o + 6 + q]) * k; } };     // mossy tops
-  lump(-0.04, 0.03, 0.42, 0.7, '#9a92c4'); lump(0.28, -0.24, 0.2, 0.3, '#b3a6cc'); lump(-0.3, -0.3, 0.15, 0.2, '#837cae');
+    for (let i = first; i < g.n; i++) { const v = g.v, o = i * STRIDE, k = Math.max(0, Math.min(1, (v[o + 4] - 0.6) * 1.6 + 0.35 * Math.sin(v[o] * 9 + v[o + 2] * 7))) * 0.7; for (let q = 0; q < 3; q++) v[o + 6 + q] += (moss[q] - v[o + 6 + q]) * k; } };     // mossy tops
+  lump(-0.04, 0.03, 0.42, 0.7, '#8d8a85'); lump(0.28, -0.24, 0.2, 0.3, '#a19d96'); lump(-0.3, -0.3, 0.15, 0.2, '#75736f');
 }
-/** A candy cane with a moon on it; world-lamps.js puts the light into the globe, coloured by lampHue. */
+/** Garden lantern on a slim iron post, 2.1 m; world-lamps.js puts the light into it (at LANTERN_Y), coloured by lampHue. */
+export const LANTERN_Y = 1.87;
 function lamp(g, { glow, hue }) {
-  g.paint(LOUD.violet); g.lathe(0, 0, 0, [[0.17, 0], [0.17, 0.07], [0.09, 0.13], [0.06, 0.2]], 12);
-  for (let i = 0; i < 6; i++) { g.paint(i % 2 ? WHITE : LOUD.pink); g.lathe(0, 0.2 + i * 0.36, 0, [[0.052, 0], [0.052, 0.36]], 8); }
-  g.paint(LOUD.violet); g.lathe(0, 2.34, 0, [[0.05, 0], [0.13, 0.05], [0.14, 0.1]], 12, { capEnd: true });
-  glow.paint(hue.map(v => Math.max(0, v - 0.28) * 1.5 + 0.06)); glow.ball(0, 2.64, 0, 0.24, 0.24, 0.24, 14); g.paint(LOUD.violet); g.lathe(0, 2.86, 0, [[0.1, 0], [0.05, 0.05], [0.004, 0.08]], 8);
+  const c = METAL.iron, y = 1.72; g.paint(c); g.lathe(0, 0, 0, [[0.1, 0], [0.1, 0.03], [0.055, 0.06], [0.045, 0.2], [0.028, 0.25]], 10); g.lathe(0, 0.25, 0, [[0.026, 0], [0.022, y - 0.35]], 8); g.lathe(0, y - 0.1, 0, [[0.022, 0], [0.045, 0.02], [0.027, 0.045], [0.09, 0.085], [0.09, 0.1]], 8, { capEnd: true });
+  const sq = (r, y) => [[r, y, r], [-r, y, r], [-r, y, -r], [r, y, -r]]; glow.paint(hue.map(v => v * 1.0)); glow.skin([sq(0.062, y + 0.01), sq(0.1, y + 0.25)]);
+  g.paint(c); for (const [x, z] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) g.tube([[x * 0.066, y, z * 0.066], [x * 0.106, y + 0.26, z * 0.106]], 0.009, 4); g.skin([sq(0.127, y + 0.245), sq(0.127, y + 0.26), sq(0.127, y + 0.26), sq(0.038, y + 0.34), sq(0.038, y + 0.34), sq(0.034, y + 0.36)], { capStart: true, capEnd: true }); g.ball(0, y + 0.38, 0, 0.022, 0.026, 0.022, 6);
 }
-/** Parcels. Nobody ordered anything. */
-function crate(g, { rnd }) {
-  const one = (x, y, z, w, h, ry, tape) => g.at(x, y, z, { ry }, () => {
-    g.paint(CARDBOARD); g.box(0, 0, 0, w, h, w, 0.012); g.paint(tape); g.box(0, 0.001, 0, w * 0.16, h + 0.004, w + 0.008, 0); g.paint('#8a4f2a');
-    for (const a of [0, Math.PI]) g.at(0, 0, 0, { ry: a }, () => { for (const s of [-1, 1]) { const X = -w * 0.32 + s * 0.055, z = -w / 2 - 0.003; g.box(X, h * 0.62, z, 0.022, h * 0.16, 0.004, 0, 'k'); g.quad([X + 0.04, h * 0.76, z - 0.002], [X - 0.04, h * 0.76, z - 0.002], [X, h * 0.88, z - 0.002], [X, h * 0.88, z - 0.002]); } });       // this way up
+/** Slatted wooden crates in the garden, removal boxes and a toolbox in the shed. */
+function crate(g, { rnd, room }) {
+  if (room) {
+    const one = (x, y, z, w, h, d, ry) => g.at(x, y, z, { ry }, () => { g.paint('#b98f5e'); g.box(0, 0, 0, w, h, d, 0); g.paint('#d9c39a'); g.box(0, 0.001, 0, w * 0.14, h + 0.003, d + 0.006, 0, 'blr'); g.paint(PAPER); g.box(-w * 0.27, h * 0.55, -d / 2 - 0.002, w * 0.26, h * 0.24, 0.002, 0, 'kbtlr'); });
+    one(0, 0, 0.02, 0.86, 0.5, 0.8, 0.05 - rnd() * 0.1); one(-0.14, 0.5, 0.06, 0.52, 0.36, 0.5, 0.35 * rnd());
+    g.at(0.28, 0.5, -0.05, { ry: 1.3 }, () => { g.paint('#a23327'); g.box(0, 0, 0, 0.4, 0.15, 0.2, 0.016); g.paint(DEEP('#a23327', 0.7)); g.box(0, 0.15, 0, 0.38, 0.03, 0.18, 0, 'b'); g.paint(METAL.steel); g.tube([[-0.12, 0.17, 0], [-0.1, 0.24, 0], [0.1, 0.24, 0], [0.12, 0.17, 0]], 0.011, 4); });
+    return;
+  }
+  const S = g.simple, one = (x, y, z, w, h, ry, c) => g.at(x, y, z, { ry }, () => {
+    g.paint(DEEP(c, 0.4)); g.box(0, 0.02, 0, w - 0.06, h - 0.04, w - 0.06, 0, 'b'); g.paint(c, L.GRAIN); const n = 4, H = h / n;
+    for (let i = 0; i < n; i++) { for (const s of [-1, 1]) { g.box(0, i * H + 0.01, s * (w / 2 - 0.012), w, H - 0.022, 0.024, 0, s > 0 ? 'f' : 'k'); g.box(s * (w / 2 - 0.012), i * H + 0.01, 0, 0.024, H - 0.022, w - 0.04, 0, s > 0 ? 'lfk' : 'rfk'); } }
+    for (const a of [-1, 1]) for (const b of [-1, 1]) g.box(a * (w / 2 - 0.045), 0, b * (w / 2 - 0.045), 0.05, h, 0.05, 0, 'b'); if (!S) for (let i = 0; i < 5; i++) g.box(0, h - 0.02, (i - 2) * w * 0.192, w - 0.02, 0.018, w * 0.172, 0, 'b'); else g.box(0, h - 0.02, 0, w - 0.02, 0.018, w - 0.03, 0, 'b');
   });
-  const tape = pick(rnd, [LOUD.pink, LOUD.aqua, LOUD.violet]);
-  one(0, 0, 0, 0.86, 0.62, 0.05 - rnd() * 0.1, tape); one(-0.12, 0.62, 0.06, 0.46, 0.3, 0.35 * rnd(), tape);
+  one(0, 0, 0, 0.84, 0.56, 0.05 - rnd() * 0.1, '#b08a5c');
+  if (rnd() < 0.5) one(-0.14, 0.56, 0.08, 0.5, 0.34, 0.35 * rnd(), '#c39a66');
+  else { for (const [x, z, s] of [[-0.18, 0.1, 1], [0.2, -0.1, 0.8]]) { g.paint(TERRACOTTA); g.lathe(x, 0.56, z, [[0.09 * s, 0], [0.13 * s, 0.17 * s], [0.15 * s, 0.17 * s], [0.15 * s, 0.22 * s], [0.12 * s, 0.22 * s], [0.115 * s, 0.18 * s]], 12); g.paint(SOIL); g.cyl(x, 0.56 + 0.16 * s, z, 0.12 * s, 0.12 * s, 0.02, 8); for (let i = 0; i < (S ? 6 : 12); i++) { const a = i * 2.4; g.paint(i % 4 ? ['#3f7a45', '#56904b', '#75a656'][i % 3] : '#c2574a', L.FLAT, 0.012); g.leaf(x, 0.56 + 0.18 * s, z, Math.cos(a) * 0.5, 1, Math.sin(a) * 0.5, 0.2 * s, rnd); } } }
 }
 function flowers(g, { rnd }) {
+  const kind = pick(rnd, [['#c94f5a', '#d9a441'], ['#f2ede0', '#d9a441'], ['#d9a53a', '#8a5a2c'], ['#8c6fa8', '#e4d28a'], ['#e3a3ad', '#d9a441']]);
   for (let i = 0; i < (g.simple ? 5 : 6); i++) {
-    const a = i * 2.4, r = 0.08 * Math.sqrt(i), x = Math.cos(a) * r, z = Math.sin(a) * r, h = 0.2 + rnd() * 0.17, c = pick(rnd, [LOUD.pink, LOUD.yellow, '#ff9ad0', WHITE, LOUD.violet]);
-    g.paint('#3fae5a', L.FLAT, 0.02); g.thin(() => g.quad([x - 0.007, 0, z], [x + 0.007, 0, z], [x + 0.015, h, z], [x + 0.005, h, z])); for (let k = 0; k < (g.simple ? 1 : 2); k++) g.leaf(x, h * 0.3, z, Math.cos(a + k * 3), 0.8, Math.sin(a + k * 3), 0.13, rnd);
+    const a = i * 2.4, r = 0.08 * Math.sqrt(i), x = Math.cos(a) * r, z = Math.sin(a) * r, h = 0.17 + rnd() * 0.15, c = i % 4 === 3 ? '#f2ede0' : kind[0];
+    g.paint('#4f7f45', L.FLAT, 0.02); g.thin(() => g.quad([x - 0.007, 0, z], [x + 0.007, 0, z], [x + 0.015, h, z], [x + 0.005, h, z])); for (let k = 0; k < (g.simple ? 1 : 2); k++) g.leaf(x, h * 0.3, z, Math.cos(a + k * 3), 0.8, Math.sin(a + k * 3), 0.13, rnd);
     g.paint(c, L.FLAT, 0.03); for (let k = 0; k < 5; k++) {               // five flat petals
-      const at = (b, r, y) => [x + 0.01 + Math.cos(b) * r, h + y, z + Math.sin(b) * r], b = k / 5 * 6.283, p = [at(b, 0.008, 0), at(b + 0.55, 0.045, 0.012), at(b, 0.07, 0.004), at(b - 0.55, 0.045, 0.012)];
+      const at = (b, r, y) => [x + 0.01 + Math.cos(b) * r, h + y, z + Math.sin(b) * r], b = k / 5 * 6.283, p = [at(b, 0.006, 0), at(b + 0.5, 0.034, 0.012), at(b, 0.052, 0.006), at(b - 0.5, 0.034, 0.012)];
       g.thin(() => g.quad(...p));
     }
-    g.paint(c === LOUD.yellow ? LOUD.orange : LOUD.yellow, L.FLAT, 0.03); g.box(x + 0.01, h, z, 0.03, 0.016, 0.03, 0, g.simple ? 'blrfk' : 'b');
+    g.paint(kind[1], L.FLAT, 0.03); g.box(x + 0.01, h, z, 0.022, 0.012, 0.022, 0, g.simple ? 'blrfk' : 'b');
   }
 }
 export const YARD_MODELS = { tree, car, bench, rock, lamp, crate, flowers };

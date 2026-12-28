@@ -243,7 +243,7 @@ const FRAG_BODY = `
   float lgSky = mix(1.0, lgRad.a, lgIn), lgShade = mix(mix(1.0, lgShape.a, lgIn), 1.0, smoothstep(0.0, 1.1, vLgPos.y));
   vec3 lgDir = lgShape.rgb * 2.0 - 1.0;
   float lgWrap = max(0.12, 0.86 + 0.95 * dot(lgN * vec3(1.0, 0.55, 1.0), lgDir)) * (1.0 - 0.75 * smoothstep(3.0, 5.5, vLgPos.y));
-  irradiance = (irradiance * mix(0.26, 1.0, lgSky) + lgRad.rgb * lgWrap * lgIn) * lgShade;
+  irradiance = (irradiance * mix(${NIGHT.indoors.toFixed(3)}, 1.0, lgSky) + lgRad.rgb * lgWrap * lgIn) * lgShade;
   reflectedLight.directDiffuse *= mix(0.6, 1.0, lgShade);
 }
 #endif`;

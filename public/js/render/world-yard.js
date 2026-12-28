@@ -1,11 +1,10 @@
 // Everything outside: blended grass and path, grass tufts, pond, boundary fence with a gate, clipped hedges.
 import * as THREE from '../../vendor/three.module.min.js';
-import { CELL, GRID, WORLD, FLOOR, STRUCT, FENCE_H, HEDGE_H, PROPS } from '../shared/constants.js';
+import { CELL, GRID, WORLD, FLOOR, STRUCT, FENCE_H, HEDGE_H, PROPS, rng } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
 import { rgb, Geo, STRIDE } from './world-geo.js';
 import { slab, greedy } from './world-house.js';
-import { BULBS, LOUD, WHITE } from './world-look.js';
-import { rubberDuck } from './props-kit.js';
+import { HOUSE_PAINT, METAL, WALL_CORE } from './world-look.js';
 
 const N = GRID, S = STRUCT;
 export const WATER_Y = 0.13;
@@ -15,7 +14,7 @@ export const WATER_Y = 0.13;
  * where there is a path. The sway channel of the path carries that blend (see the GROUND shader branch).
  */
 export function buildGround(level, survey) {
-  const g = new Geo(16384), { floor } = level, A = [], grass = rgb('#63c653'), dry = rgb('#a6d24a'), mud = rgb('#3a7a78');
+  const g = new Geo(16384), { floor } = level, A = [], grass = rgb('#75a35c'), dry = rgb('#9bab66'), mud = rgb('#5b6b4a');
   const isAt = (x, z, kind) => x >= 0 && z >= 0 && x < N && z < N && floor[x + z * N] === kind;
   for (let z = 0; z <= N; z++) for (let x = 0; x <= N; x++) {
     let path = 0, wet = 0;
@@ -72,23 +71,23 @@ export function buildGrass(level, survey, material, quality, rnd) {
     const clump = 0.5 + 0.5 * Math.sin(x * 0.7 + Math.sin(z * 0.5) * 2) * Math.cos(z * 0.6 - x * 0.2);
     const key = Math.floor(x / PLOT) + Math.floor(z / PLOT) * 100;
     if (!plots.has(key)) plots.set(key, []);
-    for (let n = perCell * (0.35 + clump * 0.9 + edge * 0.8); n > rnd(); n--) plots.get(key).push([(x + rnd()) * CELL, (z + rnd()) * CELL, 0.5 + clump * 0.3 + edge * 0.2 + rnd() * 0.4]);
+    for (let n = perCell * (0.35 + clump * 0.9 + edge * 0.8); n > rnd(); n--) plots.get(key).push([(x + rnd()) * CELL, (z + rnd()) * CELL, 0.6 + clump * 0.2 + rnd() * 0.35, edge ? 1.35 : 1]);          // the mower does not reach the edges
   }
   const g = new Geo(64), blades = high ? 4 : 3;
   for (let i = 0; i < blades; i++) {              // unit tuft: bent blades, dark root to light tip, lit as if facing up
-    const a = i / blades * Math.PI * 2 + 0.4, r = 0.05, lean = 0.1 + (i % 2) * 0.07, h = 0.24 - (i % 3) * 0.05, w = 0.018;
+    const a = i / blades * Math.PI * 2 + 0.4, r = 0.04, lean = 0.06 + (i % 2) * 0.05, h = 0.13 - (i % 3) * 0.03, w = 0.018;
     const c = Math.cos(a), s = Math.sin(a), X = c * r, Z = s * r, at = (t, side, y, sway, col) => { g.paint(col, LAYER.FLAT, sway); return g.vert(X + c * lean * t + -s * w * side, y, Z + s * lean * t + c * w * side, c * 0.25, 1, s * 0.25, 0, 0); };
-    const lo = [0.42, 0.5, 0.4], mid = [0.86, 0.95, 0.8], hi = [1.35, 1.35, 1.05];
+    const lo = [0.42, 0.5, 0.4], mid = [0.86, 0.95, 0.8], hi = [1.05, 1.1, 0.9];
     const foot = high ? [at(0, 1, 0, 0, lo), at(0, -1, 0, 0, lo)] : [at(0, 0, 0, 0, lo)], bend = [1, -1].map(side => at(0.35, side * 0.9, h * 0.58, 0.02, mid)), tip = at(1, 0, h, 0.05, hi);
     if (high) g.tri(foot[0], foot[1], bend[0]);
     g.tri(foot.at(-1), bend[1], bend[0]); g.tri(bend[0], bend[1], tip);
   }
-  const tuft = g.build(), green = rgb('#74d65a'), straw = rgb('#c3e05a');
+  const tuft = g.build(), green = rgb('#85b067'), straw = rgb('#adb876');
   const patches = [...plots.entries()].filter(([, spots]) => spots.length).map(([key, spots]) => {
     const count = spots.length, geometry = tuft.clone(), mesh = new THREE.InstancedMesh(geometry, material, count), m = mesh.instanceMatrix.array, col = new Float32Array(count * 3), far = new Float32Array(count);
-    spots.forEach(([x, z, s], i) => {
-      const a = rnd() * 6.283, c = Math.cos(a) * s, q = Math.sin(a) * s, o = i * 16, k = rnd() ** 2 * 0.7, v = 0.8 + rnd() * 0.35;
-      m[o] = c; m[o + 2] = -q; m[o + 5] = s; m[o + 8] = q; m[o + 10] = c; m[o + 12] = x; m[o + 14] = z; m[o + 15] = 1;
+    spots.forEach(([x, z, s, tall], i) => {
+      const a = rnd() * 6.283, c = Math.cos(a) * s, q = Math.sin(a) * s, o = i * 16, k = rnd() ** 2 * 0.3, v = 0.8 + rnd() * 0.35;
+      m[o] = c; m[o + 2] = -q; m[o + 5] = s * tall; m[o + 8] = q; m[o + 10] = c; m[o + 12] = x; m[o + 14] = z; m[o + 15] = 1;
       for (let j = 0; j < 3; j++) col[i * 3 + j] = (green[j] + (straw[j] - green[j]) * k) * v;
       far[i] = reach * (1 - 0.75 * Math.sqrt(i / count));
     });
@@ -113,10 +112,10 @@ export function buildGrass(level, survey, material, quality, rnd) {
 /** Water sheet geometry (or null) plus the stones, reeds and lilies around it. */
 export function buildPond(g, level, rnd) {
   const { floor } = level, water = new Geo(256), wet = (x, z) => x >= 0 && z >= 0 && x < N && z < N && floor[x + z * N] === FLOOR.WATER;
-  water.paint('#ffffff'); let duck = null;
+  water.paint('#ffffff');
   greedy(i => (floor[i] === FLOOR.WATER ? 1 : null), (x0, z0, x1, z1) => slab(water, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, WATER_Y));
   if (!water.n) return null;
-  const stone = (x, z, r) => { g.paint(['#9a92c4', '#b3a6cc', '#837cae', '#c4b4d9'][Math.floor(rnd() * 4)], LAYER.CONCRETE); g.at(x, 0.03, z, { ry: rnd() * 6 }, () => g.ball(0, 0, 0, r * (1 + rnd() * 0.4), r * (0.7 + rnd() * 0.35), r, 7)); };
+  const stone = (x, z, r) => { g.paint(['#8f8c86', '#a8a39a', '#77756f', '#b5aea2'][Math.floor(rnd() * 4)], LAYER.CONCRETE); g.at(x, 0.03, z, { ry: rnd() * 6 }, () => g.ball(0, 0, 0, r * (1 + rnd() * 0.4), r * (0.7 + rnd() * 0.35), r, 7)); };
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!wet(x, z)) continue;
     const X = x * CELL, Z = z * CELL;
@@ -124,17 +123,16 @@ export function buildPond(g, level, rnd) {
       stone(X + (dx ? (dx > 0 ? CELL : 0) : t) + (rnd() - 0.5) * 0.08, Z + (dz ? (dz > 0 ? CELL : 0) : t) + (rnd() - 0.5) * 0.08, 0.17 + rnd() * 0.07);
     }
     const deep = wet(x + 1, z) && wet(x - 1, z) && wet(x, z + 1) && wet(x, z - 1), r = rnd();
-    if (deep && !duck && r > 0.5) { duck = [X + 0.25, WATER_Y - 0.03, Z + 0.25]; g.at(...duck, { s: 2.6 }, () => rubberDuck(g, 0, 0, 0, rnd() * 6)); continue; }
     if (deep && r < 0.3) {
       const px = X + 0.25, pz = Z + 0.25, a = rnd() * 6;
-      g.paint('#3fc46a'); const c = g.vert(px, WATER_Y + 0.012, pz, 0, 1, 0, 0, 0), v = [];
+      g.paint('#4f8f52'); const c = g.vert(px, WATER_Y + 0.012, pz, 0, 1, 0, 0, 0), v = [];
       for (let k = 0; k <= 9; k++) { const q = a + 0.35 + k / 9 * 5.6; v.push(g.vert(px + Math.cos(q) * 0.2, WATER_Y + 0.02, pz + Math.sin(q) * 0.2, 0, 1, 0, 0, 0)); }
       for (let k = 0; k < 9; k++) g.tri(c, v[k + 1], v[k]);
-      if (r < 0.12) { g.paint('#ff7fc0'); for (let k = 0; k < 6; k++) g.leaf(px, WATER_Y + 0.02, pz, Math.cos(k) * 0.4, 1, Math.sin(k) * 0.4, 0.13, () => k / 6); g.paint('#ffd86b'); g.ball(px, WATER_Y + 0.05, pz, 0.03, 0.03, 0.03, 6); }
+      if (r < 0.12) { g.paint('#f0d3da'); for (let k = 0; k < 6; k++) g.leaf(px, WATER_Y + 0.02, pz, Math.cos(k) * 0.4, 1, Math.sin(k) * 0.4, 0.13, () => k / 6); g.paint('#e8c35a'); g.ball(px, WATER_Y + 0.05, pz, 0.03, 0.03, 0.03, 6); }
     } else if (!deep && r < 0.35) for (let k = 0; k < 5; k++) {
       const px = X + 0.1 + rnd() * 0.3, pz = Z + 0.1 + rnd() * 0.3, h = 0.6 + rnd() * 0.5;
-      g.paint('#4fc46a', LAYER.FLAT, 0.04); g.tube([[px, 0, pz], [px + 0.03, h * 0.6, pz], [px + 0.08, h, pz + 0.03]], [0.016, 0.012, 0.004], 4);
-      if (k < 2) { g.paint(LOUD.orange, LAYER.FLAT, 0.04); g.tube([[px, h * 0.8, pz + 0.02], [px + 0.02, h * 1.05, pz + 0.02]], 0.03, 6); }
+      g.paint('#6f9a55', LAYER.FLAT, 0.04); g.tube([[px, 0, pz], [px + 0.03, h * 0.6, pz], [px + 0.08, h, pz + 0.03]], [0.016, 0.012, 0.004], 4);
+      if (k < 2) { g.paint('#7a4e30', LAYER.FLAT, 0.04); g.tube([[px, h * 0.8, pz + 0.02], [px + 0.02, h * 1.0, pz + 0.02]], 0.014, 5); }
     }
   }
   return water.build();
@@ -146,7 +144,7 @@ export function buildPond(g, level, rnd) {
  */
 export function buildFence(g, level, rnd) {
   const { struct } = level, is = (x, z) => x >= 0 && z >= 0 && x < N && z < N && struct[x + z * N] === S.FENCE;
-  const wood = ['#d9cdf5', '#cdbff0', '#e2d8f8', '#d3c6f2'], gate = gatePlace(level), gone = (x, z) => gate && Math.hypot((x + 0.5) * CELL - gate.x, (z + 0.5) * CELL - gate.z) < 1.3;
+  const { fence } = HOUSE_PAINT[Math.floor(rng(level.seed ^ 0x51ed)() * HOUSE_PAINT.length)], tone = rgb(fence), post = tone.map(v => v * 0.92), wood = [1, 0.93, 1.05, 0.97].map(k => tone.map(v => v * k)), gate = gatePlace(level), gone = (x, z) => gate && Math.hypot((x + 0.5) * CELL - gate.x, (z + 0.5) * CELL - gate.z) < 1.3;
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!is(x, z)) continue;
     const alongX = is(x - 1, z) || is(x + 1, z), alongZ = is(x, z - 1) || is(x, z + 1), X = (x + 0.5) * CELL, Z = (z + 0.5) * CELL;
@@ -154,8 +152,8 @@ export function buildFence(g, level, rnd) {
     if (gone(x, z)) continue;
     const corner = alongX && alongZ || !(alongX || alongZ);
     if (corner || (x + z) % 5 === 0) {
-      g.paint('#a48fe0'); g.box(X + ox, 0, Z + oz, 0.17, FENCE_H + 0.12, 0.17, 0, 'bt');
-      g.paint(LOUD.pink); g.box(X + ox, FENCE_H + 0.1, Z + oz, 0.23, 0.06, 0.23, 0); g.ball(X + ox, FENCE_H + 0.2, Z + oz, 0.07, 0.07, 0.07, 8);
+      g.paint(post, LAYER.GRAIN); g.box(X + ox, 0, Z + oz, 0.16, FENCE_H + 0.1, 0.16, 0, 'bt');
+      g.box(X + ox, FENCE_H + 0.09, Z + oz, 0.22, 0.05, 0.22, 0); if (!g.simple) g.box(X + ox, FENCE_H + 0.14, Z + oz, 0.13, 0.05, 0.13, 0, 'b');
     }
     for (const dir of [alongX && 'x', alongZ && 'z']) if (dir) {
       const inner = dir === 'x' ? oz || 0.01 : ox || 0.01, s = Math.sign(inner), open = Math.abs(inner) < 0.1, along = dir === 'x' ? x : z;
@@ -175,11 +173,11 @@ export function buildFence(g, level, rnd) {
         let len = 1;
         while ((along + len) % run && next(along + len)) len++;
         const flip = (dir === 'x') === (s > 0) ? 1 : -1;
-        g.paint('#a48fe0'); if (first) for (const y of [0.42, 1.45]) g.box(flip * (len - 1) * CELL / 2, y, 0.06, len * CELL, 0.1, 0.045, 0, open ? '' : 'f');
+        g.paint(post, LAYER.GRAIN); if (first) for (const y of [0.42, 1.45]) g.box(flip * (len - 1) * CELL / 2, y, 0.06, len * CELL, 0.1, 0.045, 0, open ? '' : 'f');
       });
     }
   }
-  if (gate) buildGate(g, gate);
+  if (gate) buildGate(g, gate, tone);
 }
 /** The gate sits in the boundary fence at the point closest to where Sahur starts. */
 function gatePlace(level) {
@@ -188,22 +186,26 @@ function gatePlace(level) {
   const best = sides.sort((a, b) => a.d - b.d)[0];
   return level.struct[Math.floor(best.x / CELL) + Math.floor(best.z / CELL) * N] === S.FENCE ? best : null;
 }
-function buildGate(g, p) {
+function buildGate(g, p, tone) {
+  const wood = k => g.paint(tone.map(v => v * k), LAYER.GRAIN);
   g.at(p.x + p.nx * 0.05, 0, p.z + p.nz * 0.05, { ry: Math.atan2(p.nx, p.nz) }, () => {       // local +z = into the yard
     for (const s of [-1, 1]) {
-      g.paint(LOUD.violet); g.box(s * 1.35, 0, -0.2, 0.42, 2.45, 0.42, 0.03, 'bt');          // set back, or it would fill the picture when Tung Tung starts with his back to it
-      g.paint(WHITE); g.box(s * 1.35, 2.43, -0.2, 0.54, 0.1, 0.54, 0.02);
-      for (let i = 0; i < 5; i++) { const x = s * (0.12 + i * 0.235), h = 1.9 + Math.cos((0.12 + i * 0.235) * 1.2) * 0.32; g.paint(i % 2 ? '#ff5a9e' : LOUD.pink); g.box(x, 0.08, 0, 0.225, h, 0.05, 0.012); }
-      g.paint(WHITE); for (const y of [0.4, 1.5]) g.box(s * 0.59, y, 0.04, 1.12, 0.12, 0.04, 0.01); g.paint(LOUD.yellow); g.ball(s * 0.12, 1.05, 0.07, 0.06, 0.06, 0.06, 8);
+      g.paint(WALL_CORE.brick, LAYER.BRICK); g.box(s * 1.35, 0, -0.2, 0.42, 2.2, 0.42, 0, 'bt');          // set back, or it would fill the picture when Tung Tung starts with his back to it
+      g.paint('#c9c3b8', LAYER.CONCRETE); g.box(s * 1.35, 2.2, -0.2, 0.52, 0.09, 0.52, 0.02);
+      for (let i = 0; i < 5; i++) { const x = s * (0.12 + i * 0.235), h = 1.62 + Math.cos((0.12 + i * 0.235) * 1.2) * 0.3; wood(i % 2 ? 1 : 0.95); g.box(x, 0.08, 0, 0.2, h, 0.04, 0.012); }
+      wood(0.88); for (const y of [0.4, 1.4]) g.box(s * 0.59, y, 0.035, 1.12, 0.12, 0.04, 0.01); g.at(s * 0.59, 0.5, 0.032, { rz: s * 0.72 }, () => g.box(0, -0.12, 0, 0.1, 1.2, 0.03, 0)); g.paint(METAL.iron); g.box(s * 0.12, 1.0, 0.055, 0.04, 0.16, 0.03, 0);
     }
-    for (let i = 0; i <= 12; i++) {               // balloons, left over from a party for whoever comes through here
-      const a = i / 12 * Math.PI, k = i % 3 - 1, r = 0.19 + (i * 7 % 4) * 0.018; g.paint(BULBS[(i * 2) % BULBS.length]); g.ball(Math.cos(a) * (1.34 + k * 0.05), 2.72 + Math.sin(a) * 0.72, k * 0.09 - 0.2, r, r * 1.12, r, 12);
-    }
+    mailbox(g, 1.35, 1.12, 0.04);
   });
+}
+/** The round-topped American kind, on a bracket at the gate post, flag up. */
+function mailbox(g, x, y, z) {
+  g.paint('#8a5a38', LAYER.GRAIN); g.box(x, y - 0.08, z + 0.13, 0.12, 0.07, 0.3, 0); const n = g.simple ? 5 : 8, w = 0.105, ring = z => [[-w, 0], [w, 0], ...Array.from({ length: n + 1 }, (_, i) => { const a = i / n * Math.PI; return [Math.cos(a) * w, 0.12 + Math.sin(a) * w]; })].map(([a, b]) => [x + a, y + b, z]);
+  g.paint('#2f3a46'); g.skin([ring(z + 0.42), ring(z + 0.42), ring(z), ring(z)], { capStart: true, capEnd: true }); g.paint('#b3352c'); g.box(x + w + 0.012, y + 0.08, z + 0.2, 0.012, 0.2, 0.025, 0); g.box(x + w + 0.012, y + 0.22, z + 0.24, 0.012, 0.06, 0.1, 0);
 }
 
 /** Clipped hedges: displaced leafy faces that share their corner positions, so there are no gaps. */
-const LO = rgb('#1a6e5c'), HI = rgb('#74dc55'), shade = f => LO.map((c, k) => c + (HI[k] - c) * f);
+const LO = rgb('#2c5236'), HI = rgb('#79a852'), shade = f => LO.map((c, k) => c + (HI[k] - c) * f);
 const bump = (x, y, z) => Math.sin(x * 5.1 + y * 3.3) * 0.5 + Math.sin(z * 4.7 - y * 4.1 + x) * 0.5;
 function place(x, y, z, nx, ny, nz) {             // soften the rim, wobble the faces
   const k = bump(x, y, z) * 0.05 - (y > HEDGE_H - 0.01 && !ny ? 0.07 : 0) + 0.02;

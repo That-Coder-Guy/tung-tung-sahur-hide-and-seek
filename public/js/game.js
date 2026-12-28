@@ -1041,7 +1041,7 @@ export class Game {
       if (v.z > 1 || Math.abs(v.x) > 0.96 || Math.abs(v.y) > 0.9) return [];
       const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
       if (y < 170 && Math.abs(x - w / 2) < 140) return [];                           // that is where the clock is
-      return { x, y, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
+      return { icon: s.type, x, y, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
     }));
     if (this.pings.some(p => p.until <= t)) this.pings = this.pings.filter(p => p.until > t);
     const pointers = this.pings.map(p => ({ id: p.id, kind: p.kind, color: p.color, alpha: clamp((p.until - t) / 500, 0, 1), angle: bearing(p) }));

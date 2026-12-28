@@ -9,7 +9,7 @@ import { LAYER as L, paintSurfaces } from './world-textures.js';
 import { Geo, STRIDE } from './world-geo.js';
 import { createMaterials, buildHalos } from './world-materials.js';
 import { lightGridSteps, createNightLights } from './lighting.js';
-import { surveyLevel, buildFloors, buildWalls, buildWindows, buildDoorFrames, buildCeilings, buildRoof, buildWallArt, outerSide } from './world-house.js';
+import { surveyLevel, buildFloors, buildWalls, buildWindows, buildDoorFrames, buildCeilings, buildRoof, buildWallArt, outerSide, isShedDoor } from './world-house.js';
 import { buildGround, buildGrass, buildPond, buildFence, buildHedges } from './world-yard.js';
 import { planLamps, buildLamps } from './world-lamps.js';
 import { createDamage } from './world-damage.js';
@@ -21,7 +21,8 @@ import { createSky } from './world-sky.js';
 import { leanMaterial } from './lean.js';
 import { createSeeker } from './characters.js';
 import { createHider } from './kids.js';
-import { TRIM, SHED, WHITE, LOUD } from './world-look.js';
+import { TRIM, SHED, INNER_DOOR, WALL_CORE, KNOB, METAL, TIMBER, SOFFIT, ATTIC } from './world-look.js';
+import { doorLeaf } from './house-parts.js';
 
 const DOOR_OPEN = 1.6;         // radians
 const CHUNK = 10;              // metres per culled piece of the static world
@@ -121,7 +122,7 @@ function* build(level, quality) {
 
   for (let i = 0; i < (high ? 34 : 14); i++) {    // fireflies over the lawn
     const x = 1.5 + rnd() * (WORLD - 3), z = 1.5 + rnd() * (WORLD - 3);
-    if (survey.comp[Math.floor(x / CELL) + Math.floor(z / CELL) * level.size] < 0) halo(x, 0.5 + rnd() * 1.1, z, 0.13, [[0.75, 0.95, 0.25], [1, 0.3, 0.75], [0.25, 0.9, 0.95]][i % 3], 0.7);
+    if (survey.comp[Math.floor(x / CELL) + Math.floor(z / CELL) * level.size] < 0) halo(x, 0.5 + rnd() * 1.1, z, 0.13, [[0.8, 0.95, 0.3], [0.95, 0.9, 0.35]][i % 2], 0.7);
   }
   const halosMesh = buildHalos(halos, mats.halo);
   owned.push(halosMesh.geometry); group.add(halosMesh);
@@ -139,11 +140,11 @@ function* build(level, quality) {
   const inShed = piece => !!survey.buildings[survey.comp[piece.cells[0]]]?.shed;
   const debris = createDebris(mats.moving, { high, blocked: wallTest(level, damage), looks: {
     propType: p => level.props[p.prop].type,
-    wall: p => (inShed(p) ? [[SHED.wall, SHED.post, '#ffb277'], 9, [], 0, 1] : [['#e2705a', '#cf5c55', '#f08a6a', '#f6e8f4', survey.paint.wall], 13, [WHITE, paintOf(p.cells[0])], 5, 0.12]),
-    window: p => [[inShed(p) ? SHED.wall : survey.paint.wall, TRIM, '#e2705a'], 8, ['#cfe4ff', '#a9d4ff', survey.paint.shutter], 11, 0.5],
-    door: p => [[level.doors[p.door].exterior ? survey.paint.door : LOUD.aqua, TRIM, LOUD.yellow], 10, [LOUD.yellow], 3, 0.85],
-    hedge: () => [['#8a4f74'], 3, ['#1f8a5c', '#3fae5a', '#6fd85a'], 18, 1],
-    roof: p => [[inShed(p) ? SHED.roof : survey.paint.roof, '#c98a70', '#e0a07a'], 7, [inShed(p) ? SHED.soffit : WHITE, inShed(p) ? SHED.roof : survey.paint.roof], 4, 0.5],
+    wall: p => (inShed(p) ? [[SHED.wall, SHED.post, TIMBER], 9, [], 0, 1] : [[WALL_CORE.drywall, WALL_CORE.drywall, paintOf(p.cells[0]), survey.paint.wall, WALL_CORE.stud, WALL_CORE.batt], 13, [WALL_CORE.drywall, WALL_CORE.batt, paintOf(p.cells[0])], 6, 0.38]),
+    window: p => [[inShed(p) ? SHED.wall : survey.paint.wall, TRIM, WALL_CORE.stud], 8, ['#cfe4f2', '#a9c9de', survey.paint.shutter], 11, 0.5],
+    door: p => [[isShedDoor(survey, level.doors[p.door]) ? SHED.door : level.doors[p.door].exterior ? survey.paint.door : INNER_DOOR, TRIM, KNOB], 10, [TRIM], 3, 0.85],
+    hedge: () => [['#5a4636'], 3, ['#3f6b3a', '#5a8748', '#78a058'], 18, 1],
+    roof: p => [[inShed(p) ? SHED.roof : survey.paint.roof, ATTIC, TIMBER], 7, [inShed(p) ? SHED.soffit : SOFFIT, inShed(p) ? SHED.roof : survey.paint.roof], 4, 0.5],
   } });
   group.add(debris.group);
   const boards = createBoards(level, survey, damage, mats.moving, debris, high);
@@ -280,30 +281,23 @@ function* build(level, quality) {
   };
 }
 
-/** Swinging door leaves: two instanced meshes (inner doors with three dents, outer doors with a porthole). */
+/** Swinging door leaves: two instanced meshes, inner and outer doors. */
 function createDoors(level, survey, material, high) {
   const group = new THREE.Group(), meshes = [], H = DOOR_H - 0.02;
   const leafs = level.doors.map(d => {
     const { yaw, dir } = hinge(level, survey, d), half = d.w / 2;
     // local leaf: hinge at the origin, leaf along +x
     const base = new THREE.Matrix4().makeRotationY(yaw).setPosition(d.x - Math.cos(yaw) * half, 0.012, d.z + Math.sin(yaw) * half);
-    return { base, dir, angle: 0, speed: 0, pulse: 0, moving: true, broken: false, door: d };
+    return { base, dir, angle: 0, speed: 0, pulse: 0, moving: true, broken: false, door: d, shed: isShedDoor(survey, d) };
   });
   for (const exterior of [false, true]) {
-    const items = leafs.filter(l => l.door.exterior === exterior);
+    const items = leafs.filter(l => (l.door.exterior && !l.shed) === exterior);          // a shed has a plain door, tinted to bare wood
     if (!items.length) continue;
-    const g = new Geo(1024, !high), w = 0.98, c = 0.5;
-    g.paint('#ffffff'); g.box(c, 0, 0, w, H, 0.055, 0.016);
-    for (const s of [-1, 1]) {
-      const disc = (y, r, out, color) => { g.paint(color); g.at(c, y, s * out, { rx: s * Math.PI / 2 }, () => g.cyl(0, 0, 0, r, r, 0.02, 20)); };
-      if (exterior) { disc(1.5, 0.24, 0.028, TRIM); disc(1.5, 0.185, 0.034, [0.1, 0.09, 0.2]); g.paint([0.8, 0.76, 0.8]); g.box(c, 0.2, s * 0.03, 0.62, 0.66, 0.022, 0.012); }
-      else for (const [y, r] of [[1.62, 0.17], [1.1, 0.17], [0.58, 0.17]]) disc(y, r, 0.024, [0.82, 0.78, 0.84]);
-    }
-    g.paint(WHITE);
-    for (const s of [-1, 1]) { g.at(0.9, 1.02, s * 0.028, { rx: s * Math.PI / 2 }, () => g.cyl(0, 0, 0, 0.035, 0.03, 0.02, 10)); g.ball(0.9, 1.02, s * 0.075, 0.034, 0.034, 0.03, 9); }
-    for (const y of [0.25, 1.9]) g.cyl(0.0, y, 0, 0.022, 0.022, 0.12, 6);
+    const g = new Geo(1024, !high);
+    g.at(0.5, 0, 0, {}, () => doorLeaf(g, 0.98, H, exterior, exterior ? survey.paint.door : INNER_DOOR));
+    g.paint(METAL.brass); for (const y of [0.25, 1.9]) g.cyl(0.0, y, 0, 0.022, 0.022, 0.12, 6);
     const mesh = new THREE.InstancedMesh(g.build(), material, items.length), paint = new THREE.Color();
-    items.forEach((l, i) => { l.mesh = mesh; l.index = i; mesh.setColorAt(i, paint.set(exterior ? survey.paint.door : [LOUD.aqua, LOUD.pink, LOUD.violet][i % 3])); });
+    items.forEach((l, i) => { l.mesh = mesh; l.index = i; mesh.setColorAt(i, paint.set(l.shed ? SHED.door : '#ffffff')); });
     mesh.castShadow = high && exterior; mesh.receiveShadow = high; mesh.frustumCulled = false;
     group.add(mesh); meshes.push(mesh);
   }

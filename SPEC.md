@@ -13,8 +13,10 @@ Tuning and catalogues: `public/js/shared/constants.js` (READ IT FIRST; change on
   smooth human face (wide staring eyes, long nose, knowing smile), thin arms and legs, human hands, big bare feet and a plain wooden bat.
   The rest are HIDERS: ten KIDS in cosy, fully covering nightwear, every one of them with a nightcap; one per colour index, with a pattern of
   their own on nightwear and cap (`shared/kids-data.js`; faces for the interface in `ui/portraits.js`). When the bat gets them they are BONKED: they fall
-  asleep and are sent to bed. Never hurt, no blood, no jokes about anybody's looks. Setting: an ordinary suburban house having a fever dream: loud
-  colours, magenta-to-turquoise night sky, hiding places with googly eyes. Dead serious about nonsense. No folklore, religion or national costume; no
+  asleep and are sent to bed. Never hurt, no blood, no jokes about anybody's looks. Setting: an ordinary, cosy American
+  suburban home at night (siding, white trim, oak, carpet, shaker kitchen, calm colours, nothing with a face) under a strange magenta-to-turquoise sky.
+  A hiding place is a normal thing with one sign (`SPOT_SIGNS`: door ajar, lid askew ...) and a soft light round its feet when you are close
+  (`render/spot-glow.js`, the same for everybody, never tells who is inside). Dead serious about nonsense. No folklore, religion or national costume; no
   known brainrot character besides Tung Tung.
 - Phases: `lobby -> hiding -> seeking -> results -> (hiding ... next round) -> lobby` after the last round.
   - hiding (default 25 s): seeker is frozen at `level.seekerSpawn` with a blindfold overlay; hiders run and hide.

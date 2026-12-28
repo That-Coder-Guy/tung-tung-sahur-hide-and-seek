@@ -149,13 +149,14 @@ export class Hud {
     });
   }
 
-  /** Free hiding places close by: [{ x, y (px), size, alpha }]; the elements are reused. size and alpha fall with distance. */
+  /** Free hiding places close by: [{ icon, x, y (px), size, alpha }]; the elements are reused. size and alpha fall with distance. */
   updateMarkers(list) {
     const box = this.el.markers;
-    while (box.children.length < list.length) box.append(h('div.marker', { svg: ICONS.eyes }));
+    while (box.children.length < list.length) box.append(h('div.marker'));
     [...box.children].forEach((el, i) => {
       const m = list[i];
       el.hidden = !m;
+      if (m && el.dataset.icon !== m.icon) { el.dataset.icon = m.icon; el.innerHTML = ICONS[m.icon] ?? ICONS.hide; }
       if (m) { el.style.transform = `translate(${m.x.toFixed(1)}px, ${m.y.toFixed(1)}px) rotate(-45deg) scale(${m.size.toFixed(2)})`; el.style.opacity = m.alpha.toFixed(2); }
     });
   }

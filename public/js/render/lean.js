@@ -29,7 +29,7 @@ const LIGHT = `
 /** n is scaled by (0.95, 0.52, 0.95): lamps reach round corners, the more so from above and below. */
 vec3 light(vec4 rad, vec4 shape, vec3 n, vec3 lit) {
   float shade = mix(shape.a, 1.0, clamp(lit.y, 0.0, 1.0)), wrap = max(0.12, 0.86 + dot(n, shape.rgb * 2.0 - 1.0)) * lit.z;
-  return ((AMB0 + AMB1 * 1.9139 * n.y) * (0.26 + 0.74 * rad.a) + rad.rgb * (wrap * 0.31831)) * shade + MOONLIGHT * (lit.x * clamp(rad.a * 3.3333 - 1.5, 0.0, 1.0) * (0.6 + 0.4 * shade));
+  return ((AMB0 + AMB1 * 1.9139 * n.y) * mix(${NIGHT.indoors.toFixed(3)}, 1.0, rad.a) + rad.rgb * (wrap * 0.31831)) * shade + MOONLIGHT * (lit.x * clamp(rad.a * 3.3333 - 1.5, 0.0, 1.0) * (0.6 + 0.4 * shade));
 }`;
 
 /** Studio reflections for glossy things: a window high up on the left, a small light on the right, and a rim in the colours of the sky. v = normal in view space. */

@@ -18,10 +18,10 @@ export const ROLE_TEXT = {
     brief: [
       ['W A S D', 'move', 'Move. Hold Shift to run.', 'Move. Push all the way to run.'],
       ['Mouse', 'look', 'Look around.'],
-      ['E', 'interact', 'Hide in anything that has eyes.'],
+      ['E', 'interact', 'Hide under beds, in wardrobes or in bushes.'],
     ],
     keys: [
-      ['E', 'interact', 'Hide in anything that has eyes, and open doors.'],
+      ['E', 'interact', 'Hide under beds, in wardrobes, tubs, bins and bushes, and open doors.'],
       ['B', 'board', 'Hold it at a door or window to nail it shut. Three times a round.'],
       ['E', 'answer', 'When Tung Tung knocks three times, answer after the third knock.'],
       ['Space', 'jump', 'When he slams the ground, jump over the wave.'],

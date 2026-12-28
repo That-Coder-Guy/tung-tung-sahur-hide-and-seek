@@ -2,7 +2,8 @@
 // ceilings and hipped roofs. Everything lands in the shared `Geo` builders and is merged by material.
 import { CELL, GRID, WALL_H, DOOR_H, SILL_H, WINDOW_TOP, FLOOR, STRUCT, rng } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
-import { TRIM, DOORWAY, WHITE, INK, LOUD, SHED, HOUSE_PAINT, ROOM_PAINT, FLOOR_PAINT, CARPETS } from './world-look.js';
+import { TRIM, DOORWAY, WHITE, METAL, SHED, SOFFIT, EAVES, ATTIC, CEILING, WALL_CORE, TERRACOTTA, FURNISH, HOUSE_PAINT, ROOM_PAINT, FLOOR_PAINT, FLOOR_CHOICE } from './world-look.js';
+import { DRAPES, sash, shutter, blind, flowerBox, doorMat, doorHood, wallThing, wallCabinet, tilesBehind } from './house-parts.js';
 
 const N = GRID, S = STRUCT;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -31,8 +32,8 @@ export function surveyLevel(level) {
     comp, buildings, paint,
     roomPaint: id => { const set = ROOM_PAINT[rooms[id].kind] ?? ROOM_PAINT.hall; return set[(variant[id] + shift) % set.length]; },
     floorPaint: (kind, id) => {
-      const [layer, color] = FLOOR_PAINT[kind], set = kind === FLOOR.CARPET && id >= 0 && CARPETS[rooms[id].kind];
-      return [layer, set ? set[(variant[id] + shift) % set.length] : color];
+      const set = id >= 0 && FLOOR_CHOICE[kind]?.[rooms[id].kind];
+      return set ? set[(kind === FLOOR.WOOD ? shift : variant[id] + shift) % set.length] : FLOOR_PAINT[kind];       // the same boards all through a house
     },
     outdoor: i => struct[i] !== S.WALL && struct[i] !== S.WINDOW && struct[i] !== S.DOOR && roomId[i] < 0,
   };
@@ -64,12 +65,13 @@ export function buildFloors(g, level, survey) {
     if (roomId[i] >= 0 || struct[i] !== S.DOOR && struct[i] !== S.WINDOW) return roomId[i];
     return Math.max(...[1, -1, N, -N].map(d => roomId[i + d] ?? -1));
   };
-  g.paint('#a79fc0', LAYER.CONCRETE);            // bare screed under the walls, seen once they are smashed
+  g.paint(WALL_CORE.slab, LAYER.CONCRETE);            // bare screed under the walls, seen once they are smashed
   greedy(i => (struct[i] === S.WALL ? 1 : null), (x0, z0, x1, z1) => slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, 0.005));
   greedy(i => (survey.comp[i] < 0 && floor[i] !== FLOOR.PATIO || struct[i] === S.WALL ? null : floor[i] * 1000 + roomAt(i) + 1), (x0, z0, x1, z1, k) => {
     const kind = Math.floor(k / 1000), room = k % 1000 - 1, [layer, color] = survey.floorPaint(kind, room);
     g.paint(color, layer);
     slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, room < 0 && kind === FLOOR.PATIO ? 0.02 : 0.005);
+    if (room < 0 && kind === FLOOR.PATIO) g.box((x0 + x1) / 2 * CELL, -0.03, (z0 + z1) / 2 * CELL, (x1 - x0) * CELL, 0.05, (z1 - z0) * CELL, 0, 'tb');      // its rim: no crack to the sky below
   });
 }
 
@@ -112,8 +114,8 @@ export function buildWalls(g, level, survey, damage) {
   // tops of sills, undersides of lintels, caps seen when the roof is lifted off
   const flat = (test, y, down) => greedy(i => (test(struct[i]) ? damage.tag(damage.at[i]) : null), (x0, z0, x1, z1, tag) => { g.tag = tag; slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, y, down); });
   g.paint(TRIM); flat(s => s === S.WINDOW, SILL_H); flat(s => s === S.WINDOW, WINDOW_TOP, true); flat(s => s === S.DOOR, DOOR_H, true);
-  g.paint('#4a2f78'); flat(isWallish, WALL_H);
-  g.paint('#c98a70', LAYER.PLANKS);              // attic boards above the walls, seen through holes
+  g.paint(WALL_CORE.stud); flat(isWallish, WALL_H);
+  g.paint(ATTIC, LAYER.PLANKS);              // attic boards above the walls, seen through holes
   greedy(i => (isWallish(struct[i]) ? damage.tag(damage.roofAt[i]) : null), (x0, z0, x1, z1, tag) => { g.tag = tag; slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, WALL_H, true); });
   cornerBoards(g, level, survey, damage);
   g.tag = 0;
@@ -143,7 +145,7 @@ function wallRun(g, look, alongX, dx, dz, line, k0, k1, y0, y1, ends) {
     g.paint(color); g.cast = false;
     const A = at(p, y, t), B = at(q, y, t), D = at(p, y + h, t), E = at(q, y + h, t);
     g.quad(A, B, E, D);
-    if (y + h < WALL_H - 0.01) g.quad(D, E, at(q, y + h), at(p, y + h));      // only the edges that eyes can get to see
+    if (y + h < WALL_H - 0.01 && !(look.out && g.simple)) g.quad(D, E, at(q, y + h), at(p, y + h));      // only the edges that eyes can get to see; on phones the one outdoors is a dotted line
     if (y > 1.5) g.quad(at(p, y), at(q, y), B, A);
     if (endP) g.quad(at(p, y), A, D, at(p, y + h));
     if (endQ) g.quad(B, at(q, y), at(q, y + h), E);
@@ -188,7 +190,7 @@ export function outerSide(survey, o) {
   return 0;
 }
 
-/** Frames, open casements, curtains and flower boxes. `glass` collects the panes. */
+/** Frames, sashes, shutters, curtains or blinds and flower boxes. `glass` collects the panes. */
 export function buildWindows(g, glass, level, survey, damage, rnd) {
   for (const o of level.windows) {
     const out = outerSide(survey, o), H = WINDOW_TOP - SILL_H, w = o.w;
@@ -205,39 +207,29 @@ export function buildWindows(g, glass, level, survey, damage, rnd) {
       g.paint(shed ? SHED.post : TRIM);
       for (const z of [-0.26, 0.26]) {
         const wallSide = z < 0 ? 'k' : 'f';
-        for (const s of [-1, 1]) g.box(s * (w / 2 + 0.05), SILL_H - 0.02, z, 0.1, H + 0.04, 0.06, 0, 'bt' + wallSide);
-        g.box(0, WINDOW_TOP, z, w + 0.26, 0.09, 0.08, 0, wallSide);
-        g.box(0, SILL_H - 0.07, z * 1.1, w + 0.3, 0.075, 0.14, 0, wallSide);
+        for (const s of [-1, 1]) g.box(s * (w / 2 + 0.0485), SILL_H - 0.02, z, 0.1, H + 0.04, 0.06, 0, 'bt');          // a hair into the opening: flush with the wall, its edge would show as a dashed line
+        g.box(0, WINDOW_TOP - 0.0015, z, w + 0.26, 0.095, 0.08, 0);
+        g.box(0, SILL_H - 0.07, z < 0 ? -0.286 : 0.27, w + 0.3, 0.075, z < 0 ? 0.14 : 0.12, 0, wallSide);
       }
+      if (!shed) sash(g, glass, w);
       if (out === 0) return;
-      const n = w > 1.2 ? 2 : 1, pane = w / 2;
-      for (const s of [-1, 1]) {
-        if (!clearWall(level, survey, o, s * flip, out, pane)) continue;
-        // casement folded back against the outer wall, leaving the opening free to vault through
+      const wide = Math.min(0.46, w / 2);
+      if ([-1, 1].every(s => clearWall(level, survey, o, s * flip, out, wide + 0.12))) for (const s of [-1, 1]) {
         damage.use(damage.any([...own, beside(s)]));
-        g.at(s * (w / 2), SILL_H, -0.29, { ry: s * 0.3 }, () => {
-          g.paint(survey.paint.shutter);
-          const c = s * pane / 2;
-          for (const x of [0.03, pane - 0.03]) g.box(s * x, 0.02, 0, 0.06, H - 0.04, 0.04, 0, 'b');
-          for (const y of [0.02, H - 0.08]) g.box(c, y, 0, pane, 0.06, 0.04, 0.01);
-          g.box(c, H / 2 - 0.02, 0, pane, 0.035, 0.03, 0.008);
-          if (n > 1) g.box(c, 0.05, 0, 0.03, H - 0.1, 0.03, 0.008);
-          glass.paint('#a9d4ff'); const X = [0.05, pane - 0.05].map(v => v * s).sort((a, b) => a - b);
-          glass.quad([X[1], 0.07, -0.004], [X[0], 0.07, -0.004], [X[0], H - 0.07, -0.004], [X[1], H - 0.07, -0.004]);
-          glass.quad([X[0], 0.07, 0.004], [X[1], 0.07, 0.004], [X[1], H - 0.07, 0.004], [X[0], H - 0.07, 0.004]);
-        });
+        shutter(g, s * (w / 2 + 0.115 + wide / 2), wide, survey.paint.shutter);
       }
       if (shed) return;
       damage.use(dressing);
-      // curtains gathered to the sides on a white rail
-      const cloth = level.rooms[room]?.kind === 'bathroom' ? '#ff9ac8' : [LOUD.yellow, LOUD.aqua, LOUD.violet, LOUD.orange][Math.floor(rnd() * 4)];
-      g.paint(WHITE); g.tube([[-w / 2 - 0.3, WINDOW_TOP + 0.13, 0.33], [w / 2 + 0.3, WINDOW_TOP + 0.13, 0.33]], 0.016, 6);
-      for (const s of [-1, 1]) {
-        g.ball(s * (w / 2 + 0.32), WINDOW_TOP + 0.13, 0.33, 0.035, 0.035, 0.035, 6);
-        curtain(g.paint(cloth, LAYER.STRIPES, 0.012), s * (w / 2 + 0.1), 0.33, 0.34, WINDOW_TOP + 0.12, SILL_H - 0.25, 0.035);
-        g.paint(WHITE);
+      const cloth = DRAPES[level.rooms[room]?.kind], c = cloth?.[(room + level.seed) % cloth.length];
+      if (!cloth) blind(g, w, 0.32); else {        // curtains gathered to the sides on a rod
+        g.paint(METAL.iron); g.tube([[-w / 2 - 0.3, WINDOW_TOP + 0.13, 0.36], [w / 2 + 0.3, WINDOW_TOP + 0.13, 0.36]], 0.014, 5);
+        for (const s of [-1, 1]) {
+          g.ball(s * (w / 2 + 0.32), WINDOW_TOP + 0.13, 0.36, 0.028, 0.028, 0.028, 6);
+          curtain(g.paint(c, LAYER.FABRIC, 0.012), s * (w / 2 + 0.12), 0.36, 0.32, WINDOW_TOP + 0.12, SILL_H - 0.25, 0.022);
+          g.paint(METAL.iron);
+        }
       }
-      if (rnd() < 0.7) flowerBox(g, w, survey, rnd);
+      if (rnd() < 0.35) flowerBox(g, w, rnd);
     });
   }
   damage.use(0);
@@ -249,16 +241,11 @@ export function curtain(g, x, z, width, top, bottom, depth, folds = 4, side = 1)
   if (!g.simple) rows.splice(1, 0, ring(bottom + (top - bottom) * 0.35, 0.92));
   g.thin(() => g.skin(rows, { closed: false, flip: side > 0 }));
 }
-function flowerBox(g, w, survey, rnd) {
-  g.paint(survey.paint.door); g.box(0, SILL_H - 0.3, -0.38, w - 0.1, 0.2, 0.2, 0, 'k');
-  for (let x = -w / 2 + 0.15; x < w / 2 - 0.1; x += 0.13) {
-    g.paint('#2fae62', LAYER.FLAT, 0.015); for (let k = 0; k < (g.simple ? 2 : 3); k++) g.leaf(x, SILL_H - 0.12, -0.38, 0, 1, 0, 0.2, rnd);
-    g.paint([LOUD.pink, LOUD.yellow, LOUD.aqua, WHITE][Math.floor(rnd() * 4)], LAYER.FLAT, 0.02);
-    g.ball(x, SILL_H - 0.03 + rnd() * 0.06, -0.4 + rnd() * 0.05, 0.045, 0.035, 0.045, 6);
-  }
-}
 
-/** Architraves, thresholds and door mats. */
+/** Does this door lead into a garden shed? */
+export const isShedDoor = (survey, d) => !!survey.buildings[survey.comp[Math.floor(d.x / CELL - 1e-6) + Math.floor(d.z / CELL - 1e-6) * N]]?.shed;
+
+/** Architraves, thresholds, door mats and the hoods over the doors of the house. */
 export function buildDoorFrames(g, level, survey, damage) {
   for (const d of level.doors) {
     g.tag = damage.tag(damage.door[d.id]);
@@ -266,15 +253,17 @@ export function buildDoorFrames(g, level, survey, damage) {
     g.at(d.x, 0, d.z, { ry }, () => {
       g.paint(DOORWAY);
       for (const z of [-0.265, 0.265]) {
-        const wallSide = z < 0 ? 'k' : 'f';
-        for (const s of [-1, 1]) g.box(s * (d.w / 2 + 0.065), 0, z, 0.13, DOOR_H + 0.02, 0.06, 0, 'bt' + wallSide);
-        g.box(0, DOOR_H, z, d.w + 0.3, 0.12, 0.08, 0, wallSide);
+        for (const s of [-1, 1]) g.box(s * (d.w / 2 + 0.0635), 0, z, 0.13, DOOR_H + 0.02, 0.06, 0, 'bt');
+        g.box(0, DOOR_H - 0.0015, z, d.w + 0.3, 0.125, 0.08, 0);
       }
       for (const s of [-1, 1]) g.box(s * (d.w / 2 - 0.012), 0, 0.045, 0.03, DOOR_H, 0.05, 0, 'bt' + (s < 0 ? 'l' : 'r'));     // stops
       g.paint(DOORWAY); g.box(0, -0.02, 0, d.w, 0.04, 0.5, 0, 'blr');
-      if (!d.exterior || !out) return;
-      g.paint(LOUD.pink, LAYER.FABRIC); g.box(0, 0.005, -0.72, 0.9, 0.03, 0.5, 0.01);
-      g.paint(WHITE, LAYER.TILES); g.box(0, 0.012, -0.72, 0.74, 0.03, 0.34, 0.01);
+      if (!d.exterior || !out || isShedDoor(survey, d)) return;
+      g.at(0, 0, -0.72, {}, () => doorMat(g));
+      const alongX = d.axis === 'x', cells = [];             // the hood hangs from the wall on both sides and from the roof square above
+      for (const t of [-d.w / 2 - 0.25, 0, d.w / 2 + 0.25]) cells.push(Math.floor((alongX ? d.x + t : d.x) / CELL) + Math.floor((alongX ? d.z : d.z + t) / CELL) * N);
+      g.tag = damage.any(cells.map(i => damage.at[i]));
+      doorHood(g, d.w, survey.paint.roof);
     });
   }
   g.tag = 0;
@@ -284,7 +273,7 @@ export function buildCeilings(g, level, damage) {
   greedy(i => (level.roomId[i] >= 0 ? level.roomId[i] + damage.tag(damage.roofAt[i]) * 100 : null), (x0, z0, x1, z1, key) => {
     const shed = level.rooms[key % 100].kind === 'shed';
     g.tag = Math.floor(key / 100);
-    g.paint(shed ? SHED.ceiling : [1.22, 1.08, 1.3], shed ? LAYER.PLANKS : LAYER.PLASTER);
+    g.paint(shed ? SHED.ceiling : CEILING, shed ? LAYER.PLANKS : LAYER.PLASTER);
     slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, WALL_H, true);
   });
   g.tag = 0;
@@ -330,73 +319,59 @@ export function buildRoof(g, roof, building, survey, damage, rnd) {
     if (dist[d] > top) { top = dist[d]; building.peak = [X(d), H(d), Z(d)]; }
     if (dist[b] === dist[c]) { face(a, c, d); face(a, d, b); } else { face(a, c, b); face(b, c, d); }
   }
-  const fascia = building.shed ? SHED.post : TRIM;
-  for (let z = 0; z < W; z++) for (let x = 0; x < W; x++) {                    // eaves board around the edge
+  const fascia = building.shed ? SHED.post : EAVES;
+  for (let z = 0; z < W; z++) for (let x = 0; x < W; x++) {                    // eaves board around the edge; its foot meets the soffit, or the sky shows between them
     const i = x + z * W;
     if (!inside[i]) continue;
     const x0 = X(i), z0 = Z(i), x1 = x0 + CELL, z1 = z0 + CELL, a = WALL_H, b = y0 + 0.02, o = 0.02;
     roof.paint(fascia); roof.tag = g.tag = damage.tag(building.roof.owner[i]);
-    if (!inside[i + 1]) roof.quad([x1 + o, a, z1], [x1 + o, a, z0], [x1 + o, b, z0], [x1 + o, b, z1]);
-    if (!inside[i - 1]) roof.quad([x0 - o, a, z0], [x0 - o, a, z1], [x0 - o, b, z1], [x0 - o, b, z0]);
-    if (!inside[i + W]) roof.quad([x0, a, z1 + o], [x1, a, z1 + o], [x1, b, z1 + o], [x0, b, z1 + o]);
-    if (!inside[i - W]) roof.quad([x1, a, z0 - o], [x0, a, z0 - o], [x0, b, z0 - o], [x1, b, z0 - o]);
+    if (!inside[i + 1]) roof.quad([x1, a, z1], [x1, a, z0], [x1 + o, b, z0], [x1 + o, b, z1]);
+    if (!inside[i - 1]) roof.quad([x0, a, z0], [x0, a, z1], [x0 - o, b, z1], [x0 - o, b, z0]);
+    if (!inside[i + W]) roof.quad([x0, a, z1], [x1, a, z1], [x1, b, z1 + o], [x0, b, z1 + o]);
+    if (!inside[i - W]) roof.quad([x1, a, z0], [x0, a, z0], [x0, b, z0 - o], [x1, b, z0 - o]);
     const cx = x - 2, cz = z - 2, cell = cx + cz * N;
-    if (cx < 0 || cz < 0 || cx >= N || cz >= N || survey.outdoor(cell)) { g.paint(building.shed ? SHED.soffit : '#f3e4ff', LAYER.PLANKS); slab(g, x0, z0, x1, z1, WALL_H, true); }
+    if (cx < 0 || cz < 0 || cx >= N || cz >= N || survey.outdoor(cell)) { g.paint(building.shed ? SHED.soffit : SOFFIT, LAYER.PLANKS); slab(g, x0, z0, x1, z1, WALL_H, true); }
   }
   g.tag = 0;
   if (building.shed || !building.peak) return;
   const [px, py, pz] = building.peak, cx = px + (rnd() - 0.5) * 2;             // chimney by the ridge
   roof.tag = damage.tag(building.roof.owner[Math.floor(cx / CELL) + 2 + (Math.floor((pz + 0.9) / CELL) + 2) * W]);
-  roof.paint(survey.paint.base, LAYER.BRICK); roof.box(cx, py - 1.2, pz + 0.9, 0.75, 2.1, 0.75, 0.03);
+  roof.paint(WALL_CORE.brick, LAYER.BRICK); roof.box(cx, py - 1.2, pz + 0.9, 0.75, 2.1, 0.75, 0.03);
   roof.paint(WHITE, LAYER.CONCRETE); roof.box(cx, py + 0.85, pz + 0.9, 0.92, 0.14, 0.92, 0.03);
-  roof.paint(LOUD.yellow); for (const s of [-0.17, 0.17]) roof.cyl(cx + s, py + 0.97, pz + 0.9, 0.12, 0.1, 0.28, 8);
+  roof.paint(TERRACOTTA); for (const s of [-0.17, 0.17]) roof.cyl(cx + s, py + 0.97, pz + 0.9, 0.12, 0.1, 0.28, 8);
 }
 
-/** Pictures, a wall clock and a calendar on free stretches of inner wall. */
+/** Kitchen cabinets over the counters, pictures and the like on free stretches of inner wall. */
 export function buildWallArt(g, level, damage, rnd) {
-  const { struct, roomId, rooms } = level, blocked = new Uint8Array(N * N);
+  const { struct, roomId, rooms } = level, blocked = new Uint8Array(N * N), paint = FURNISH.kitchen.paint, front = paint[(level.seed >>> 3) % paint.length];
   for (const p of level.props) {
-    const tall = !['rug', 'table', 'bed', 'sofa', 'armchair', 'counter', 'plant', 'bathtub', 'laundry', 'toilet'].includes(p.type);
-    if (tall) for (let z = -3; z <= 2; z++) for (let x = -3; x <= 2; x++) blocked[Math.floor(p.x / CELL) + x + (Math.floor(p.z / CELL) + z) * N] = 1;
+    const own = roomId[Math.floor(p.x / CELL) + Math.floor(p.z / CELL) * N], tall = own >= 0 && !['rug', 'table', 'bed', 'sofa', 'armchair', 'plant', 'bathtub', 'laundry', 'toilet'].includes(p.type);
+    if (tall) for (let z = -3; z <= 2; z++) for (let x = -3; x <= 2; x++) { const i = Math.floor(p.x / CELL) + x + (Math.floor(p.z / CELL) + z) * N; if (roomId[i] === own) blocked[i] = 1; }
+    if (!['counter', 'stove', 'sink'].includes(p.type) || rooms[own]?.kind !== 'kitchen') continue;
+    const a = p.rot * Math.PI / 2, [bx, bz] = [Math.round(Math.sin(a)), Math.round(Math.cos(a))], w = p.type === 'stove' ? 1 : 0.5;       // towards the wall behind it
+    const cells = (w > 0.5 ? [-0.25, 0.25] : [0]).map(t => Math.floor((p.x + bx * 0.5 + bz * t) / CELL) + Math.floor((p.z + bz * 0.5 + bx * t) / CELL) * N);
+    for (const s of [-1, 1]) {                     // in a corner the wall at its side gets tiles as well
+      const side = Math.floor((p.x + bz * s * (w / 2 + 0.25)) / CELL) + Math.floor((p.z + bx * s * (w / 2 + 0.25)) / CELL) * N;
+      if (struct[side] !== S.WALL) continue;
+      g.tag = damage.tag(damage.at[side]);
+      g.at(p.x + bz * s * w / 2, 0, p.z + bx * s * w / 2, { ry: Math.atan2(-bz * s, -bx * s) }, () => tilesBehind(g, 0.5, 0.9, 1.45));
+    }
+    if (!cells.every(i => struct[i] === S.WALL)) continue;
+    g.tag = damage.any(cells.map(i => damage.at[i]));
+    g.at(p.x + bx * 0.25, 0, p.z + bz * 0.25, { ry: a + Math.PI }, () => wallCabinet(g, w, front, p.type));
   }
-  const used = [];
+  const used = [], timed = new Set();
   for (const [dx, dz] of SIDES) for (let i = 0; i < N * N; i++) {
     const id = roomId[i];
-    if (id < 0 || rooms[id].kind === 'shed' || rnd() > 0.2) continue;
+    if (id < 0 || rooms[id].kind === 'shed' || rnd() > 0.45) continue;
     const step = dx ? N : 1, x = (i % N + 0.5) * CELL, z = (((i / N) | 0) + 0.5) * CELL;
     if (![-2, -1, 0, 1, 2].every(k => roomId[i + k * step] === id && struct[i + k * step + dx + dz * N] === S.WALL && !blocked[i + k * step])) continue;
-    if (used.some(u => Math.hypot(u[0] - x, u[1] - z) < 3)) continue;
-    used.push([x, z]);
+    if (used.some(u => u[2] === id && Math.hypot(u[0] - x, u[1] - z) < 2.6)) continue;
+    used.push([x, z, id]);
     g.tag = damage.any([-1, 0, 1].map(k => damage.at[i + k * step + dx + dz * N]));
     const ry = dz < 0 ? 0 : dz > 0 ? Math.PI : dx < 0 ? Math.PI / 2 : -Math.PI / 2;       // local +z = into the room
-    g.at(x + dx * 0.25, 1.62, z + dz * 0.25, { ry }, () => (rnd() < 0.22 ? wallClock(g) : picture(g, rnd)));
+    g.at(x + dx * 0.25, 1.62, z + dz * 0.25, { ry }, () => { if (wallThing(g, rooms[id].kind, rnd, timed.has(id))) timed.add(id); });
   }
   g.tag = 0;
-}
-function wallClock(g) {
-  g.at(0, 0.1, 0.03, { rx: Math.PI / 2 }, () => { g.paint(LOUD.pink); g.cyl(0, -0.03, 0, 0.2, 0.2, 0.06, 18); g.paint(WHITE); g.cyl(0, 0, 0, 0.165, 0.165, 0.035, 18); });
-  g.paint(INK);                                   // three o'clock at night, as always here
-  for (let k = 0; k < 4; k++) g.at(0, 0.1, 0.068, { rz: k * Math.PI / 2 }, () => g.box(0, 0.115, 0, 0.018, 0.03, 0.006, 0, 'k'));
-  g.at(0, 0.1, 0.07, { rz: -Math.PI / 2 }, () => g.box(0, 0, 0, 0.022, 0.085, 0.008, 0, 'k'));
-  g.at(0, 0.1, 0.075, () => g.box(0, 0, 0, 0.016, 0.125, 0.008, 0, 'k'));
-}
-/** Portraits in oil of things that deserve one, in heavy gold frames. */
-function picture(g, rnd) {
-  const w = 0.62 + rnd() * 0.2, h = w * 1.18, kind = Math.floor(rnd() * 5), back = [LOUD.aqua, LOUD.violet, LOUD.pink, LOUD.blue, LOUD.orange][kind], iw = w - 0.13, ih = h - 0.13;
-  g.paint('#ffc53d'); g.box(0, -h / 2, 0.02, w, h, 0.05, 0, 'f'); g.paint('#e09a1a'); g.box(0, -ih / 2 - 0.02, 0.042, iw + 0.04, ih + 0.04, 0.012, 0, 'f');
-  g.paint(back); g.quad([-iw / 2, -ih / 2, 0.05], [iw / 2, -ih / 2, 0.05], [iw / 2, ih / 2, 0.05], [-iw / 2, ih / 2, 0.05]);
-  const spot = (c, x, y, rx, ry, layer, seg = 12, turn = 2) => { g.paint(c); disc(g, x * ih, y * ih, 0.05 + layer * 0.0022, rx * ih, ry * ih, seg, iw / 2, turn); };
-  const strip = (c, pts, r, layer) => { g.paint(c); const z = 0.05 + layer * 0.0022; for (let i = 0; i + 1 < pts.length; i++) { const [a, b] = [pts[i], pts[i + 1]], d = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(...d), n = (p, k) => [(p[0] - d[1] / l * k) * ih, (p[1] + d[0] / l * k) * ih, z]; g.quad(n(a, -r[i]), n(b, -r[i + 1]), n(b, r[i + 1]), n(a, r[i])); } };
-  if (kind === 0) { strip('#ffd21f', [[-0.24, 0.22], [-0.2, -0.02], [-0.06, -0.2], [0.14, -0.26], [0.27, -0.2]], [0.02, 0.08, 0.1, 0.075, 0.02], 1); strip('#7a5a1c', [[-0.24, 0.21], [-0.25, 0.32]], [0.022, 0.028], 2); }        // a banana
-  else if (kind === 1) { spot('#ffffff', 0, -0.02, 0.33, 0.27, 1, 14); spot('#ffffff', 0.17, 0.12, 0.17, 0.15, 1.2, 10); spot('#ffc21f', -0.03, 0.02, 0.13, 0.12, 2, 12); spot('#ffe58a', -0.07, 0.06, 0.035, 0.03, 3, 8); }                // an egg
-  else if (kind === 2) { spot('#2fc4ff', -0.03, 0, 0.25, 0.15, 1, 14); g.paint('#2fc4ff'); g.quad([0.17 * ih, 0, 0.0535], [0.34 * ih, -0.16 * ih, 0.0535], [0.29 * ih, 0, 0.0535], [0.34 * ih, 0.16 * ih, 0.0535]); spot('#ffffff', -0.15, 0.04, 0.052, 0.052, 2, 10); spot(INK, -0.16, 0.04, 0.026, 0.026, 3, 8); strip(INK, [[-0.28, -0.05], [-0.19, -0.045]], [0.008, 0.008], 3); strip(INK, [[-0.19, 0.115], [-0.09, 0.115]], [0.012, 0.012], 3); g.paint(INK); g.quad(...[[-0.17, 0.12], [-0.05, 0.12], [-0.05, 0.27], [-0.17, 0.27]].map(([x, y]) => [x * ih, y * ih, 0.0555])); }     // a fish in a top hat
-  else if (kind === 3) { strip('#e8a457', [[-0.25, -0.27], [0.02, 0.02], [0.24, 0.29]], [0.05, 0.085, 0.045], 1); for (const k of [-0.6, 0, 0.6]) strip('#ffe0a8', [[k * 0.22 - 0.05, k * 0.25 + 0.03], [k * 0.22 + 0.06, k * 0.25 - 0.01]], [0.014, 0.014], 2); }      // a baguette
-  else { spot('#ff4a3d', 0, -0.05, 0.23, 0.2, 1, 14); spot('#ff8a7d', -0.09, 0.03, 0.05, 0.04, 2, 8); strip('#2fae62', [[-0.13, 0.17], [0, 0.11], [0.13, 0.17]], [0.012, 0.045, 0.012], 2); strip('#2fae62', [[0, 0.13], [0.03, 0.25]], [0.016, 0.012], 2); }       // a tomato
-}
-/** Flat ellipse facing +z (turn 1 = only its upper half), clipped to |x| <= edge. */
-function disc(g, x, y, z, rx, ry, seg, edge, turn = 2) {
-  const ids = [];
-  for (let i = 0; i <= seg; i++) { const a = i / seg * Math.PI * turn; ids.push(g.vert(Math.max(-edge, Math.min(edge, x + Math.cos(a) * rx)), y + Math.sin(a) * ry, z, 0, 0, 1, 0, 0)); }
-  for (let i = 1; i < seg; i++) g.tri(ids[0], ids[i], ids[i + 1]);
 }
 export { TRIM, isWallish };
