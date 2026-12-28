@@ -182,7 +182,7 @@ Quality levels 'high'|'low'. Target 60 fps on an integrated GPU: < 150 draw call
 
 ## Client, `index.html`, `css/style.css`, `main.js`, `game.js`, `input.js`, `camera.js`, `hud.js`, `audio.js`
 
-Third-person camera with collision (V toggles first person). Keyboard+mouse with pointer lock (drag-to-look fallback if refused), touch controls, gamepad optional. All sounds synthesised with WebAudio.
+Third-person camera with collision, close over the right shoulder (`SHOULDER` in camera.js; V toggles first person). Keyboard+mouse with pointer lock (drag-to-look fallback if refused), touch controls, gamepad optional. All sounds synthesised with WebAudio.
 Test hook: `window.__tung = { session, game, level, ... }`.
 
 ---

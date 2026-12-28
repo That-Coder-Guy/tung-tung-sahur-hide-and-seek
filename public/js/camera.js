@@ -3,6 +3,9 @@ import { ROLE, WORLD, SILL_H, WINDOW_TOP, fwd, clamp, angDiff } from './shared/c
 import { raycast } from './shared/physics.js';
 
 const NEAR_PAD = 0.22;                    // keep this far off surfaces so the near plane never cuts them
+/** Over the shoulder, in metres: how far behind the eyes, how far to the right (`tall`: on upright screens) and how far above them. */
+export const SHOULDER = { hider: { back: 1.7, side: 0.46, tall: 0.32, up: 0.2 }, seeker: { back: 1.9, side: 0.7, tall: 0.56, up: 0.08 } };
+const CRAMPED = 1;                        // less room than this behind the player: the camera climbs
 const SPOT_LOOK = 1.25;                   // radians the player may turn away from the opening
 
 /** How far one can go from v in direction d before leaving the garden. */
@@ -46,15 +49,15 @@ export class CameraRig {
       x += fx * 0.1; z += fz * 0.1;
     } else {
       // shoulder offset, then pull back along the view until something solid is in the way
-      const tall = role === 'seeker', side = (tall ? 0.5 : 0.32) * (cam.aspect < 1 ? 0.55 : 1) * (1 - 0.6 * this.lift), want = tall ? 3.1 : 2.7, rx = Math.cos(yaw), rz = -Math.sin(yaw);
-      y += tall ? 0.12 : 0.28 - 0.1 * this.crouchK;
+      const tall = role === 'seeker', { back: want, up, ...at } = SHOULDER[role], side = (cam.aspect < 1 ? at.tall : at.side) * (1 - (tall ? 0.1 : 0.5) * this.lift), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+      y += up - (tall ? 0 : 0.05 * this.crouchK);
       const free = this.probe(world, x, y, z, rx, 0, rz, side);
       x += rx * free; z += rz * free;
       const dx = -fx * cp, dy = -sp, dz = -fz * cp;
-      const low = this.probe(world, x, y, z, dx, dy, dz, want), cramped = clamp(1.5 - low, 0, 1);
+      const low = this.probe(world, x, y, z, dx, dy, dz, want), cramped = clamp((CRAMPED - low) * 1.4, 0, 1);
       this.lift += (cramped - this.lift) * Math.min(1, dt * 6);
       y += this.probe(world, x, y, z, 0, 1, 0, (tall ? 0.45 : 0.6) * this.lift);
-      const edge = Math.min(leeway(x, dx), leeway(z, dz)), room = Math.min(edge, low < 1.5 ? low + 0.35 : want, this.probe(world, x, y, z, dx, dy, dz, want));
+      const edge = Math.min(leeway(x, dx), leeway(z, dz)), room = Math.min(edge, low < CRAMPED ? low + 0.35 : want, this.probe(world, x, y, z, dx, dy, dz, want));
       this.dist = room < this.dist ? room : this.dist + (room - this.dist) * Math.min(1, dt * 5);
       x += dx * this.dist; y += dy * this.dist; z += dz * this.dist;
       y = Math.max(0.15, y);
