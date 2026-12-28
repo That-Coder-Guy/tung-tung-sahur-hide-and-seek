@@ -71,7 +71,7 @@ function leanSky(seed, time) {
     rows.forEach((r, j) => { for (let i = 0; i <= columns; i++) push(point(r, i / columns * Math.PI * 2, j)); });
     for (let j = 0; j + 1 < rows.length; j++) for (let i = 0; i < columns; i++) { const a = first + j * (columns + 1) + i, b = a + columns + 1; index.push(a, b, a + 1, a + 1, b, b + 1); }
   };
-  const heights = [-1, -0.12, -0.02];             // rows close together near the horizon, where the colours change fast
+  const heights = [-0.999, -0.12, -0.02];  // never exactly straight down: that vertex would smear over the ground;           // rows close together near the horizon, where the colours change fast
   for (let i = 0; i <= 30; i++) heights.push(0.985 * (i / 30) ** 1.5);
   grid([...heights, 1], 96, (y, a) => { const r = Math.sqrt(1 - y * y); v.set(Math.cos(a) * r, y, Math.sin(a) * r); return null; });
   const spot = (r, a) => v.copy(disc).multiplyScalar(Math.cos(r)).addScaledVector(mx, Math.sin(r) * Math.cos(a)).addScaledVector(my, Math.sin(r) * Math.sin(a));
