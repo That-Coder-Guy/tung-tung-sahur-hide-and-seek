@@ -123,7 +123,7 @@ void main() {
     vSurf = vec3(uv, 0.0);
     #ifdef RIM
       vec3 edge = (viewMatrix * vec4(normalize(n / vec3(0.95, 0.5225, 0.95)), 0.0)).xyz, look = normalize(-eye.xyz);
-      vSurf.z = 0.3 * pow(1.0 - clamp(dot(edge, look), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.8, -edge.x);
+      vSurf.z = 0.62 * pow(1.0 - clamp(dot(edge, look), 0.0, 0.999), 4.2) * smoothstep(0.0, 0.8, -edge.x) * smoothstep(-0.7, -0.15, edge.y);
     #endif
   #endif
 #endif
@@ -166,7 +166,7 @@ void main() {
       #ifdef USE_MAP
         c *= texture(map, vSurf.xy).rgb;
         #ifdef RIM
-          c += vec3(1.0, 0.76, 0.43) * vSurf.z;
+          c += vec3(1.0, 0.8, 0.52) * vSurf.z;
         #endif
       #endif
     #endif

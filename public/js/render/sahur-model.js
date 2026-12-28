@@ -18,9 +18,9 @@ export const BONES = { arm: [0.185, 0.18], leg: [0.26, 0.45] };                /
 /** His left half sits a little higher than the right one: how much, by angle or side (negative = his left). */
 export const skew = a => -0.0035 * Math.max(-1, Math.min(1, a / 0.35));
 
-const LID = { out: 0.0735, in: 0.0685, up: 0.0622, down: 0.0533 };              // eye opening seen along the eye
-const RIM = { side: 0.0125, up: 0.0215, down: 0.0125 };                         // width of the lids around it
-const MOUTH = { y: 1.4205, half: 0.118, lift: 0.049 };
+const LID = { out: 0.0735, in: 0.0695, up: 0.0615, down: 0.0545 };              // eye opening seen along the eye
+const RIM = { side: 0.0165, up: 0.02, down: 0.0165 };                         // width of the lids around it
+const MOUTH = { y: 1.4205, half: 0.11, lift: 0.047 };
 const CROWN = 0.056;                                                            // height of the soft round edge at the top
 const NOSE = { tip: 1.548, wing: 1.541, end: 1.514 };
 const EYE_COS = Math.cos(EYE.turn), EYE_SIN = Math.sin(EYE.turn);
@@ -68,17 +68,20 @@ function surface(a, y) {
     r -= 0.014 * smooth(1.6, 1.05, eye) * smooth(0.012, -0.02, brow) * smooth(1.68, 1.72, y) + 0.004 * gauss(eye - 1.12, 0.12);
     r -= 0.055 * smooth(folds ? 1.02 : 0.95, folds ? 0.76 : 0.7, eye);
   }
+  if (eye < 1.66) {                                                          // around the lids the face stays behind them, so nothing breaks their line
+    const low = smooth(-0.035, 0.015, u) * smooth(0.025, -0.01, v), edge = hyp(u, v) / (hyp(u / LID.out, v / (v > 0 ? LID.up : LID.down)) || 1);
+    const past = (x - EYE.x) * EYE_SIN + (r * cos + EYE.z) * EYE_COS - Math.sqrt(EYE.r ** 2 - edge * edge) + (folds ? 0.006 : 0.009) + 0.0095 * low;
+    if (past > 0) r -= past * smooth(mix(u > 0 ? 1.45 : 1.25, folds ? 1.52 : 1.66, low), mix(u > 0 ? 1.16 : 1.06, folds ? 1.2 : 1.28, low), eye);
+  }
   if (brow > -0.07 && brow < 0.08) r += 0.009 * gauss(brow - 0.006, 0.024) * smooth(-0.145, -0.075, u) * smooth(0.115, 0.05, u);
   // nose: a long, straight, evenly wide ridge that ends in a blunt round tip between two small wings
-  const wing = hyp((x - 0.037) / 0.02, (y - NOSE.wing) / 0.02);
+  const wing = hyp((x - 0.041) / 0.0225, (y - NOSE.wing) / 0.0215);
   let nose = 0.0131;                                                         // what the soft maximum below leaves where there is no nose: it swells the face
   if (x < 0.12 && y > 1.46 && y < 1.84) {
-    const n = clamp01((1.8 - y) / 0.25), under = smooth(NOSE.end - 0.016, NOSE.end + 0.012, y);
-    const ridge = mix(0.004, 0.04, n ** 0.75) * Math.exp(-pow4(x / 0.0205)) * smooth(1.83, 1.74, y) * under;
-    const tip = 0.055 * Math.sqrt(Math.max(0, 1 - (x / 0.034) ** 2 - (y > NOSE.tip ? ((y - NOSE.tip) / 0.06) ** 2 : pow4((y - NOSE.tip) / 0.036)))), side = 0.025 * Math.sqrt(Math.max(0, 1 - 0.7 * wing * wing));
-    nose = softMax(softMax(ridge, tip, 0.03), side, 0.036) + 0.003 * smooth(0.07, 0.03, x) * gauss(y - NOSE.wing, 0.03) * under
-      - folds * 0.0024 * gauss(wing - 1.6, 0.4) * smooth(0.034, 0.05, x + 0.4 * (y - NOSE.wing)) * smooth(NOSE.end - 0.02, NOSE.end + 0.006, y)
-      - 0.004 * gauss(hyp(x - 0.02, (y - NOSE.end + 0.008) * 1.25), 0.012);
+    const n = clamp01((1.8 - y) / 0.25), under = smooth(NOSE.end - 0.016, NOSE.end + 0.012, y), tall = y > NOSE.tip ? 0.062 : 0.038;
+    const wide = x / 0.0215, ridge = x < 0.045 ? mix(0.004, 0.04, n ** 0.75) * Math.exp(-wide * wide * wide) * smooth(1.83, 1.74, y) * under : 0;
+    const ball = 1 - (x / 0.038) ** 2 - ((y - NOSE.tip) / tall) ** 2, tip = ball > 0 ? 0.054 * ball ** 0.7 : 0, side = wing < 1.21 ? 0.034 * Math.max(0, 1 - 0.68 * wing * wing) ** 0.7 : 0;
+    nose = softMax(softMax(ridge, tip, 0.03), side, 0.032);
   }
   r += nose - 0.0131 * (1 - smooth(1.93, 1.8, y) * smooth(1.7, 1.0, t) * smooth(1.16, 1.3, y));           // taken back towards the borders of the face
   // mouth and chin sit on a rounded muzzle that ends in the jaw line
@@ -87,11 +90,11 @@ function surface(a, y) {
   if (y < 1.6 && x < 0.2) {
     e = hyp(x / mix(0.152, 0.136, y < 1.435 ? smooth(1.435, 1.28, y) : 0), (y - 1.435) / (y > 1.435 ? 0.105 : 0.121));
     if (e < 1.13) r += 0.043 * (1 - (e / 1.13) ** 2) ** 1.05 * round;
-    r += 0.0175 * gauss(hyp(x / 1.3, y - 1.329), 0.036);                       // the ball of the chin
+    r += 0.019 * gauss(hyp(x / 1.3, y - 1.329), 0.037);                       // the ball of the chin
     full = clamp01(1 - (x / (0.8 * MOUTH.half)) ** 2) ** 1.3;
     r += 0.011 * gauss(x - 0.06, 0.038) * gauss(m - 0.03, 0.022);
-    r += 0.003 * k * gauss(m - 0.012, 0.009) + 0.0145 * full * gauss(m + 0.0225, 0.0155) - folds * k * 0.009 * gauss(m, 0.006);
-    r -= 0.0065 * full * gauss(m + 0.054, 0.0155) + folds * 0.0045 * gauss(hyp(x - MOUTH.half - 0.009, y - SMILE_END - 0.003), 0.0125);        // the fold below the lip, dimples beside the mouth
+    r += 0.003 * k * gauss(m - 0.012, 0.009) + 0.0115 * full * gauss(m + 0.02, 0.0135) - folds * k * 0.009 * gauss(m, 0.006);
+    r -= 0.008 * full * gauss(m + 0.05, 0.0165) + folds * 0.0045 * gauss(hyp(x - MOUTH.half - 0.009, y - SMILE_END - 0.003), 0.0125);        // the fold below the lip, dimples beside the mouth
   }
   at.x = x; at.muzzle = e; at.u = u; at.v = v; at.eye = eye; at.mouth = m; at.lip = Math.sqrt(k); at.brow = brow; at.wing = wing;
   return r;
@@ -126,17 +129,17 @@ function spread(a, b, n, density) {
   return out;
 }
 
-/** Edge of the eye opening at angle t (0 = outer corner), k = 0 .. 1 across the lids around it: an almond with pointed corners, the outer one higher. */
+/** Edge of the eye opening at angle t (0 = outer corner), k = 0 .. 1 across the lids around it: an almond with soft corners, longer outwards. */
 function lidLine(t, k, out) {
-  const c = Math.cos(t), s = Math.sin(t), point = 1 + (k > 1.1 ? 0 : c > 0 ? 0.16 : 0.1) * Math.abs(c) ** 7, skirt = 0.012 * Math.max(0, k - 1);
+  const c = Math.cos(t), s = Math.sin(t), point = 1 + (k > 1.1 ? 0 : c > 0 ? 0.13 : 0.09) * c ** 6, skirt = 0.012 * Math.max(0, k - 1);
   out[0] = c * ((c > 0 ? LID.out : LID.in) + k * RIM.side * point + skirt);
-  out[1] = Math.sign(s) * Math.abs(s) ** (c > 0 ? 1.34 : 1.24) * (s > 0 ? LID.up + k * RIM.up + skirt : LID.down + k * RIM.down + skirt) + 0.0055 * c - 0.001;
+  out[1] = Math.sign(s) * Math.abs(s) ** (c > 0 ? 1.26 : 1.16) * (s > 0 ? LID.up + k * RIM.up + skirt : LID.down + k * RIM.down + skirt);
   return out;
 }
 /** The lids: around each eye opening a dark gap, then a thin pale fold. Their colours are in the strip of the log's texture. */
-const RIM_PROFILE = [[0, 0.0004, 0.02], [0.4, 0.0018, 0.3], [0.52, 0.0052, 0.46], [0.67, 0.0078, 0.58], [0.82, 0.0062, 0.7], [1.0, -0.001, 0.86], [1.35, -0.014, 0.93], [1.75, -0.058, 0.98]];       // [inner .. outer edge, height above the eyeball, colour]
+const RIM_PROFILE = [[0, 0.0004, 0.02], [0.3, 0.0016, 0.3], [0.47, 0.0045, 0.46], [0.66, 0.0072, 0.6], [0.85, 0.0056, 0.74], [1.0, 0.0002, 0.88], [1.3, -0.014, 0.94], [1.7, -0.058, 0.98]];       // [inner .. outer edge, height above the eyeball, colour]
 function addRims(THREE, out, around, detailed) {
-  const n = new THREE.Vector3(), profile = detailed ? RIM_PROFILE : RIM_PROFILE.filter((_, i) => i !== 2 && i !== 4), cols = profile.length, q = [0, 0];
+  const n = new THREE.Vector3(), profile = detailed ? RIM_PROFILE : RIM_PROFILE.filter((_, i) => i !== 1 && i !== 6), cols = profile.length, q = [0, 0];
   for (const side of [-1, 1]) {
     const first = out.position.length / 3, P = [];
     for (let i = 0; i <= around; i++) {
@@ -146,7 +149,9 @@ function addRims(THREE, out, around, detailed) {
         const w = Math.sqrt(EYE.r ** 2 - q[0] ** 2 - q[1] ** 2) + lift * (k > 1 ? mix(1, 2.2, smooth(0.1, -0.5, Math.sin(t))) : 1);        // below, it dives into the cheek
         lidLine(t, k, q);
         const [u, v] = q;
-        P.push([side * (EYE.x + u * EYE_COS + w * EYE_SIN), EYE.y + skew(side) + v, EYE.z + u * EYE_SIN - w * EYE_COS]);
+        let x = EYE.x + u * EYE_COS + w * EYE_SIN, z = EYE.z + u * EYE_SIN - w * EYE_COS;
+        if (k > 1.1) { const most = (surface(Math.atan2(x, -z), EYE.y + v) - (k > 1.5 ? 0.014 : 0.004)) / hyp(x, z); if (most < 1) { x *= most; z *= most; } }        // the outer edge stays under the skin
+        P.push([side * x, EYE.y + skew(side) + v, z]);
       }
     }
     const get = (i, j) => P[((i + around) % around) * cols + Math.min(cols - 1, Math.max(0, j))];
@@ -155,6 +160,7 @@ function addRims(THREE, out, around, detailed) {
       const t = [a[0] - b[0], a[1] - b[1], a[2] - b[2]], q = [c[0] - d[0], c[1] - d[1], c[2] - d[2]];
       n.set(t[1] * q[2] - t[2] * q[1], t[2] * q[0] - t[0] * q[2], t[0] * q[1] - t[1] * q[0]).normalize();
       if (n.z > 0) n.negate();
+      if (profile[j][0] >= 1) { n.z -= 1.5; n.normalize(); }                    // where it dives into the face it catches no light from behind
       out.position.push(p[0], p[1] - ORIGIN_Y, p[2]); out.normal.push(n.x, n.y, n.z);
       out.uv.push(profile[j][2] * 0.5 + 0.01, STRIP * mix(mix(0.2, 0.7, smooth(-0.35, 0.35, Math.sin(i / around * TAU))), 0.94, 0.75 * smooth(-0.35, -0.95, Math.cos(i / around * TAU))));       // the upper lid lies in the shade, most of all beside the nose
       if (i < around && j < cols - 1) {
@@ -166,7 +172,7 @@ function addRims(THREE, out, around, detailed) {
 }
 
 function buildLog(THREE, detailed) {
-  const [front, back, belly, rowsFace, rim] = detailed ? [52, 11, 3, 59, 38] : [30, 5, 1, 30, 26];
+  const [front, back, belly, rowsFace, rim] = detailed ? [52, 11, 3, 59, 52] : [30, 4, 1, 30, 32];
   folds = detailed ? 1 : 0;
   const SIDE = 1.45, angles = spread(-SIDE, SIDE, front, a => 1 + 1.5 * gauss(a, 0.26) + 0.4 * gauss(Math.abs(a) - 0.75, 0.3));
   for (let i = 1; i <= back; i++) angles.push(SIDE + (TAU - 2 * SIDE) * i / back);
@@ -286,7 +292,7 @@ function* paintFace(w, h, detailed) {
   const relief = (k, o, above, below) => {
     const y = at_[Y], t = seen[o], x = seen[o + 1], tilt = (R[below] - R[above]) / (2 * dy), slope = tilt / Math.sqrt(1 + tilt * tilt), hollow = 95 * (near[k] - R[k]) + 34 * (far[k] - R[k]);
     const edge = smooth(1.45, 1.05, t) * smooth(FACE_Y[0], FACE_Y[0] + 0.12, y), lip = smooth(1.5, 1.4, y), honey = 0.75 * smooth(0.82, 1.35, t) * smooth(1.52, 1.6, y) * smooth(1.93, 1.86, y);
-    const dark = clamp01(Math.max(0, hollow) * 0.5 + 0.7 * Math.max(0, -slope - 0.14)) * edge * 0.6 * smooth(1.86, 1.8, y) * (1 - 0.9 * smooth(0.075, 0.05, x) * smooth(NOSE.end - 0.004, NOSE.end + 0.008, y)), light = clamp01(Math.max(0, -hollow) * 0.34 + 0.75 * Math.max(0, slope - 0.06)) * edge * 0.45 * smooth(1.82, 1.76, y);
+    const dark = clamp01(Math.max(0, hollow) * 0.5 + 0.7 * Math.max(0, -slope - 0.14)) * edge * 0.6 * smooth(1.86, 1.8, y) * (1 - 0.9 * smooth(0.075, 0.05, x) * smooth(NOSE.end - 0.004, NOSE.end + 0.008, y)), light = clamp01(Math.max(0, -hollow) * 0.34 + 0.75 * Math.max(0, slope - 0.06)) * edge * 0.45 * smooth(1.82, 1.76, y) * (at_[Y] < 1.6 && x < 0.1 ? smooth(1.3, 2.0, seen[o + 8]) : 1);
     for (let s = 1; s > -2; s -= 2) {
       const L = lamp(s * x);
       put(s, 92, 34, 14, dark);
@@ -298,9 +304,9 @@ function* paintFace(w, h, detailed) {
   const shade = o => {
     const y = at_[Y], low = at_[CHEEK_LOW], t = seen[o], x = seen[o + 1], e = seen[o + 9], deep = smooth(1.38, 1.48, y);
     const outside = seen[o + 4] < 9 ? Math.max(smooth(0.9, 1.1, e), smooth(-0.006, 0.012, y - at_[FOLD]) * smooth(0.05, 0.078, x)) : 1, spread = 0.03 * smooth(1.0, 1.8, t);
-    const k = smooth(low + 0.018 + spread, low - 0.02 - spread, y) * outside * mix(0.25, 1, smooth(1.5, 0.95, t)) * mix(0.42, 0.9, smooth(1.26, 1.47, y)), black = 0.85 * gauss(y - low + 0.022, 0.021) * outside * smooth(1.25, 0.7, t);
+    const k = smooth(low + 0.018 + spread, low - 0.02 - spread, y) * outside * mix(0.25, 1, smooth(1.5, 0.95, t)) * mix(0.55, 0.92, smooth(1.26, 1.45, y)), black = 0.85 * gauss(y - low + 0.022, 0.021) * outside * smooth(1.25, 0.7, t);
     for (let s = 1; s > -2; s -= 2) {
-      put(s, mix(98, 58, deep), mix(42, 25, deep), mix(27, 18, deep), k);
+      put(s, mix(66, 46, deep), mix(27, 19, deep), mix(18, 14, deep), k);
       put(s, 48, 20, 16, black);                                               // nearly black only right under the cheek
     }
   };
@@ -308,12 +314,12 @@ function* paintFace(w, h, detailed) {
   const cheek = o => {
     const y = at_[Y], low = at_[CHEEK_LOW], t = seen[o], x = seen[o + 1], c = (y - 1.586 - 0.09 * (t - 0.64)) / 0.052;
     const apple = 0.96 * smooth(1.35, 0.8, hyp((t - 0.64) / 0.46, c)) * smooth(low - 0.006, low + 0.026, y), brown = 0.7 * apple * smooth(-0.1, -0.85, c);
-    const shine = smooth(1.0, 0.3, hyp((t - 0.7) / 0.34, (y - 1.608 - 0.1 * (t - 0.7)) / 0.034)), glint = smooth(1.0, 0.25, hyp((t - 0.81) / 0.3, (y - 1.622) / 0.036)), bounce = 0.3 * gauss(y - low - 0.012, 0.007) * smooth(1.2, 0.8, t) * smooth(0.45, 0.6, t);
+    const shine = smooth(1.0, 0.3, hyp((t - 0.7) / 0.36, (y - 1.606 - 0.1 * (t - 0.7)) / 0.04)), glint = smooth(1.0, 0.25, hyp((t - 0.81) / 0.3, (y - 1.622) / 0.036)), bounce = 0.3 * gauss(y - low - 0.012, 0.007) * smooth(1.2, 0.8, t) * smooth(0.45, 0.6, t);
     for (let s = 1; s > -2; s -= 2) {
       const L = lamp(s * x);
-      put(s, mix(214, 232, L), mix(138, 172, L), mix(68, 94, L), apple);
+      put(s, mix(222, 232, L), mix(154, 172, L), mix(82, 94, L), apple);
       put(s, 168, 90, 42, brown);
-      put(s, 255, 232, 180, mix(0.25, 0.5, L) * shine);
+      put(s, 255, 234, 186, mix(0.55, 0.62, L) * shine);
       put(s, 255, 244, 214, mix(0.35, 0.96, L) * glint);
       put(s, 236, 172, 100, bounce);                                           // light thrown back from below
     }
@@ -321,60 +327,63 @@ function* paintFace(w, h, detailed) {
   /** A thin fold along the jaw, and its shadow on the log. */
   const jaw = o => {
     const y = at_[Y], x = seen[o + 1], e = seen[o + 9], fold = 0.35 * gauss(e - 1.07, 0.09) * smooth(1.4, 1.32, y), cast = smooth(0.98, 1.1, e) * smooth(1.347, 1.307, y) * smooth(1.175, 1.297, y) * smooth(0.2, 0.06, x);
-    for (let s = 1; s > -2; s -= 2) { put(s, 96, 36, 18, fold); put(s, 54, 24, 18, mix(0.92, 0.78, lamp(s * x)) * cast); }
+    for (let s = 1; s > -2; s -= 2) { put(s, 96, 36, 18, fold); put(s, 54, 24, 18, mix(0.9, 0.42, smooth(0.04, -0.08, s * x)) * cast); }
   };
   /** Chin and lower lip: a lit crescent around a shade that is deepest in the middle and away from the lamp, gone before the corners; the lip brown and full, with a short shine on the lit half. */
   const chin = o => {
-    const y = at_[Y], x = seen[o + 1], m = seen[o + 5], bowl = m + 0.066 * clamp01(1 - (x / 0.106) ** 2) ** 0.8;        // > 0 inside the shade below the mouth
-    const crescent = smooth(0.004, -0.02, bowl) * smooth(1.0, 0.74, seen[o + 9]) * smooth(-0.004, -0.022, m), below = smooth(-0.012, 0.014, bowl) * smooth(-0.022, -0.042, m) * smooth(0.094, 0.046, x), far = 0.85 * smooth(-0.01, 0.02, bowl) * smooth(0.0, -0.01, m) * smooth(MOUTH.half + 0.009, MOUTH.half - 0.014, x);
-    const lip = 0.92 * smooth(-0.036, -0.022, m / mix(0.55, 1, seen[o + 6])) * smooth(-0.001, -0.007, m) * clamp01(1 - pow4(x / 0.098));
+    const y = at_[Y], x = seen[o + 1], m = seen[o + 5], bowl = m + 0.071 * clamp01(1 - (x / 0.1) ** 2) ** 0.8;        // > 0 inside the shade below the mouth
+    const crescent = smooth(0.006, -0.024, bowl) * smooth(1.08, 0.66, seen[o + 9]) * smooth(-0.004, -0.022, m), below = smooth(-0.012, 0.014, bowl) * smooth(-0.018, -0.033, m) * smooth(0.098, 0.066, x), far = 0.85 * smooth(-0.01, 0.02, bowl) * smooth(0.0, -0.01, m) * smooth(MOUTH.half + 0.009, MOUTH.half - 0.014, x);
+    const lip = 0.92 * smooth(-0.03, -0.018, m / mix(0.55, 1, seen[o + 6])) * smooth(-0.001, -0.007, m) * clamp01(1 - pow4(x / 0.093));
     for (let s = 1; s > -2; s -= 2) {
       const X = s * x, L = lamp(X);
-      put(s, mix(104, 222, L), mix(58, 146, L), mix(42, 86, L), mix(0.6, 0.92, L) * crescent);
-      put(s, 252, 212, 156, mix(0.1, 0.85, L) * gauss(hyp((X + 0.05) / 2.1, y - 1.343 - 2.8 * (X + 0.015) ** 2), 0.021));
-      put(s, 52, 24, 19, mix(0.7, 0.92, smooth(-0.075, 0.01, X)) * below);
-      put(s, 60, 29, 23, (1 - L) * far);
-      put(s, 118, 68, 54, lip * mix(0.35, 1, smooth(0.02, -0.03, X)));
-      if (X < -0.009 && X > -0.081) put(s, 228, 186, 170, 0.92 * (1 - ((X + 0.045) / 0.036) ** 2) * gauss(m + 0.0155, 0.0052));
+      const lit = smooth(0.045, -0.04, X);
+      put(s, mix(80, 210, lit), mix(35, 130, lit), mix(26, 72, lit), mix(0.86, 0.92, lit) * crescent);
+      put(s, 252, 212, 156, mix(0.1, 0.75, L) * gauss(hyp((X + 0.05) / 2.1, y - 1.343 - 2.8 * (X + 0.015) ** 2), 0.021));
+      put(s, 44, 19, 16, mix(0.76, 0.95, smooth(-0.075, 0.01, X)) * below);
+      put(s, 52, 24, 20, (1 - L) * far);
+      put(s, 86, 43, 35, lip * mix(0.2, 1, smooth(0.02, -0.03, X)));
+      if (X < -0.009 && X > -0.081) put(s, 228, 186, 170, 0.92 * (1 - ((X + 0.045) / 0.036) ** 2) * gauss(m + 0.0135, 0.0046));
     }
   };
   /** The pale skin between nose, cheek fold and mouth, and the shade that falls from the nose. */
   const upperLip = o => {
-    const y = at_[Y], x = seen[o + 1], m = seen[o + 5], q = clamp01((y - 1.442) / 0.072), left = -(0.008 + 0.048 * q ** 0.62), right = 0.036 + 0.028 * q ** 0.7, soft = mix(0.015, 0.007, q);
-    const pale = smooth(0.006, 0.014, m) * smooth(0.004, -0.012, y - at_[FOLD]) * smooth(0.126, 0.108, x), fall = mix(0.86, 0.97, q) * smooth(NOSE.end + 0.004, NOSE.end - 0.005, y - 0.1 * Math.max(0, x - 0.02)) * smooth(-0.002, 0.009, m);
+    const y = at_[Y], x = seen[o + 1], m = seen[o + 5], q = clamp01((y - 1.44) / (NOSE.end - 1.44)), wide = 0.027 + 0.025 * (1 - (1 - q) ** 2), soft = mix(0.017, 0.011, q);
+    const pale = smooth(0.005, 0.013, m) * smooth(0.004, -0.012, y - at_[FOLD]) * smooth(0.118, 0.1, x), fall = mix(0.95, 0.96, q) * smooth(NOSE.end + 0.007, NOSE.end - 0.005, y) * smooth(-0.004, 0.006, m);
     for (let s = 1; s > -2; s -= 2) {
-      const X = s * x, L = lamp(X), edge = Math.max(left - X, X - right);        // < 0 in the shade
-      put(s, mix(214, 255, L), mix(134, 230, L), mix(80, 188, L), mix(0.7, 0.98, L) * smooth(-0.004, 0.011, edge) * pale);
-      put(s, mix(74, 17, q), mix(33, 8, q), mix(22, 7, q), fall * smooth(soft, -soft, edge));
+      const X = s * x, L = lamp(X), edge = Math.abs(X - 0.005 * (1 - q)) - wide;       // < 0 in the shade
+      put(s, mix(172, 246, L), mix(100, 209, L), mix(66, 155, L), mix(0.85, 0.96, L) * pale);
+      put(s, mix(54, 44, q), mix(23, 19, q), mix(18, 14, q), fall * smooth(soft, -soft, edge));
     }
   };
   /** Nose: one unbroken pale strip down to the tip, with an orange flank and a shaded one, */
   const bridge = o => {
     const y = at_[Y], x = seen[o + 1], shadow = 0.8 * smooth(1.6, 1.64, y) * smooth(1.77, 1.73, y), flank = 0.85 * gauss(x - 0.034, 0.013) * smooth(1.57, 1.6, y) * smooth(1.77, 1.71, y), strip = 0.98 * smooth(1.79, 1.7, y) * smooth(NOSE.end + 0.008, NOSE.end + 0.026, y);
+    const base = 0.95 * smooth(NOSE.end + 0.008, NOSE.end + 0.019, y) * smooth(1.59, 1.56, y) * smooth(0.062, 0.045, x);
     for (let s = 1; s > -2; s -= 2) {
       const X = s * x, L = lamp(X), lit = mix(0.8, 1, L);
+      put(s, mix(214, 240, L), mix(142, 184, L), mix(80, 112, L), base);
       put(s, 66, 24, 14, shadow * (1 - L) * smooth(0.019, 0.032, X) * smooth(0.075, 0.045, X));
       put(s, 224, 146, 72, flank * lit * (s < 0 ? 1 : 0.4));
       put(s, 255, 237, 196, strip * Math.exp(-pow4((X - 0.001) / 0.0165)));
-      put(s, 255, 237, 196, 0.96 * lit * smooth(1.05, 0.4, hyp((X + 0.001) / 0.027, (y - NOSE.tip - 0.006) / 0.031)));
+      put(s, 255, 237, 196, 0.96 * lit * smooth(1.05, 0.4, hyp((X + 0.001) / 0.031, (y - NOSE.tip - 0.004) / 0.033)));
     }
   };
   /** small round wings and a dark underside. */
   const wings = o => {
-    const y = at_[Y], x = seen[o + 1], wing = seen[o + 8], body = 0.9 * smooth(1.25, 0.75, wing) * smooth(0.024, 0.036, x), spot = smooth(1.05, 0.2, hyp((x - 0.043) / 0.015, (y - NOSE.wing - 0.006) / 0.013));
-    const under = 0.93 * smooth(NOSE.end + 0.013, NOSE.end + 0.003, y - 0.12 * Math.max(0, x - 0.02)) * smooth(NOSE.end - 0.03, NOSE.end - 0.01, y) * smooth(0.062, 0.05, x);
-    const rim = 0.85 * gauss(wing - 1.5, 0.26) * smooth(0.046, 0.06, x - 0.5 * (y - NOSE.wing)) * smooth(NOSE.wing + 0.022, NOSE.wing - 0.004, y) * smooth(NOSE.end - 0.014, NOSE.end, y);
+    const y = at_[Y], x = seen[o + 1], wing = seen[o + 8], body = 0.92 * smooth(1.3, 0.8, wing) * smooth(0.02, 0.034, x), spot = smooth(1.15, 0.1, hyp((x - 0.043) / 0.0205, (y - NOSE.wing - 0.005) / 0.0165));
+    const under = 0.92 * smooth(NOSE.end + 0.017, NOSE.end + 0.005, y) * smooth(NOSE.end - 0.02, NOSE.end - 0.006, y) * smooth(0.07, 0.048, x);
+    const crease = 0.7 * gauss(wing - 1.42, 0.2) * smooth(0.05, 0.062, x) * smooth(NOSE.wing + 0.014, NOSE.wing - 0.01, y) * smooth(NOSE.end - 0.01, NOSE.end + 0.004, y);
     for (let s = 1; s > -2; s -= 2) {
       const L = lamp(s * x);
-      put(s, mix(150, 214, L), mix(78, 136, L), mix(38, 68, L), body);
-      put(s, 255, 226, 176, mix(0.15, 0.6, L) * spot);
-      put(s, 45, 18, 12, under);
-      put(s, 74, 30, 18, rim);
+      put(s, mix(218, 240, L), mix(146, 180, L), mix(86, 110, L), body);
+      put(s, 255, 234, 192, mix(0.68, 0.96, L) * spot);
+      put(s, 44, 19, 13, under);                                              // it lies in its own shade as well
+      put(s, 74, 30, 18, crease);
     }
   };
   /** The line of the mouth and a small dimple at each end. */
   const mouth = o => {
-    const y = at_[Y], x = seen[o + 1], lip = seen[o + 6], line = 0.98 * gauss(seen[o + 5] + 0.0006, Math.max(0.45 * dy, 0.0022 + 0.0072 * lip * lip)) * smooth(MOUTH.half + 0.009, MOUTH.half - 0.014, x), dimple = 0.6 * gauss(hyp(x - MOUTH.half - 0.008, y - SMILE_END - 0.004), 0.0095);
+    const y = at_[Y], x = seen[o + 1], lip = seen[o + 6], line = 0.98 * gauss(seen[o + 5] + 0.0006, Math.max(0.45 * dy, 0.0026 + 0.0082 * lip * lip)) * smooth(MOUTH.half + 0.009, MOUTH.half - 0.014, x), dimple = 0.35 * gauss(hyp(x - MOUTH.half - 0.008, y - SMILE_END - 0.004), 0.0095);
     for (let s = 1; s > -2; s -= 2) { put(s, 28, 11, 10, line); put(s, 60, 21, 12, dimple); }
   };
   /** Eye sockets: nearly black under the brow and beside the nose, wine red outwards, ending just outside the lids. */
@@ -385,7 +394,7 @@ function* paintFace(w, h, detailed) {
     const fold = 0.94 * (1 - above) * smooth(rim - crease, rim - crease * 0.45, v) * smooth(LID.out + 0.014, LID.out - 0.014, Math.abs(u));
     for (let s = 1; s > -2; s -= 2) {
       const out = smooth(-0.02, 0.07, u) * mix(0.55, 1, lamp(s * x));
-      put(s, mix(46, 112, out), mix(19, 52, out), mix(17, 38, out), over * mix(0.94, 0.76, out));
+      put(s, mix(42, 98, out), mix(17, 41, out), mix(16, 31, out), over * mix(0.94, 0.76, out));
       put(s, 168, 92, 62, roll * out);                                         // a lighter roll of skin between lid and brow
       put(s, 36, 15, 12, 0.96 * Math.max(above, inner) * smooth(mix(1.16, 1.32, Math.max(above * (1 - out), inner)), 1.1, eye));
       put(s, 48, 21, 16, fold);
@@ -393,11 +402,11 @@ function* paintFace(w, h, detailed) {
   };
   /** Brows: soft, dark grey-brown, thin at both ends, melting into the socket below; the left one arches higher. */
   const brows = o => {
-    const x = seen[o + 1], u = seen[o + 2], p = (u + 0.1) / 0.198, thick = 0.0148 * smooth(-0.5, 0.28, p) * clamp01((1.03 - p) / 0.6) ** 0.8, ends = 0.95 * smooth(-0.05, 0.12, p) * smooth(1.05, 0.9, p), pale = 0.6 * gauss(u, 0.05);
+    const x = seen[o + 1], u = seen[o + 2], p = (u + 0.1) / 0.198, thick = 0.0158 * smooth(-0.5, 0.28, p) * clamp01((1.03 - p) / 0.6) ** 0.8, ends = 0.95 * smooth(-0.05, 0.12, p) * smooth(1.05, 0.9, p), pale = 0.6 * gauss(u, 0.05);
     for (let s = 1; s > -2; s -= 2) {
       const b = seen[o + 7] - (s < 0 ? 0.006 * smooth(-0.1, 0.0, u) : 0), grey = smooth(-0.6, 1.1, b / Math.max(0.001, thick));
       put(s, 255, 240, 204, pale * mix(0.8, 1, lamp(s * x)) * gauss(b - 0.025, 0.01));
-      put(s, mix(46, 136, grey), mix(34, 121, grey), mix(31, 112, grey), ends * smooth(thick + 0.007, thick - 0.007, b) * smooth(-thick - 0.012, -thick, b));
+      put(s, mix(36, 118, grey), mix(26, 103, grey), mix(24, 95, grey), ends * smooth(thick + 0.007, thick - 0.007, b) * smooth(-thick - 0.012, -thick, b));
     }
   };
   const store = (k, o, coat) => {
@@ -439,8 +448,8 @@ function* paintFace(w, h, detailed) {
 }
 
 /** Colours across the lids, from the eyeball outwards: [where, beside the nose, upper lid, lower lid]. Above the eye two rolls of skin, below it one with a narrow bright crest. */
-const LID_INK = [[0, [10, 4, 4], [14, 6, 6], [80, 48, 42]], [0.1, [16, 6, 6], [20, 8, 8], [48, 22, 18]], [0.33, [28, 12, 11], [30, 13, 12], [44, 19, 16]], [0.4, [120, 90, 82], [170, 142, 134], [128, 94, 84]], [0.47, [214, 190, 180], [255, 244, 238], [244, 230, 222]], [0.59, [186, 156, 147], [240, 222, 214], [218, 194, 182]],
-  [0.68, [84, 52, 46], [130, 95, 88], [112, 70, 58]], [0.76, [28, 12, 10], [26, 11, 10], [50, 22, 17]], [0.87, [44, 20, 17], [104, 72, 66], [46, 19, 15]], [0.94, [38, 16, 13], [58, 29, 24], [50, 20, 15]], [1, [38, 16, 13], [46, 20, 16], [50, 20, 15]]];
+const LID_INK = [[0, [40, 22, 20], [50, 28, 26], [92, 64, 58]], [0.1, [72, 48, 44], [92, 62, 58], [140, 106, 99]], [0.19, [40, 19, 18], [48, 24, 23], [100, 64, 58]], [0.31, [22, 8, 8], [20, 7, 7], [34, 13, 12]], [0.44, [34, 14, 13], [40, 18, 17], [48, 22, 20]], [0.53, [132, 100, 92], [178, 144, 137], [134, 98, 91]], [0.6, [206, 176, 164], [246, 228, 218], [204, 168, 159]], [0.67, [148, 112, 104], [196, 160, 152], [142, 104, 97]],
+  [0.76, [54, 25, 22], [66, 34, 31], [58, 28, 25]], [0.87, [34, 14, 12], [36, 14, 13], [42, 18, 15]], [1, [36, 15, 12], [42, 18, 14], [46, 19, 14]]];
 
 /** The log's colours, from the pale crown to the dark foot; bump = true: red = the fine relief of the grain, green = roughness (polished wood, dull folds). */
 function paintLog(detailed, face, bump = false) {
@@ -526,14 +535,14 @@ function paintEye(scale) {
   rim.addColorStop(0, 'rgba(120,92,80,0)'); rim.addColorStop(0.45, 'rgba(120,92,80,.4)'); rim.addColorStop(1, 'rgba(80,50,42,.95)');
   disc(90, rim);
   const lid = ctx.createLinearGradient(0, y - 48 * deg, 0, y + 46 * deg);
-  lid.addColorStop(0, 'rgba(74,50,42,.95)'); lid.addColorStop(0.17, 'rgba(92,72,66,.8)'); lid.addColorStop(0.42, 'rgba(110,92,84,0)'); lid.addColorStop(0.66, 'rgba(110,86,76,0)'); lid.addColorStop(0.86, 'rgba(98,72,62,.62)'); lid.addColorStop(1, 'rgba(80,54,46,.9)');
+  lid.addColorStop(0, 'rgba(74,50,42,.95)'); lid.addColorStop(0.13, 'rgba(92,72,66,.7)'); lid.addColorStop(0.31, 'rgba(110,92,84,0)'); lid.addColorStop(0.66, 'rgba(110,86,76,0)'); lid.addColorStop(0.86, 'rgba(98,72,62,.62)'); lid.addColorStop(1, 'rgba(80,54,46,.9)');
   ctx.fillStyle = lid; ctx.fillRect(x - 256, 0, 512, 512);
   const iris = ctx.createRadialGradient(x, y, 12 * deg, x, y, 30 * deg);
   iris.addColorStop(0, '#07090b'); iris.addColorStop(0.3, '#0f1217'); iris.addColorStop(0.55, '#1d2129'); iris.addColorStop(0.85, '#171a21'); iris.addColorStop(0.95, '#0c0706'); iris.addColorStop(1, '#0c0706');
   disc(30.6, 'rgba(12,7,6,.4)'); disc(29.6, iris); disc(15.5, '#050303');
   // one small uneven glint across the edge of the iris
   for (const [r, a, dx, dy] of [[5.6, 0.3, 11.5, -21], [4.4, 0.55, 11.5, -21.4], [3.2, 0.95, 12, -22], [2.5, 0.9, 9.4, -19.6], [2, 0.8, 13.6, -24.6]]) disc(r, `rgba(255,252,246,${a})`, dx, dy);
-  disc(8, 'rgba(120,112,112,.14)', -7, 16);
+  disc(8, 'rgba(120,112,112,.06)', -7, 16);
   return el;
 }
 
@@ -568,8 +577,11 @@ const union = (list, k) => {
 /** A finger or toe through several points: [x, y, z, radius]. */
 const chain = (...points) => union(points.slice(1).map((p, i) => cone(points[i], p, points[i][3], p[3])), 0.004);
 
+/** Turns the normal n towards (x, y, z), the one of the limb this part slips into, so the seam between them cannot be seen. */
+const lean = (n, x, y, z, k) => { if (k > 0) { const l = hyp(x, y, z) || 1; for (const [i, v] of [x, y, z].entries()) n[i] = mix(n[i], v / l, k); const m = hyp(n[0], n[1], n[2]) || 1; n[0] /= m; n[1] /= m; n[2] /= m; } };
+
 /** Surface nets over the grid lines xs, ys, zs; vertices are then pulled onto the surface. color(x, y, z) => THREE.Color; creases get darker. */
-function meshSdf(THREE, f, [xs, ys, zs], color, uvAt) {
+function meshSdf(THREE, f, [xs, ys, zs], color, uvAt, seam = null) {
   const nx = xs.length, ny = ys.length, nz = zs.length, V = new Float32Array(nx * ny * nz), id = (i, j, k) => (k * ny + j) * nx + i;
   for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const d = V[id(i, j, k)] = f(xs[i], ys[j], zs[k]);
@@ -604,6 +616,7 @@ function meshSdf(THREE, f, [xs, ys, zs], color, uvAt) {
     grad(x, y, z); d = near(f(x, y, z));
     x -= g[0] * d; y -= g[1] * d; z -= g[2] * d;
     const open = 0.6 * clamp01(f(x + g[0] * 0.008, y + g[1] * 0.008, z + g[2] * 0.008) / 0.008) + 0.4 * clamp01(f(x + g[0] * 0.022, y + g[1] * 0.022, z + g[2] * 0.022) / 0.022), c = color(x, y, z), shade = mix(0.3, 1, open);
+    if (seam) seam(x, y, z, g);
     cell[id(i, j, k)] = out.position.length / 3;
     out.position.push(x, y, z); out.normal.push(...g); out.uv.push(...uvAt(x, y, z)); out.color.push(c.r * shade, c.g * shade ** 1.35, c.b * shade ** 1.5);
   }
@@ -637,7 +650,7 @@ function join(THREE, list) {
 }
 const lines = (a, b, step) => { const n = Math.max(2, Math.ceil((b - a) / step)); return Array.from({ length: n + 1 }, (_, i) => a + (b - a) * i / n); };
 
-const TAN = '#e2a561', TAN_PALE = '#f2cd96', ANKLE_INK = '#8d5942', NAIL = '#ffe2bd';        // arms and hands, their light side, the legs where they meet the feet, toenails
+const TAN = '#cb986c', TAN_PALE = '#ebc9a2', ANKLE_INK = '#804a34', NAIL = '#f0cfa2';        // arms and hands, their light side, the legs where they meet the feet, toenails
 /** Texture coordinates on the polished half of the wood. */
 const calm = (u, v) => [0.25 + 0.21 * Math.sin(u), v];
 
@@ -647,13 +660,13 @@ function buildFoot(THREE, detailed) {
   // [across, start z, tip z, radius]; they fan out towards the tips
   const toes = [[0.0705, -0.185, -0.31, 0.0305], [0.0215, -0.188, -0.323, 0.0196], [-0.0175, -0.18, -0.314, 0.0193], [-0.055, -0.164, -0.295, 0.0189], [-0.089, -0.14, -0.264, 0.0182]], tipX = x => x * (x > 0.05 ? 1.05 : 1.1);
   const rays = toes.map(([x, z], i) => cone([x * 0.22, 0.083, -0.012], [x * 0.9, i ? 0.027 : 0.034, z + 0.034], 0.031, i ? 0.0165 : 0.028));
-  const body = union([...rays, cone([0, 0.04, 0.056], [0, 0.1, 0.028], 0.041, 0.033), cone([0, 0.24, 0.034], [0, 0.1, 0.031], 0.0215, 0.0335), cone([-0.018, 0.032, 0.02], [-0.058, 0.023, -0.095], 0.031, 0.021), cone([0.01, 0.06, 0.02], [0.058, 0.04, -0.13], 0.029, 0.028)], 0.032);
+  const body = union([...rays, cone([0, 0.04, 0.056], [0, 0.1, 0.028], 0.041, 0.033), cone([0, 0.21, 0.034], [0, 0.112, 0.031], 0.0165, 0.0295), cone([-0.018, 0.032, 0.02], [-0.058, 0.023, -0.095], 0.031, 0.021), cone([0.01, 0.06, 0.02], [0.058, 0.04, -0.13], 0.029, 0.028)], 0.032);
   const bones = union([cone([0.031, 0.112, 0.026], [0.033, 0.108, 0.03], 0.0125, 0.0125), cone([-0.031, 0.102, 0.034], [-0.033, 0.098, 0.036], 0.0125, 0.0125)], 0.01);        // the ankle stands out on both sides
   // every toe rises over its knuckle and comes down to a soft pad, flattened on top; the big one is only a little larger
   const digits = union(toes.map(([x, z, tip, r], i) => i ? chain([x * 0.95, 0.033, z + 0.03, r * 0.84], [mix(x, tipX(x), 0.6), 0.03, mix(z, tip, 0.45), r * 0.88], [tipX(x), r + 0.001, tip + r * 1.45, r * 0.98], [tipX(x) * 1.005, r - 0.002, tip + r, r * 0.95])
-    : chain([x * 0.95, 0.036, z + 0.02, r * 0.98], [x, 0.036, mix(z, tip, 0.45), r * 0.92], [tipX(x) - 0.004, r - 0.003, tip + r * 1.3, r], [tipX(x) + 0.004, r - 0.004, tip + r * 1.05, r * 0.96])), 0.002);
-  const foot = (x, y, z) => { const d = blend(blend(body(x, y, z), bones(x, y, z), 0.012), digits(x, y, z), 0.009), h = Math.max(0, 0.008 - Math.abs(d + y)) / 0.008; return Math.max(d, -y) + h * h * 0.002; };
-  const f = (x, y, z) => foot(x * S, y + up, z + 0.034), tan = new THREE.Color('#d0986a'), pale = new THREE.Color('#f2d0a2'), side = new THREE.Color('#955a3c'), leg = new THREE.Color(ANKLE_INK), nail = new THREE.Color(NAIL), toe = new THREE.Color('#7c4430'), c = new THREE.Color();
+    : chain([x * 0.95, 0.036, z + 0.02, r * 0.98], [x, 0.036, mix(z, tip, 0.45), r * 0.92], [tipX(x) - 0.004, r - 0.003, tip + r * 1.3, r], [tipX(x) + 0.004, r - 0.004, tip + r * 1.05, r * 0.96])), detailed ? 0.002 : 0.006);
+  const foot = (x, y, z) => { const d = blend(blend(body(x, y, z), bones(x, y, z), 0.012), digits(x, y, z), detailed ? 0.009 : 0.013), h = Math.max(0, 0.008 - Math.abs(d + y)) / 0.008; return Math.max(d, -y) + h * h * 0.002; };
+  const f = (x, y, z) => foot(x * S, y + up, z + 0.034), tan = new THREE.Color('#b38053'), pale = new THREE.Color('#e2bd90'), side = new THREE.Color('#7d472b'), leg = new THREE.Color(ANKLE_INK), nail = new THREE.Color(NAIL), toe = new THREE.Color('#522619'), c = new THREE.Color();
   const zs = [...lines(-0.39, -0.18, detailed ? 0.0112 : 0.021), ...lines(-0.18, 0.08, detailed ? 0.02 : 0.043).slice(1)];
   // grid lines run along the toes and the gaps between them, so even a coarse mesh keeps all five apart
   const cs = toes.map(([x, , , r]) => [tipX(x), r]), gaps = cs.slice(1).map(([x, r], i) => (x + r + cs[i][0] - cs[i][1]) / 2), k = detailed ? [0.62, 0, -0.62] : [0.55, -0.55];
@@ -665,38 +678,38 @@ function buildFoot(THREE, detailed) {
     c.lerp(pale, 0.4 * smooth(-0.2, -0.24, Z) * smooth(0.7, 0.2, Math.abs(on)) * smooth(0.02, 0.034, Y));
     c.multiplyScalar(1 - 0.72 * smooth(-0.17, -0.2, Z) * smooth(0.66, 1.0, Math.abs(on)) * smooth(tip + r * 0.2, tip + r * 1.2, Z));      // dark lines between the toes, running up into the foot
     for (const t of [0.0215, -0.0175, -0.055]) c.multiplyScalar(1 - 0.12 * gauss(X - t * mix(0.45, 1, smooth(-0.04, -0.19, Z)) - 0.009, 0.0055) * smooth(-0.04, -0.09, Z) * smooth(-0.2, -0.17, Z));      // tendons
-    c.lerp(toe, 0.9 * smooth(tip + r * 1.7, tip + r * 0.5, Z) * smooth(r * 1.85, r * 1.1, Y));                                   // the tips are darker and redder
-    c.lerp(nail, 0.96 * smooth(0.8, 0.55, Math.abs(on)) * smooth(r * 1.3, r * 1.5, Y) * smooth(tip + r * 2.0, tip + r * 1.7, Z) * smooth(tip + r * 0.0, tip + r * 0.25, Z));
+    c.lerp(toe, 0.9 * smooth(tip + r * 2.4, tip + r * 0.8, Z) * smooth(r * 2.25, r * 1.15, Y));                                   // the tips are darker and redder
+    c.lerp(nail, 0.45 * smooth(0.8, 0.55, Math.abs(on)) * smooth(r * 1.3, r * 1.5, Y) * smooth(tip + r * 2.0, tip + r * 1.7, Z) * smooth(tip + r * 0.0, tip + r * 0.25, Z));
     c.lerp(leg, smooth(0.035, 0.14, Y + 0.45 * Z));
     return c.multiplyScalar(1 - 0.4 * smooth(0.35, -0.6, -z / hyp(x, z)) * smooth(0.09, 0.145, Y));
-  }, (x, y, z) => calm(x * 14, z * 0.8 + y * 0.5));
+  }, (x, y, z) => calm(x * 14, z * 0.8 + y * 0.5), (x, y, z, n) => lean(n, x, 0, z, smooth(-0.012, 0.03, y)));
 }
 
 /** Skin of the hands: light on top of the hand, warmer towards the finger tips. */
-const handSkin = THREE => { const tan = new THREE.Color(TAN), pale = new THREE.Color(TAN_PALE), tip = new THREE.Color('#d08a4e'), c = new THREE.Color(); return (light, end) => c.copy(tan).lerp(pale, 0.5 * light).lerp(tip, 0.6 * end); };
+const handSkin = THREE => { const tan = new THREE.Color(TAN), pale = new THREE.Color(TAN_PALE), tip = new THREE.Color('#b87450'), c = new THREE.Color(); return (light, end) => c.copy(tan).lerp(pale, 0.5 * light).lerp(tip, 0.6 * end); };
 
 /** Left hand hanging from the wrist: fingers along -Y, palm towards +X, thumb towards -Z. Relaxed: slim fingers side by side, curling in more and more. */
 function buildOpenHand(THREE, detailed) {
-  const palm = union([cone([0, 0.006, 0], [0, -0.004, 0], 0.0138, 0.0145), cone([0, 0.0, 0], [0.002, -0.03, 0], 0.0148, 0.0165), cone([0, -0.026, -0.009], [0.002, -0.072, -0.0185], 0.0155, 0.0125), cone([0, -0.026, 0.004], [0.001, -0.075, 0.002], 0.0155, 0.0125), cone([0, -0.026, 0.009], [0.002, -0.07, 0.02], 0.0145, 0.0115)], 0.016);
-  const finger = (z, y, len, spread, r) => [[0, y, z, r * 1.12], [0.004, y - len * 0.38, z + spread * 0.35, r * 1.02], [0.0165, y - len * 0.7, z + spread * 0.7, r * 0.88], [0.034, y - len * 0.93, z + spread, r * (detailed ? 0.68 : 0.84)]];
+  const palm = union([cone([0, 0.008, 0], [0, -0.004, 0], 0.0115, 0.0128), cone([0, -0.004, 0], [0.002, -0.03, 0], 0.0132, 0.0168), cone([0, -0.026, -0.009], [0.002, -0.072, -0.0185], 0.0155, 0.0125), cone([0, -0.026, 0.004], [0.001, -0.075, 0.002], 0.0155, 0.0125), cone([0, -0.026, 0.009], [0.002, -0.07, 0.02], 0.0145, 0.0115)], 0.016);
+  const finger = (z, y, len, spread, r) => [[0, y, z, r * 1.12], [0.004, y - len * 0.38, z + spread * 0.35, r * 1.02], [0.0165, y - len * 0.7, z + spread * 0.7, r * 0.88], [0.034, y - len * 0.93, z + spread, r * (detailed ? 0.68 : 0.98)]];
   const fingers = [finger(-0.0225, -0.072, 0.084, -0.004, 0.0108), finger(-0.0068, -0.076, 0.094, -0.0005, 0.0108), finger(0.0086, -0.075, 0.088, -0.001, 0.0104), finger(0.0232, -0.068, 0.071, -0.001, 0.0094)];
-  const thumb = [[0.003, -0.014, -0.01, 0.0135], [0.008, -0.042, -0.041, 0.0128], [0.014, -0.07, -0.064, 0.0112], [0.02, -0.094, -0.076, 0.0078]];
-  const digits = union([...fingers.map(p => chain(...p)), chain(...thumb)], 0.003), f = (x, y, z) => blend(palm(x, y, z), digits(x, y, z), 0.008);
+  const thumb = [[0.003, -0.014, -0.01, 0.0135], [0.008, -0.042, -0.041, 0.0128], [0.014, -0.07, -0.064, 0.0112], [0.02, -0.094, -0.076, detailed ? 0.0078 : 0.0095]];
+  const digits = union([...fingers.map(p => chain(...p)), chain(...thumb)], detailed ? 0.003 : 0.008), f = (x, y, z) => blend(palm(x, y, z), digits(x, y, z), detailed ? 0.008 : 0.013);
   const skin = handSkin(THREE), step = detailed ? 0.0072 : 0.0106, zs = detailed ? [-0.098, -0.09, -0.083, -0.0755, -0.068, -0.061, -0.0535, -0.046, -0.0385, -0.0325, -0.0255, -0.0205, -0.0145, -0.009, -0.004, 0.001, 0.006, 0.0105, 0.0152, 0.019, 0.0245, 0.031, 0.04] : [-0.1, -0.087, -0.075, -0.0635, -0.052, -0.0415, -0.033, -0.0225, -0.0143, -0.0065, 0.0008, 0.0084, 0.0152, 0.023, 0.034];
-  return meshSdf(THREE, f, [lines(-0.034, 0.056, step), lines(-0.202, 0.03, step * (detailed ? 1.7 : 1.62)), zs], (x, y, z) => skin(smooth(0.012, -0.012, x) * smooth(-0.13, -0.05, y), smooth(-0.09, -0.17, y)), (x, y, z) => calm(z * 14, y * 0.8));
+  return meshSdf(THREE, f, [lines(-0.034, 0.056, step), lines(-0.202, 0.03, step * (detailed ? 1.7 : 1.62)), zs], (x, y, z) => skin(smooth(0.012, -0.012, x) * smooth(-0.13, -0.05, y), smooth(-0.09, -0.17, y)), (x, y, z) => calm(z * 14, y * 0.8), (x, y, z, n) => lean(n, x, 0, z, smooth(-0.034, -0.008, y)));
 }
 
 /** Fist around a grip that runs along Y; the palm and wrist are at +Z, the knuckles curl round the front. */
 function buildFist(THREE, detailed) {
-  const palm = union([cone([0.001, 0, 0.078], [0.006, 0.0, 0.046], 0.0138, 0.02), cone([0.011, -0.023, 0.034], [0.011, 0.023, 0.034], 0.013, 0.0145)], 0.018), digits = [];
+  const palm = union([cone([0.001, 0, 0.08], [0.006, 0.0, 0.046], 0.0118, 0.02), cone([0.011, -0.023, 0.034], [0.011, 0.023, 0.034], 0.013, 0.0145)], 0.018), digits = [];
   for (let i = 0; i < 4; i++) {
     const y = -0.031 + i * 0.0195, r = 0.0104 + 0.0006 * Math.min(i, 3 - i), R = 0.029, points = [];
     for (let k = 0; k < 6; k++) { const a = 1.25 - k * 0.92; points.push([Math.cos(a) * R + 0.002, y + 0.004 * Math.sin(k), Math.sin(a) * R, r * (1 - 0.03 * k)]); }
     digits.push(chain(...points));
   }
   digits.push(chain([-0.01, 0.02, 0.04, 0.0128], [-0.03, 0.042, 0.015, 0.0112], [-0.02, 0.051, -0.019, 0.0098], [0.003, 0.051, -0.031, 0.0082]));
-  const curled = union(digits, 0.006), f = (x, y, z) => blend(palm(x, y, z), curled(x, y, z), 0.01), skin = handSkin(THREE), step = detailed ? 0.0084 : 0.0128;
-  return meshSdf(THREE, f, [lines(-0.06, 0.056, step), lines(-0.062, 0.074, step), lines(-0.06, 0.1, step * 1.15)], (x, y, z) => skin(smooth(0.0, 0.05, z), smooth(-0.01, -0.04, z)).multiplyScalar(0.8), (x, y, z) => calm(x * 14, z * 0.8));
+  const curled = union(digits, detailed ? 0.006 : 0.012), f = (x, y, z) => blend(palm(x, y, z), curled(x, y, z), detailed ? 0.01 : 0.016), skin = handSkin(THREE), step = detailed ? 0.0084 : 0.0128;
+  return meshSdf(THREE, f, [lines(-0.06, 0.056, step), lines(-0.062, 0.074, step), lines(-0.06, 0.1, step * 1.15)], (x, y, z) => skin(smooth(0.0, 0.05, z), smooth(-0.01, -0.04, z)).multiplyScalar(0.8), (x, y, z) => calm(x * 14, z * 0.8), (x, y, z, n) => lean(n, x, y, 0, smooth(0.045, 0.066, z)));
 }
 
 /**
@@ -704,10 +717,10 @@ function buildFist(THREE, detailed) {
  * A ring = [metres from the start of the first bone, radius, how far it sits to the front, colour, * = left out on phones]. Front is where the joint points when it bends.
  */
 const RINGS = {
-  arm: [[-0.0305, 0.0006, 0, '#f8deb0'], [-0.0255, 0.0165, 0, '#f8deb0'], [-0.013, 0.0272, 0, '#f5d5a0', '*'], [0.002, 0.0305, 0, '#efc78c'], [0.018, 0.0288, 0, '#e2ae6c', '*'], [0.036, 0.0248, 0, '#d39a58'], [0.075, 0.0232, 0, '#dd9f5b'], [0.12, 0.022, 0, '#dc9a56', '*'], [0.158, 0.021, 0.0008, '#d08f4e'],
-    [0.176, 0.0222, 0.0028, '#d99c5a'], [0.186, 0.0228, 0.0038, '#e8b678', '*'], [0.196, 0.0222, 0.0026, '#f2ca92'], [0.214, 0.0206, 0, '#f1c990'], [0.25, 0.0198, 0, '#ecbd7e', '*'], [0.29, 0.0178, 0, '#e8b472'], [0.33, 0.0156, 0, '#e8b474', '*'], [0.35, 0.0146, 0, '#eaba7c'], [0.364, 0.0122, 0, '#eaba7c'], [0.374, 0.007, 0, '#eaba7c'], [0.378, 0.0006, 0, '#eaba7c']],
+  arm: [[-0.0305, 0.0006, 0, '#f8e2ba'], [-0.0255, 0.0165, 0, '#f8e2ba'], [-0.013, 0.0272, 0, '#f6dbae', '*'], [0.002, 0.0305, 0, '#efcb98'], [0.018, 0.0288, 0, '#dcaa74', '*'], [0.036, 0.0248, 0, '#cf9c6e'], [0.075, 0.0232, 0, '#d6a274'], [0.12, 0.022, 0, '#cc9268', '*'], [0.158, 0.021, 0.0008, '#b87f5a'],
+    [0.176, 0.0222, 0.0028, '#cb9668'], [0.186, 0.0228, 0.0038, '#ecc898', '*'], [0.196, 0.0222, 0.0026, '#f4d6a8'], [0.214, 0.0206, 0, '#efcd9a'], [0.25, 0.0198, 0, '#e4bb8a', '*'], [0.29, 0.0178, 0, '#dfb486'], [0.33, 0.0158, 0, '#e0b684', '*'], [0.35, 0.0152, 0, '#e6c092'], [0.368, 0.0148, 0, '#e6c092'], [0.38, 0.0115, 0, '#d9ae80'], [0.387, 0.0006, 0, '#d9ae80']],
   leg: [[0.03, 0.0485, 0, '#32170f'], [0.058, 0.0475, 0, '#3c1c12'], [0.085, 0.0458, 0, '#4b2417', '*'], [0.115, 0.044, 0, '#643221'], [0.155, 0.0415, 0, '#874a33'], [0.195, 0.0392, 0, '#8e5037', '*'], [0.222, 0.0386, 0, '#864931'], [0.24, 0.0394, 0.0012, '#8c4e36', '*'], [0.254, 0.0402, 0.0018, '#90523a'],
-    [0.268, 0.0402, 0.0012, '#854a35', '*'], [0.284, 0.039, 0, '#703d2c'], [0.302, 0.0382, -0.003, '#673728'], [0.345, 0.0405, -0.006, '#6e3d2e'], [0.4, 0.0405, -0.006, '#724031'], [0.46, 0.0382, -0.004, '#734233', '*'], [0.53, 0.035, -0.001, '#784637'], [0.585, 0.0326, 0, '#835140'], [0.622, 0.0318, 0, ANKLE_INK], [0.644, 0.0317, 0, ANKLE_INK], [0.664, 0.0296, 0, ANKLE_INK], [0.685, 0.02, 0, ANKLE_INK], [0.7, 0.008, 0, ANKLE_INK]],
+    [0.268, 0.0402, 0.0012, '#854a35', '*'], [0.284, 0.039, 0, '#703d2c'], [0.302, 0.0382, -0.003, '#673728'], [0.345, 0.0405, -0.006, '#562c22'], [0.4, 0.0405, -0.006, '#582e23'], [0.46, 0.0382, -0.004, '#5a3025', '*'], [0.53, 0.035, -0.001, '#643728'], [0.585, 0.0326, 0, '#784430'], [0.622, 0.0318, 0, ANKLE_INK], [0.655, 0.0316, 0, ANKLE_INK], [0.685, 0.0302, 0, ANKLE_INK], [0.715, 0.0255, 0, ANKLE_INK], [0.728, 0.006, 0, ANKLE_INK]],
 };
 const KNEECAP = { at: 0.257, tall: 0.0205, out: 0.0125 };
 /** The skins of both arms and both legs in one geometry: right arm, left arm, left leg, right leg. userData.rings tells bendLimb() how to lay them. */
@@ -757,7 +770,7 @@ export function bendLimb(g, i, a, b, c, pole, foot = null) {
       const l = hyp(tx, ty, tz) || 1e-5; tx /= l; ty /= l; tz /= l;
     } else { [tx, ty, tz] = q < 0 ? [ux, uy, uz] : [vx, vy, vz]; x = b.x + q * tx; y = b.y + q * ty; z = b.z + q * tz; }
     if (foot && l2 - q < 0.12) {
-      const h = Math.max(0, l2 - q), w = smooth(0.12, 0.055, h), dx = mix(vx, -foot.x, w), dy = mix(vy, -foot.y, w), dz = mix(vz, -foot.z, w), l = hyp(dx, dy, dz) || 1e-5;
+      const h = l2 - q, w = smooth(0.12, 0.055, h), dx = mix(vx, -foot.x, w), dy = mix(vy, -foot.y, w), dz = mix(vz, -foot.z, w), l = hyp(dx, dy, dz) || 1e-5;
       tx = dx / l; ty = dy / l; tz = dz / l; x = c.x - h * tx; y = c.y - h * ty; z = c.z - h * tz;
     }
     const nx = by * tz - bz * ty, ny = bz * tx - bx * tz, nz = bx * ty - by * tx;
@@ -773,7 +786,7 @@ export function bendLimb(g, i, a, b, c, pole, foot = null) {
 function buildBat(THREE, segments) {
   const outline = [[0.001, -0.108], [0.019, -0.107], [0.0265, -0.1], [0.028, -0.091], [0.0235, -0.08], [0.0192, -0.066], [0.0184, 0], [0.0222, 0.08], [0.0288, 0.18], [0.0362, 0.28], [0.0435, 0.38],
     [0.0505, 0.48], [0.057, 0.58], [0.0618, 0.67], [0.066, 0.735], [0.0668, 0.77], [0.0635, 0.795], [0.0535, 0.81], [0.034, 0.818], [0.001, BAT_TIP]];
-  const g = lathe(THREE, outline, segments), P = g.attributes.position, uv = g.attributes.uv, color = [], c = new THREE.Color(), light = new THREE.Color('#d4995a'), mid = new THREE.Color('#d08c50'), dark = new THREE.Color('#ac683f'), end = new THREE.Color('#743a25');
+  const g = lathe(THREE, outline, segments), P = g.attributes.position, uv = g.attributes.uv, color = [], c = new THREE.Color(), light = new THREE.Color('#d4995a'), mid = new THREE.Color('#d08c50'), dark = new THREE.Color('#ba7044'), end = new THREE.Color('#743a25');
   for (let i = 0; i < P.count; i++) uv.setXY(i, 0.51 + 0.48 * uv.getX(i), P.getY(i) * 0.9);        // the grainy half of the wood
   for (let i = 0; i < P.count; i++) {
     const y = P.getY(i);
@@ -786,7 +799,7 @@ function buildBat(THREE, segments) {
 
 /** A closed lid, turned about the middle of the eyeball: skin like above the eye, a dark line of lashes along the curved edge. */
 function buildLid(THREE, segments) {
-  const skin = new THREE.Color('#5a2a1c'), edge = new THREE.Color('#a4623e'), lash = new THREE.Color('#1c0a07'), c = new THREE.Color(), turns = [0, 0.3, 0.6, 0.86, 1.1, 1.32, 1.49, 1.57], r = EYE.r * 1.045;
+  const skin = new THREE.Color('#5a2c22'), edge = new THREE.Color('#925a42'), lash = new THREE.Color('#1c0a07'), c = new THREE.Color(), turns = [0, 0.3, 0.6, 0.86, 1.1, 1.32, 1.49, 1.57], r = EYE.r * 1.045;
   const g = new THREE.SphereGeometry(r, segments, turns.length - 1, 0, TAU, 0, Math.PI / 2), P = g.attributes.position, color = [];
   for (let j = 0, i = 0; j < turns.length; j++) for (let k = 0; k <= segments; k++, i++) {
     const a = k / segments * TAU, t = turns[j] * (1 + 0.1 * Math.max(0, Math.sin(a)) ** 2);                     // the edge hangs a little lower in the middle
@@ -828,7 +841,7 @@ function buildBlindfold(THREE, segments) {
 const drain = job => { let r; do r = job.next(); while (!r.done); return r.value; };
 
 /**
- * All geometry and textures of one level of detail. detailed: about 24000 triangles, otherwise about 8900. Each of them has dispose().
+ * All geometry and textures of one level of detail. detailed: about 24400 triangles, otherwise about 8980. Each of them has dispose().
  * He starts as a quick sketch, so nobody waits for him: refine.step(ms), called every frame, works out the fine portrait (and, if detailed, the finer sculpture) bit by bit and swaps it in.
  */
 export function buildSeekerParts(THREE, detailed) {

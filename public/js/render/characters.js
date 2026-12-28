@@ -36,7 +36,7 @@ function addRim(material, name) {
   material.userData.rim = true;
   material.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-      totalEmissiveRadiance += vec3(1.0, 0.76, 0.43) * (0.3 * pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.8, -normal.x));`);
+      totalEmissiveRadiance += vec3(1.0, 0.8, 0.52) * (0.62 * pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 0.999), 4.2) * smoothstep(0.0, 0.8, -normal.x) * smoothstep(-0.7, -0.15, normal.y));`);
   };
   material.customProgramCacheKey = () => 'rim';
 }
@@ -312,7 +312,7 @@ void main() {
 
 /**
  * opts: { lightGrid, name, quality, detailed }. detailed (default: unless quality is 'low') = a finer mesh and large textures,
- * about 24000 triangles; otherwise about 8900, which looks the same from three metres away.
+ * about 24400 triangles; otherwise about 8980, which looks the same from three metres away.
  */
 export function createSeeker(THREE, opts = {}) {
   const detailed = opts.detailed ?? opts.quality !== 'low', partsKey = `seeker-parts:${detailed}`, geo = acquire(partsKey, () => buildSeekerParts(THREE, detailed));
@@ -320,11 +320,11 @@ export function createSeeker(THREE, opts = {}) {
   group.add(rig); rig.add(torso);
   torso.rotation.order = 'YXZ';
 
-  const ember = { emissive: '#ffa050', emissiveIntensity: 0.3 };              // his varnish keeps a little warmth, so his face stays readable by moonlight
+  const ember = { emissive: '#ffb060', emissiveIntensity: 0.36 };              // his varnish keeps a little warmth, so his face stays readable by moonlight
   // The eye glow is animated on the material, so every seeker owns its set (unique key).
   const skin = createSkin(`seeker${idOf(group)}`, () => ({
     log: new THREE.MeshStandardMaterial({ map: geo.logMap, emissiveMap: geo.logMap, ...ember, bumpMap: geo.logBump ?? null, bumpScale: 0.3, roughnessMap: geo.logBump ?? null, roughness: detailed ? 1 : 0.8 }),
-    wood: new THREE.MeshStandardMaterial({ map: geo.wood, emissiveMap: geo.wood, emissive: '#ff8f4c', emissiveIntensity: 0.12, vertexColors: true, roughness: 0.62 }),
+    wood: new THREE.MeshStandardMaterial({ map: geo.wood, emissiveMap: geo.wood, emissive: '#ff9850', emissiveIntensity: 0.15, vertexColors: true, roughness: 0.62 }),
     lid: new THREE.MeshStandardMaterial({ vertexColors: true, emissive: '#5a2a1c', emissiveIntensity: 0.12, roughness: 0.85 }),
     bat: new THREE.MeshStandardMaterial({ map: geo.wood, vertexColors: true, emissiveMap: geo.wood, emissive: '#ff4a10', emissiveIntensity: 0, roughness: 0.56 }),
     cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }),
