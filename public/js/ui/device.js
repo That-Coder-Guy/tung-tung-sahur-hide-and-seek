@@ -33,10 +33,14 @@ export async function watchBattery(low) {
 
 export const canFill = () => !!(document.fullscreenEnabled ?? document.webkitFullscreenEnabled);
 export const isFull = () => !!(document.fullscreenElement ?? document.webkitFullscreenElement);
+/** iPhones only fill the screen when the game is opened from the home screen. */
+export const isPhoneApple = /iPhone|iPod/.test(navigator.userAgent);
+/** Call from a click or a key press only. Returns false when the browser or the page around this one refuses. */
 export async function toggleFull() {
   const page = document.documentElement;
   try {
     if (isFull()) await (document.exitFullscreen ?? document.webkitExitFullscreen).call(document);
     else await (page.requestFullscreen ?? page.webkitRequestFullscreen).call(page, { navigationUI: 'hide' });
-  } catch { /* refused */ }
+    return true;
+  } catch { return false; }
 }

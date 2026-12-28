@@ -5,7 +5,7 @@ import { ROLE_TEXT, thumbs } from './ui/copy.js';
 import { Hud, keyList } from './hud.js';
 import { Input } from './input.js';
 import { AudioEngine } from './audio.js';
-import { Wake, buzz, canBuzz, canFill, isFull, toggleFull } from './ui/device.js';
+import { Wake, buzz, canBuzz, canFill, isFull, isPhoneApple, toggleFull } from './ui/device.js';
 import { PageSim, prepareLevel } from './levels.js';
 import { nextSeed } from './shared/sim.js';
 
@@ -292,18 +292,46 @@ function buildDialogs() {
     touchOnly(choice('Action buttons', 'lefty', [[true, 'Left'], [false, 'Right']])),
     canBuzz && touchOnly(choice('Vibration', 'buzz', [[true, 'On'], [false, 'Off']])),
     choice('Graphics', 'quality', [['auto', 'Automatic'], ['high', 'High'], ['low', 'Low']]),
-    canFill() && h('button.plank.small', { type: 'button', id: 'btn-full', onclick: toggleFull }, 'Full screen'),
+    canFill() ? h('button.plank.small', { type: 'button', id: 'pref-full', onclick: fill }, 'Full screen')
+      : isPhoneApple && !navigator.standalone && self === top && h('p.note', {}, 'For full screen on an iPhone, open the Share menu, choose Add to Home Screen, and start the game from there.'),
   ].filter(Boolean));
-  for (const type of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(type, () => { $('btn-full').textContent = isFull() ? 'Leave full screen' : 'Full screen'; });
+  buildFull();
   $('btn-resume').addEventListener('click', () => { $('pause').close(); if (document.body.dataset.screen === 'game') input.lock(); });
   $('btn-leave').addEventListener('click', () => leave());
   $('btn-to-lobby').addEventListener('click', () => { session?.action('lobby'); $('pause').close(); });
 }
 
+/** The corner button, G and the button in Settings all switch full screen. */
+async function fill() {
+  if (!canFill() || await toggleFull()) return;
+  const note = $('full-note');
+  note.hidden = false;
+  clearTimeout(note.timer);
+  note.timer = setTimeout(() => { note.hidden = true; }, 5000);
+}
+function buildFull() {
+  const corner = $('btn-full'), draw = () => {
+    const on = isFull(), label = on ? 'Leave full screen' : 'Full screen';
+    corner.innerHTML = on ? ICONS.unfull : ICONS.full;
+    document.body.classList.toggle('is-full', on);
+    corner.title = `${label} (G)`;
+    corner.setAttribute('aria-label', label);
+    if ($('pref-full')) $('pref-full').textContent = label;
+  };
+  corner.hidden = !canFill();
+  document.body.classList.toggle('can-fill', canFill());
+  corner.addEventListener('click', () => { corner.blur(); fill(); });
+  for (const type of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(type, draw);
+  addEventListener('keydown', e => {
+    if (e.code === 'KeyG' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName ?? '')) fill();
+  });
+  draw();
+}
+
 function buildHow() {
   const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[2]) }, h('span', {}, role === 'seeker' ? 'As Sahur' : 'As a kid')), h('p', {}, ROLE_TEXT[role].goal), keyList(role, touch));
   $('how-body').replaceChildren(h('div.roles', {}, column('hider'), column('seeker')),
-    h('p.how-foot', {}, touch ? `${hand.move} walks: put it down anywhere on that side, and push all the way to run. ${hand.look} looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores.'));
+    h('p.how-foot', {}, touch ? `${hand.move} walks: put it down anywhere on that side, and push all the way to run. ${hand.look} looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores, G fills the screen.'));
 }
 
 /** Practice games really pause. Online the night goes on without you. */

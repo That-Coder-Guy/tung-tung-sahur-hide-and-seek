@@ -173,6 +173,17 @@ kbd { display: inline-block; font: 800 13px/1 var(--body); padding: 5px 8px 6px;
 .role-chip small { display: block; font-size: 13px; font-weight: 500; }
 .net { padding: 5px 12px; border-radius: 6px; background: var(--coral-deep); font-size: 14px; }
 .hud-right { position: absolute; top: calc(10px + var(--sat)); right: calc(12px + var(--sar)); display: grid; gap: 8px; justify-items: end; }
+#btn-full { position: fixed; z-index: 3; top: calc(10px + var(--sat)); right: calc(12px + var(--sar)); }
+#btn-full svg { width: 24px; height: 24px; }
+body[data-screen=game] #btn-full { top: calc(66px + var(--sat)); }       /* below the menu button; the news start under it */
+body[data-screen=lobby] #btn-full { top: auto; bottom: calc(12px + var(--sab)); }       /* clear of the start button */
+@media (orientation: portrait) and (max-width: 760px) {
+  body[data-screen=title] #btn-full { top: calc(84px + var(--sat)); }
+  body[data-screen=lobby] #btn-full { bottom: calc(132px + var(--sab)); }
+}
+body.can-fill:not(.is-full) .feed { margin-top: 58px; }
+body.is-full[data-screen=game] #btn-full, body[data-screen=loading] #btn-full { display: none; }        /* in play the way back is Esc, G or Settings */
+#full-note { position: fixed; z-index: 31; top: calc(68px + var(--sat)); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); margin: 0; padding: 10px 16px; border-radius: 10px; background: var(--ink); color: var(--cream); font-weight: 700; }
 .round-btn { width: 46px; height: 46px; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--ink); background: radial-gradient(circle, #f3cf97 52%, #b9793f 56% 62%, #e6b67c 66%); box-shadow: 0 3px 8px rgb(4 24 27 / .5); }
 .feed { display: grid; gap: 4px; justify-items: end; font-size: 14px; }
 .feed li { padding: 3px 10px 4px; background: rgb(15 61 66 / .78); border-radius: 6px; border-right: 4px solid var(--c, var(--honey)); animation: slidein .25s; }

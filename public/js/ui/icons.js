@@ -25,6 +25,8 @@ export const ICONS = {
   up: line('<path d="M12 20V5M5.500 11.500 12 5l6.500 6.500"/>'),
   close: line('<path d="M6 6l12 12M18 6 6 18"/>'),
   crown: line('<path d="M4 18h16l1.200-10-5 3.800L12 5 7.800 11.800 2.800 8z" fill="currentColor" fill-opacity=".4"/>'),
+  full: line('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>'),
+  unfull: line('<path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/>'),
   menu: line('<path d="M4.500 7h15M4.500 12h15M4.500 17h15"/>'),
   play: line('<path d="M7.500 4.500v15l12-7.500z" fill="currentColor"/>'),
   window: line('<rect x="4" y="4" width="16" height="16" rx="1.500" fill="currentColor" fill-opacity=".15"/><path d="M12 4v16M4 12h16"/>'),
