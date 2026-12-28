@@ -108,12 +108,12 @@ export function buildLamps(g, glow, halo, level, survey, damage, lamps) {
     if (l.kind === 'pendant') pendant(g, glow, l, hot(l.color, 2.6));
     if (l.kind === 'sconce') {
       const [wx, wz] = l.axis === 'x' ? [0, -l.out] : [-l.out, 0];
-      g.paint('#3b3240'); g.box(l.x + wx * 0.16, 1.78, l.z + wz * 0.16, 0.1, 0.3, 0.1, 0.02);
+      g.paint('#3b3240'); g.box(l.x + wx * 0.16, 1.78, l.z + wz * 0.16, 0.1, 0.3, 0.1, 0);
       g.tube([[l.x + wx * 0.12, 2.06, l.z + wz * 0.12], [l.x + wx * 0.06, 2.17, l.z + wz * 0.06], [l.x, 2.17, l.z]], 0.014, 5);
       fanous(g, glow, l.x, 1.78, l.z, '#ffb52e', 0.8);
     }
     if (l.kind === 'fence') {
-      g.paint('#3b3240'); g.box(l.x - l.dx * 0.12, 2.2, l.z - l.dz * 0.12, l.dx ? 0.34 : 0.03, 0.03, l.dz ? 0.34 : 0.03, 0.006);
+      g.paint('#3b3240'); g.box(l.x - l.dx * 0.12, 2.2, l.z - l.dz * 0.12, l.dx ? 0.34 : 0.03, 0.03, l.dz ? 0.34 : 0.03, 0);
       fanous(g, glow, l.x, 1.76, l.z, l.hex, 0.85);
     }
     if (l.kind !== 'tv') {
@@ -123,13 +123,13 @@ export function buildLamps(g, glow, halo, level, survey, damage, lamps) {
   }
   damage.use(0);
   for (const s of patioStrings(level, survey)) {
-    const n = Math.max(4, Math.round(s.length / 0.42)), pts = [];
+    const n = Math.max(4, Math.round(s.length / (g.simple ? 0.55 : 0.42))), pts = [];
     for (let i = 0; i <= n; i++) pts.push(s.point(i / n));
     g.paint('#2c2433'); g.tube(pts, 0.008, 3);
     pts.slice(1, -1).forEach((p, i) => {
       if (i % 5 === 2) { fanous(g, glow, p[0], p[1] - 0.36, p[2], FANOUS[Math.floor(rnd() * FANOUS.length)], 0.72); halo(p[0], p[1] - 0.18, p[2], 0.9, [0.26, 0.15, 0.07]); return; }
-      g.paint('#2c2433'); g.box(p[0], p[1] - 0.05, p[2], 0.03, 0.04, 0.03, 0.005);
-      glow.paint([2.6, 1.55, 0.62]); glow.ball(p[0], p[1] - 0.085, p[2], 0.036, 0.045, 0.036, 6);
+      if (!g.simple) { g.paint('#2c2433'); g.box(p[0], p[1] - 0.05, p[2], 0.03, 0.04, 0.03, 0, 'tb'); }
+      glow.paint([2.6, 1.55, 0.62]); glow.ball(p[0], p[1] - 0.085, p[2], 0.036, 0.045, 0.036, 6, 5);
     });
     const c = s.a, dx = Math.sign(s.b[0] - c[0]), dz = Math.sign(s.b[2] - c[2]);
     if (dx === 0 || dz === 0) {                    // one post per corner, skipped for the diagonal
@@ -155,7 +155,7 @@ export function fanous(g, glow, x, y, z, color, s = 1) {
   const c = rgb(color);
   g.paint('#c9923a');
   g.lathe(x, y, z, [[0.07, 0], [0.09, 0.03], [0.075, 0.05]].map(p => p.map(v => v * s)), 6, { capStart: true, capEnd: true });
-  g.lathe(x, y + 0.24 * s, z, [[0.115, 0], [0.1, 0.03], [0.05, 0.08], [0.02, 0.1], [0.022, 0.13], [0.004, 0.16]].map(p => p.map(v => v * s)), 6, { capStart: true });
+  g.lathe(x, y + 0.24 * s, z, (g.simple ? [[0.115, 0], [0.05, 0.08], [0.004, 0.16]] : [[0.115, 0], [0.1, 0.03], [0.05, 0.08], [0.02, 0.1], [0.022, 0.13], [0.004, 0.16]]).map(p => p.map(v => v * s)), 6, { capStart: true });
   glow.paint([c[0] * 1.5 + 0.35, c[1] * 1.5 + 0.2, c[2] * 1.5 + 0.06]);
   glow.lathe(x, y + 0.05 * s, z, [[0.075, 0], [0.105, 0.19]].map(p => p.map(v => v * s)), 6);
   g.paint('#8a5f2a');

@@ -1,6 +1,7 @@
 // Tiny modelling kit: everything static in the world is pushed into a few `Geo` builders and becomes a handful of
 // meshes. One interleaved buffer: position 3, normal 3, colour 3 (linear), surf 4 (u, v, texture layer, wind sway),
-// tag 1 (which breakable piece the vertex belongs to, see world-damage.js).
+// tag 1 (which breakable piece the vertex belongs to, see world-damage.js). Detail follows the size of a thing: small
+// round parts get few segments, bevels too thin to see are left out, and nothing is modelled twice for its back side.
 import * as THREE from '../../vendor/three.module.min.js';
 import { LAYER, LAYER_SIZE } from './world-textures.js';
 
@@ -35,12 +36,22 @@ const BOX_INDEX = (() => {
   return out;
 })();
 
+/** The six faces come first in BOX_INDEX; as [axis, four corners, two triangles over them], named by HIDE letters. */
+const HIDE = 'lrbtfk';           // left -x, right +x, bottom, top, front -z, back +z
+const FACES = [0, 1, 2, 3, 4, 5].map(f => {
+  const ids = BOX_INDEX.slice(f * 6, f * 6 + 6), own = [...new Set(ids)];
+  return [own[0] % 3, own.map(v => Math.floor(v / 3)), ids.map(v => own.indexOf(v))];
+});
+const point = new THREE.Vector3();
+const CAST = 1, TWO_SIDED = 2;   // triangle flags
+
 export class Geo {
   /** simple = fewer round segments, bevels and leaves (quality 'low'). */
   constructor(capacity = 4096, simple = false) {
     this.simple = simple;
     this.v = new Float32Array(capacity * STRIDE); this.n = 0;
-    this.idx = new Uint32Array(capacity * 2); this.ni = 0;
+    this.idx = new Uint32Array(capacity * 3); this.flags = new Uint8Array(capacity); this.ni = 0;
+    this.cast = true; this.twoSided = false;      // apply to the triangles that follow, see chunks()
     this.m = new THREE.Matrix4(); this.stack = []; this.tag = 0;
     this.paint('#ffffff');
   }
@@ -78,12 +89,15 @@ export class Geo {
     return this.n++;
   }
   tri(a, b, c) {
-    this.reserve(3);
+    if (this.ni + 3 > this.idx.length) {
+      const k = new Uint32Array(this.idx.length * 2), f = new Uint8Array(this.flags.length * 2);
+      k.set(this.idx); f.set(this.flags); this.idx = k; this.flags = f;
+    }
+    this.flags[this.ni / 3] = (this.cast ? CAST : 0) | (this.twoSided ? TWO_SIDED : 0);
     this.idx[this.ni++] = a; this.idx[this.ni++] = b; this.idx[this.ni++] = c;
   }
-  reserve(count) {
-    if (this.ni + count > this.idx.length) { const k = new Uint32Array(this.idx.length * 2); k.set(this.idx); this.idx = k; }
-  }
+  /** Leaves, cloth and other thin things made in fn are visible from both sides without a second layer of faces. */
+  thin(fn) { const was = this.twoSided; this.twoSided = true; fn(); this.twoSided = was; return this; }
   /** Flat quad, corners counter-clockwise seen from the front. uv = optional [[u,v] x4] in metres. */
   quad(a, b, c, d, uv) {
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = d[0] - a[0], wy = d[1] - a[1], wz = d[2] - a[2];
@@ -94,20 +108,29 @@ export class Geo {
     this.vert(...b, nx, ny, nz, ...uv[1]); this.vert(...c, nx, ny, nz, ...uv[2]); this.vert(...d, nx, ny, nz, ...uv[3]);
     this.tri(i, i + 1, i + 2); this.tri(i, i + 2, i + 3);
   }
-  /** Box with soft edges (44 triangles, or 12 with bevel 0). (x, z) = centre, y = bottom. */
-  box(x, y, z, w, h, d, bevel = 0.025) {
-    const H = [w / 2, h / 2, d / 2], C = [x, y + h / 2, z], b = this.simple && bevel < 0.03 ? 0 : Math.min(bevel, w * 0.45, h * 0.45, d * 0.45);
-    const base = this.n, lay = this.layer === LAYER.GRAIN, p = [0, 0, 0], q = [0, 0, 0];
+  /**
+   * Box with soft edges (44 triangles) or sharp ones (12, less those named in hide, see HIDE). (x, z) = centre, y = bottom.
+   */
+  box(x, y, z, w, h, d, bevel = 0.025, hide = '') {
+    const H = [w / 2, h / 2, d / 2], C = [x, y + h / 2, z], b = Math.min(bevel, w * 0.45, h * 0.45, d * 0.45), soft = b >= (this.simple ? 0.045 : 0.016);
+    const lay = this.layer === LAYER.GRAIN, p = [0, 0, 0], q = [0, 0, 0];
     const shift = lay ? (x * 3.7 + y * 5.3 + z * 1.9) % 1 : 0;      // neighbouring boards get different grain
-    for (let c = 0; c < 8; c++) for (let a = 0; a < 3; a++) {
-      for (let k = 0; k < 3; k++) { q[k] = CORNERS[c][k] * (k === a ? H[k] : H[k] - b); p[k] = C[k] + q[k]; }
+    const corner = (c, a) => {
+      for (let k = 0; k < 3; k++) { q[k] = CORNERS[c][k] * (k === a || !soft ? H[k] : H[k] - b); p[k] = C[k] + q[k]; }
       let U = a === 0 ? 2 : 0, V = a === 1 ? 2 : 1;
       if (lay && H[U] > H[V]) [U, V] = [V, U];                      // grain runs along the longer side
-      this.vert(p[0], p[1], p[2], a === 0 ? CORNERS[c][0] : 0, a === 1 ? CORNERS[c][1] : 0, a === 2 ? CORNERS[c][2] : 0, q[U] + shift, q[V] + shift);
-    }
-    const count = b > 0 ? BOX_INDEX.length : 36;                    // sharp boxes need only their faces
-    this.reserve(count);
-    for (let k = 0; k < count; k++) this.idx[this.ni++] = base + BOX_INDEX[k];
+      return this.vert(p[0], p[1], p[2], a === 0 ? CORNERS[c][0] : 0, a === 1 ? CORNERS[c][1] : 0, a === 2 ? CORNERS[c][2] : 0, q[U] + shift, q[V] + shift);
+    };
+    if (soft) {
+      const base = this.n;
+      for (let c = 0; c < 8; c++) for (let a = 0; a < 3; a++) corner(c, a);
+      for (let k = 0; k < BOX_INDEX.length; k += 3) this.tri(base + BOX_INDEX[k], base + BOX_INDEX[k + 1], base + BOX_INDEX[k + 2]);
+    } else FACES.forEach(([axis, corners, t], f) => {
+      if (hide.includes(HIDE[f])) return;
+      const base = this.n;
+      for (const c of corners) corner(c, axis);
+      this.tri(base + t[0], base + t[1], base + t[2]); this.tri(base + t[3], base + t[4], base + t[5]);
+    });
     return this;
   }
   /**
@@ -117,6 +140,7 @@ export class Geo {
   skin(rings, { closed = true, capStart = false, capEnd = false, flip = false } = {}) {
     const m = rings[0].length, cols = closed ? m + 1 : m, N = rings.length, base = this.n;
     const nor = new Float64Array(N * m * 3), same = [];
+    const pole = rings.map(r => closed && Math.hypot(...r[0].map((p, i) => p - r[m >> 1][i])) < 0.012);      // a ring shrunk to a point
     const face = (a, b, c, ia, ib, ic) => {
       const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = c[0] - a[0], wy = c[1] - a[1], wz = c[2] - a[2];
       const s = flip ? -1 : 1, x = (uy * wz - uz * wy) * s, y = (uz * wx - ux * wz) * s, z = (ux * wy - uy * wx) * s;
@@ -143,8 +167,9 @@ export class Geo {
       }
     }
     for (let j = 0; j + 1 < N; j++) if (!same[j]) for (let i = 0; i + 1 < cols; i++) {
-      const a = base + j * cols + i, b = a + cols, c = a + 1, d = b + 1;
-      if (flip) { this.tri(a, c, b); this.tri(c, d, b); } else { this.tri(a, b, c); this.tri(c, b, d); }
+      const a = base + j * cols + i, b = a + cols, c = a + 1, d = b + 1, tip = pole[j] !== pole[j + 1];
+      if (!(tip && pole[j])) this.tri(a, flip ? c : b, flip ? b : c);
+      if (!(tip && pole[j + 1])) this.tri(c, flip ? d : b, flip ? b : d);
     }
     if (capStart) this.cap(rings[0], !flip);
     if (capEnd) this.cap(rings[N - 1], flip);
@@ -155,26 +180,24 @@ export class Geo {
     const a = ring[0], b = ring[Math.floor(m / 3)], s = down ? 1 : -1;
     const u = a.map((p, i) => p - c[i]), w = b.map((p, i) => p - c[i]);
     const n = [(u[1] * w[2] - u[2] * w[1]) * s, (u[2] * w[0] - u[0] * w[2]) * s, (u[0] * w[1] - u[1] * w[0]) * s];
-    const i0 = this.vert(...c, ...n, c[0], c[2]);
+    const i0 = this.n;
     for (const p of ring) this.vert(...p, ...n, p[0], p[2]);
-    for (let i = 0; i < m; i++) {
-      const p = i0 + 1 + i, q = i0 + 1 + (i + 1) % m;
-      if (down) this.tri(i0, p, q); else this.tri(i0, q, p);
-    }
+    for (let i = i0 + 1; i < i0 + m - 1; i++) this.tri(i0, down ? i : i + 1, down ? i + 1 : i);
   }
   /** Solid of revolution; profile = [[radius, y], ...] bottom to top. */
   lathe(x, y, z, profile, seg = 12, opt) {
-    seg = seg > 6 ? this.seg(seg) : seg;
+    if (seg > 6) seg = Math.max(...profile.map(p => p[0])) < 0.06 ? Math.min(seg, this.simple ? 5 : 8) : this.seg(seg);
     return this.skin(profile.map(([r, h]) => circle(x, y + h, z, r, r, seg)), opt);
   }
-  /** Upright (tapered) cylinder with softly bevelled rims. y = bottom. */
+  /** Upright (tapered) cylinder, rims softly bevelled if it is big enough to notice. y = bottom. */
   cyl(x, y, z, r0, r1, h, seg = 12) {
-    const b = Math.min(0.02, h * 0.2, r0 * 0.3 + 0.002, r1 * 0.3 + 0.002);
-    return this.lathe(x, y, z, [[r0 - b, 0], [r0, b], [r0, b], [r1, h - b], [r1, h - b], [r1 - b, h]], seg, { capStart: true, capEnd: true });
+    const b = Math.min(0.02, h * 0.2, r0 * 0.3 + 0.002, r1 * 0.3 + 0.002), sharp = this.simple || b < 0.016;
+    return this.lathe(x, y, z, sharp ? [[r0, 0], [r1, h]] : [[r0 - b, 0], [r0, b], [r0, b], [r1, h - b], [r1, h - b], [r1 - b, h]], seg, { capStart: true, capEnd: true });
   }
   /** Cylinder between two arbitrary points, or a bent pipe through several. */
   tube(pts, r, seg = 6) {
-    seg = Math.min(seg, this.seg(seg));
+    const thick = Array.isArray(r) ? Math.max(...r) : r;
+    seg = this.simple ? (thick < 0.03 ? 3 : Math.min(seg, 5)) : thick < 0.012 ? Math.min(seg, 4) : seg;
     const P = pts.map(p => new THREE.Vector3(...p)), rings = [];
     let N = null;
     P.forEach((p, i) => {
@@ -189,12 +212,13 @@ export class Geo {
       }
       rings.push(ring);
     });
-    return this.skin(rings, { capStart: true, capEnd: true });
+    return this.skin(rings, { capStart: thick >= 0.02, capEnd: thick >= 0.02 });
   }
-  /** Ellipsoid; (x, y, z) = centre. */
-  ball(x, y, z, rx, ry = rx, rz = rx, seg = 10) {
-    seg = this.seg(seg);
-    const rows = Math.max(4, Math.round(seg * 0.6)), rings = [];
+  /** Ellipsoid; (x, y, z) = centre. Tiny ones get no more than `tiny` segments. */
+  ball(x, y, z, rx, ry = rx, rz = rx, seg = 10, tiny = this.simple ? 4 : 6) {
+    const r = Math.max(rx, ry, rz);
+    seg = r < 0.06 ? tiny : r < 0.11 ? Math.min(seg, this.simple ? 5 : 8) : this.seg(seg);
+    const rows = Math.max(seg < 5 ? 2 : 3, Math.round(seg * 0.6)), rings = [];
     for (let j = 0; j <= rows; j++) {
       const a = -Math.PI / 2 + Math.PI * j / rows, c = Math.max(Math.cos(a), 0.002);
       rings.push(circle(x, y + Math.sin(a) * ry, z, rx * c, rz * c, seg));
@@ -203,11 +227,16 @@ export class Geo {
   }
   /** Stack of rounded rectangles: levels = [[y, width, depth, cornerRadius], ...] centred on (x, z). */
   loft(x, y, z, levels, opt = { capStart: true, capEnd: true }) {
-    return this.skin(levels.map(([h, w, d, r]) => roundRect(x, y + h, z, w, d, r)), opt);
+    const r = Math.max(...levels.map(l => l[3])), steps = this.simple ? (r < 0.15 ? 1 : 2) : r < 0.05 ? 1 : r < 0.2 ? 2 : 3, kept = [];
+    levels.forEach((l, i) => {                   // without fine rims when simple
+      const last = kept.at(-1);
+      if (!this.simple || !i || i === levels.length - 1 || Math.abs(l[0] - last[0]) > 0.045 || Math.abs(l[1] - last[1]) > 0.08) kept.push(l);
+    });
+    return this.skin(kept.map(([h, w, d, r]) => roundRect(x, y + h, z, w, d, r, steps)), opt);
   }
   /** Lumpy foliage ball plus loose leaf cards; colours = [dark, light]. */
   foliage(x, y, z, rx, ry, rz, colors, rnd, { leaves = 40, leaf = 0.16, sway = 0.03, seg = 9 } = {}) {
-    if (this.simple) leaves *= 0.3;
+    if (this.simple) { leaves *= 0.25; seg = Math.min(seg, 8); }
     const [lo, hi] = colors.map(c => (typeof c === 'string' ? rgb(c) : c)), rows = Math.max(2, Math.round(seg * 0.32));
     const p1 = rnd() * 6, p2 = rnd() * 6;
     const lump = (a, e) => 1 + 0.11 * Math.sin(a * 3 + p1) * Math.cos(e * 2 + p2) + 0.07 * Math.sin(a * 5 + e * 4 + p2);
@@ -232,7 +261,7 @@ export class Geo {
     }
     return this;
   }
-  /** One folded leaf (visible from both sides) lying roughly along the surface normal (nx, ny, nz). */
+  /** One thin leaf lying roughly along the surface normal (nx, ny, nz). */
   leaf(x, y, z, nx, ny, nz, size, rnd) {
     const a = rnd() * Math.PI * 2, tilt = 0.25 + rnd() * 0.5;
     let tx = Math.cos(a), ty = rnd() - 0.5, tz = Math.sin(a);
@@ -244,18 +273,41 @@ export class Geo {
     this.vert(x + tx * 0.5 + bx, y + ty * 0.5 + by, z + tz * 0.5 + bz, nx, ny, nz, 0, 0);
     this.vert(x + tx, y + ty, z + tz, nx, ny, nz, 0, 0);
     this.vert(x + tx * 0.5 - bx, y + ty * 0.5 - by, z + tz * 0.5 - bz, nx, ny, nz, 0, 0);
-    this.tri(i, i + 1, i + 2); this.tri(i, i + 2, i + 3); this.tri(i, i + 2, i + 1); this.tri(i, i + 3, i + 2);
+    this.thin(() => { this.tri(i, i + 1, i + 2); this.tri(i, i + 2, i + 3); });
   }
-  /** Finish into a BufferGeometry. */
-  build() {
-    const g = new THREE.BufferGeometry(), buf = new THREE.InterleavedBuffer(this.v.slice(0, this.n * STRIDE), STRIDE);
+  /** Finish into one BufferGeometry. */
+  build() { return this.geometry(new THREE.InterleavedBuffer(this.v.slice(0, this.n * STRIDE), STRIDE), this.idx.subarray(0, this.ni)); }
+  geometry(buf, index) {
+    const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.InterleavedBufferAttribute(buf, 3, 0));
     g.setAttribute('normal', new THREE.InterleavedBufferAttribute(buf, 3, 3));
     g.setAttribute('color', new THREE.InterleavedBufferAttribute(buf, 3, 6));
     g.setAttribute('aSurf', new THREE.InterleavedBufferAttribute(buf, 4, 9));
     g.setAttribute('aTag', new THREE.InterleavedBufferAttribute(buf, 1, 13));
-    g.setIndex(new THREE.BufferAttribute(this.n > 65535 ? this.idx.slice(0, this.ni) : new Uint16Array(this.idx.subarray(0, this.ni)), 1));
+    g.setIndex(new THREE.BufferAttribute(this.n > 65535 ? Uint32Array.from(index) : Uint16Array.from(index), 1));
     return g;
+  }
+  /**
+   * Finish into square chunks that can be culled one by one and share one vertex buffer: [{ geometry, twoSided, casters }].
+   * Two-sided chunks are twice as wide. The first `casters` indices of a chunk are what throws a shadow.
+   * Undersides lying on the ground are dropped.
+   */
+  chunks(size) {
+    const { v, idx } = this, buf = new THREE.InterleavedBuffer(v.slice(0, this.n * STRIDE), STRIDE), parts = new Map();
+    for (let t = 0; t < this.ni; t += 3) {
+      const a = idx[t] * STRIDE, b = idx[t + 1] * STRIDE, c = idx[t + 2] * STRIDE, f = this.flags[t / 3], two = f & TWO_SIDED;
+      if (v[a + 4] < -0.9 && v[a + 1] < 0.05 && v[b + 1] < 0.05 && v[c + 1] < 0.05) continue;
+      const s = (two ? 6 : 3) * size, key = Math.floor((v[a] + v[b] + v[c]) / s) * 1000 + Math.floor((v[a + 2] + v[b + 2] + v[c + 2]) / s) * 10 + two;
+      let p = parts.get(key);
+      if (!p) parts.set(key, p = { two, cast: [], rest: [], box: new THREE.Box3() });
+      (f & CAST ? p.cast : p.rest).push(idx[t], idx[t + 1], idx[t + 2]);
+      for (const i of [a, b, c]) p.box.expandByPoint(point.set(v[i], v[i + 1], v[i + 2]));
+    }
+    return [...parts.values()].map(p => {
+      const geometry = this.geometry(buf, p.cast.concat(p.rest));
+      geometry.boundingSphere = p.box.expandByScalar(0.1).getBoundingSphere(new THREE.Sphere());
+      return { geometry, twoSided: !!p.two, casters: p.cast.length };
+    });
   }
 }
 

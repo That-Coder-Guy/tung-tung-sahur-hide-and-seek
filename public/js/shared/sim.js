@@ -2,9 +2,9 @@
 // snapshot() out. Clients simulate their own movement; everything they claim is checked here.
 import {
   PHASE, ROLE, SWING, SPOT, DOOR, CALL, TAUNT, DECOY, NOISE, FINAL, SCORE, SWING_SLOW, FINAL_SPEEDUP, RESULTS_MS, TICK_MS,
-  MAX_PLAYERS, MIN_PLAYERS, PLAYER_COLORS, DEFAULT_SETTINGS, SLAM, DAMAGE, angDiff, clamp, rng,
+  MAX_PLAYERS, MIN_PLAYERS, PLAYER_COLORS, DEFAULT_SETTINGS, SLAM, DAMAGE, SEND_MS, angDiff, clamp, rng,
 } from './constants.js';
-import { makeWorld, createActor, stepActor, raycast, checkMove } from './physics.js';
+import { makeWorld, createActor, stepActor, raycast, checkMove, floorUnder, JUMP_REACH } from './physics.js';
 import { getBreakables, breakDistance } from './breakables.js';
 import { BotBrain } from './bots.js';
 import { cleanName, cleanColor, cleanSettings, MAX_EVENTS } from './protocol.js';
@@ -18,9 +18,11 @@ const HISTORY_MS = 700, EVENT_MS = 2000;
 const LAND_AIR_MS = 300;               // shorter hops are silent (stepping off a kerb)
 const DECOY_RING_EVERY_MS = 2250;
 const BREATH_RECOVER_MS = SPOT.stuffyMs / 2;
+const CHARGE_SHARE = 0.42;             // in short rounds the slam is ready after this share of the time to seek
 const SLAM_SETTLE_MS = 400;            // the slam roots Sahur; positions already on their way still count this long
 const WAVE_GRACE_MS = 150;             // a jump over the shock wave may arrive this late
 const WAVE_LINGER_MS = 1500;           // the wave stays in the snapshot this long after it has died down
+const AIRTIME_MS = 3500;               // nobody stays off the ground this long, not even hopping over a bad connection
 const KNOCK_MAX = 3.5;                 // metres a knocked-down hider may move before getting up
 const RESTORE_CREDIT_MS = 3000;        // everyone kept walking while the old host was gone
 const EVENT_ID_GAP = 1000;             // clients may have seen events the restored snapshot does not know about
@@ -89,7 +91,7 @@ export class Sim {
       sim.players.push(q);
       const aux = sim.addAux(q);
       aux.moveT = S.t - RESTORE_CREDIT_MS;
-      if (sim.slam && Math.hypot(q.x - S.slam.x, q.z - S.slam.z) <= sim.waveFront()) aux.waveDone = true;      // it has passed them already
+      if (sim.slam) aux.waveDone = q.stunUntil > S.slam.at || Math.hypot(q.x - S.slam.x, q.z - S.slam.z) <= sim.waveFront();      // it has passed them already
       if (q.role === 'seeker' && q.swingAt && S.t - q.swingAt < SWING.windupMs) aux.swing = { at: q.swingAt, rewind: 0, tested: false, spent: false };
       if (q.bot) sim.botCount = Math.max(sim.botCount, Number(q.id.slice(4)) || 0);
     }
@@ -156,6 +158,7 @@ export class Sim {
       strideT: this.t, strideX: p.x, strideZ: p.z, stride: 0, airSince: 0,       // footstep and landing noise
       coughAt: 0, rustleAt: 0, survivedMs: 0, lastSeekT: 0, swing: null, wantColor: p.color,
       waveDone: false, waveT: 0, knockX: 0, knockZ: 0,
+      footY: p.air ? 0 : p.y, ledge: p.y, airMs: 0,                             // where the last jump started, what can be reached from there
     };
     if (p.bot) {
       const n = Number(p.id.slice(4)) || 0;
@@ -347,7 +350,7 @@ export class Sim {
     const aux = this.aux.get(p.id);
     p.ep++;
     Object.assign(p, { x, y, z, crouch: false, sprint: false, air: false, moving: false });
-    Object.assign(aux, { credit: undefined, moveT: this.t, strideT: this.t, strideX: x, strideZ: z, stride: 0, airSince: 0 });
+    Object.assign(aux, { credit: undefined, moveT: this.t, strideT: this.t, strideX: x, strideZ: z, stride: 0, airSince: 0, footY: y, ledge: y, airMs: 0 });
     if (p.bot) this.syncActor(p, aux);
   }
 
@@ -393,9 +396,19 @@ export class Sim {
     if (!move.ok && this.doorJustShut(p)) move = checkMove(this.world, role, p, cs, dt, aux.credit, { doors: false });
     if (stunned && Math.hypot(cs.x - aux.knockX, cs.z - aux.knockZ) > KNOCK_MAX) move = { ...move, ok: false };      // knocked down, not running
     if (!move.ok) this.place(p, p.x, p.y, p.z);
+    else if (this.isFlying(p, aux, cs, dt)) { this.place(p, p.x, floorUnder(this.world, p.x, p.y, p.z, body(p).radius), p.z); move = { ...move, ok: false }; }
     aux.credit = move.credit;                                     // a refused move does not refill the budget
     aux.moveT = this.t;
     if (move.ok) Object.assign(p, { x: cs.x, y: cs.y, z: cs.z, crouch: cs.crouch && body(p).canCrouch, sprint: cs.sprint, air: cs.air, moving: cs.moving });
+  }
+
+  /** checkMove judges single moves; this adds them up. Jumps start from something and end soon. Remembers ledges that have just been smashed. */
+  isFlying(p, aux, { x, y, z }, dt) {
+    const ledge = floorUnder(this.world, x, y + JUMP_REACH, z, 1), near = floorUnder(this.world, x, y, z, 1);
+    if (y - near < 0.35) { aux.ledge = ledge; aux.airMs = 0; return false; }
+    aux.ledge = Math.max(aux.ledge, ledge);
+    aux.airMs += Math.min(dt, 3 * SEND_MS);
+    return y > aux.ledge + JUMP_REACH + 0.1 || aux.airMs > AIRTIME_MS;
   }
 
   doorJustShut(p) {
@@ -470,6 +483,8 @@ export class Sim {
   enterSpot(p, id) {
     const spot = this.level.spots[id];
     if (!spot || this.isBroken(this.spotPiece[id]) || this.t < p.noSpotUntil - TIMER_SLACK_MS || this.players.some(q => q.spot === id)) return;
+    const aux = this.aux.get(p.id);
+    if (aux.waveT && !aux.waveDone) return;                       // the shock wave has him: jump or fall, no hiding
     const { box, exit } = spot, nx = clamp(p.x, box.x0, box.x1), nz = clamp(p.z, box.z0, box.z1);
     if (Math.min(Math.hypot(nx - p.x, nz - p.z), Math.hypot(exit.x - p.x, exit.z - p.z)) > SPOT.reach + REACH_SLACK) return;
     const own = s => s.prop === spot.prop, y = Math.min(0.9, box.y1 * 0.7);
@@ -478,17 +493,14 @@ export class Sim {
     if (!reachable) return;
     p.spot = id;
     this.place(p, spot.x, spot.y, spot.z);
-    const aux = this.aux.get(p.id);
     aux.coughAt = 0;
     this.scheduleRustle(aux);
     this.emit('enter', { by: p.id, spot: id });
   }
 
   leaveSpot(p) {
-    const id = p.spot, { exit } = this.level.spots[id];
-    p.spot = -1;
-    p.noSpotUntil = this.t + SPOT.reenterMs;
-    this.place(p, exit.x, 0, exit.z);
+    const id = p.spot;
+    this.throwOut(p);
     this.emit('leave', { by: p.id, spot: id });
   }
 
@@ -641,7 +653,7 @@ export class Sim {
     q.spot = -1;
     if (spot) this.place(q, spot.exit.x, 0, spot.exit.z); else this.place(q, q.x, q.y, q.z);
     p.catches++;
-    if (!p.slamAt) p.ult = Math.min(1, p.ult + SLAM.catchCharge);
+    p.ult = Math.min(1, p.ult + SLAM.catchCharge);
     this.award(p, SCORE.catch);
     this.emit('hit', { by: p.id, target: q.id, x: q.x, z: q.z });
   }
@@ -664,7 +676,7 @@ export class Sim {
       for (const aux of this.aux.values()) Object.assign(aux, { waveDone: false, waveT: 0 });
       this.emit('impact', { by: seeker.id, x: seeker.x, z: seeker.z });
     }
-    if (!seeker.slamAt) seeker.ult = Math.min(1, seeker.ult + dt / SLAM.chargeMs);
+    if (!seeker.slamAt) seeker.ult = Math.min(1, seeker.ult + dt / Math.min(SLAM.chargeMs, this.settings.seekSec * 1000 * CHARGE_SHARE));
     if (!this.slam) return;
     const { x, z } = this.slam, front = this.waveFront(), spent = this.t - dt - this.slam.at > SLAM.radius / SLAM.speed * 1000;
     for (const p of this.freeHiders) if (p.spot < 0) this.meetWave(p, spent ? 0 : front);
@@ -685,7 +697,7 @@ export class Sim {
       if (Math.hypot(p.x - this.slam.x, p.z - this.slam.z) <= front) aux.waveT = this.t;
       return;
     }
-    const jumped = aux.history.some(s => s.t >= aux.waveT - TICK_MS && s.air && s.y >= SLAM.dodgeHeight);
+    const jumped = aux.history.some(s => s.t >= aux.waveT - TICK_MS && s.lift >= SLAM.dodgeHeight);
     if (jumped) { aux.waveDone = true; this.emit('dodge', { by: p.id }); }
     else if (this.t >= aux.waveT + WAVE_GRACE_MS) this.knock(p);
   }
@@ -699,19 +711,21 @@ export class Sim {
     this.emit('knock', { target: p.id });
   }
 
-  /** Out of a hiding spot that has just been smashed, without being caught. */
+  /** Out of a hiding spot, by choice or because it has just been smashed. */
   throwOut(p) {
     const { exit } = this.level.spots[p.spot];
     p.spot = -1;
+    p.noSpotUntil = this.t + SPOT.reenterMs;
     this.place(p, exit.x, 0, exit.z);
   }
 
   // ---- position history (lag compensation) ----------------------------------------------
 
   record(p) {
-    const history = this.aux.get(p.id).history;
+    const aux = this.aux.get(p.id), { history } = aux;
+    if (!p.air) aux.footY = p.y;                                  // falling off broken furniture is no jump
     const h = p.crouch ? ROLE.hider.crouchHeight : ROLE.hider.height;
-    history.push({ t: this.t, x: p.x, y: p.y, z: p.z, h, air: p.air, spot: p.spot, ep: p.ep });
+    history.push({ t: this.t, x: p.x, y: p.y, z: p.z, h, lift: p.y - aux.footY, spot: p.spot, ep: p.ep });
     while (history[0].t < this.t - HISTORY_MS) history.shift();
   }
 

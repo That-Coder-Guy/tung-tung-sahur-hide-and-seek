@@ -18,15 +18,14 @@ const audio = new AudioEngine(prefs);
 const input = new Input(canvas, prefs);
 const hud = new Hud(hudRoot, {
   press: name => input.press(name),
-  hold: (name, down) => input.hold(name, down),
   menu: () => openPause(),
 });
 
 function loadPrefs() {
-  const base = { name: '', color: Math.floor(Math.random() * PLAYER_COLORS.length), sensitivity: 1, volume: 0.7, invert: false, quality: 'auto' };
+  const base = { name: '', color: Math.floor(Math.random() * PLAYER_COLORS.length), sensitivity: 1, volume: 0.7, invert: false, quality: 'auto', tips: [] };
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
-    for (const k of Object.keys(base)) if (typeof saved[k] === typeof base[k]) base[k] = saved[k];
+    for (const k of Object.keys(base)) if (typeof saved[k] === typeof base[k] && Array.isArray(saved[k]) === Array.isArray(base[k])) base[k] = saved[k];
   } catch { /* first visit or storage blocked */ }
   if (!PLAYER_COLORS[base.color]) base.color = 0;
   return base;
@@ -36,16 +35,19 @@ function loadPrefs() {
 
 /** 'title' | 'lobby' | 'game' */
 function show(screen) {
+  if (document.body.dataset.screen === screen) return syncInput();
   document.body.dataset.screen = screen;
   $('title').hidden = screen !== 'title';
   $('lobby').hidden = screen !== 'lobby';
   hudRoot.hidden = screen !== 'game';
   syncInput();
   if (screen !== 'game') { input.releaseAll(); input.unlock(); }
+  if (screen === 'lobby') { showRules(false); $('btn-start').focus({ preventScroll: true }); }
 }
 function syncInput() {
   const on = document.body.dataset.screen === 'game' && !document.querySelector('dialog[open]') && !loading;
   if (input.enabled && !on) input.releaseAll();
+  if (on && !input.enabled) canvas.focus({ preventScroll: true });       // so that Space and Enter reach the game, not a button
   input.enabled = on;
 }
 
@@ -146,6 +148,9 @@ function buildTitle() {
 function announceBackend() {
   const online = !!backend && backend.kind !== 'none';
   $('btn-create').disabled = $('btn-join').disabled = !online;
+  const invited = online && !!hashCode();                       // the one button this visitor needs is red
+  $('menu').classList.toggle('invited', invited);
+  $('btn-join').classList.toggle('coral', invited); $('btn-create').classList.toggle('coral', online && !invited); $('btn-practice').classList.toggle('coral', !online);
   if (!backend) note('Looking for the online game service. Practice is ready now.');
   else if (!online) note('Online play is not available on this page, but you can practise with bots.');
   else note(hashCode() ? `You were invited to game ${hashCode()}. Press Join to go in.` : 'Create a game and share its code. 2 to 10 players.');
@@ -178,8 +183,15 @@ function buildLobby() {
     ...MODES.map(([mode, label]) => h('button', { type: 'button', value: mode, onclick: () => { audio.play('click'); session?.action('settings', { seekerMode: mode }); } }, label)))));
   $('btn-copy').addEventListener('click', copyInvite);
   resetCopy();
-  $('btn-start').addEventListener('click', () => { audio.unlock(); audio.play('knock'); session?.action('start'); });
+  $('btn-start').addEventListener('click', () => { audio.unlock(); audio.play('knock'); input.lock(); session?.action('start'); });
+  $('btn-rules').addEventListener('click', () => { audio.play('click'); showRules($('lobby-rules').hidden); });
   $('btn-lobby-leave').addEventListener('click', () => leave());
+}
+function showRules(on) {
+  $('lobby-rules').hidden = !on;
+  $('btn-rules').setAttribute('aria-expanded', String(on));
+  $('btn-rules').textContent = on ? 'Hide the rules' : session && session.snapshot?.leaderId !== session.selfId ? 'See the rules' : 'Change the rules';
+  if (on) $('lobby-rules').scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
 }
 function ruleText(key, value) {
   const r = RULES.find(q => q.key === key), max = SETTING_LIMITS.bots[1];
@@ -216,6 +228,7 @@ function renderLobby(S) {
   $('btn-start').hidden = !leads;
   $('lobby-wait').textContent = leads ? '' : `Waiting for ${leader?.name ?? 'the leader'} to start`;
   $('lobby-wait').hidden = leads;
+  showRules(!$('lobby-rules').hidden);
 }
 
 function resetCopy() { $('btn-copy').innerHTML = ICONS.copy; $('btn-copy').append(backend?.kind === 'ws' ? 'Copy link' : 'Copy code'); }
@@ -249,7 +262,7 @@ function buildDialogs() {
     const buttons = options.map(([value, text]) => h('button', { type: 'button', 'aria-pressed': String(prefs[key] === value), onclick: () => {
       prefs[key] = value; savePrefs(); audio.play('click');
       buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i][0] === value)));
-      if (key === 'quality') game?.resize();
+      if (key === 'quality') game?.applyQuality();
     } }, text));
     return h('div.setting', {}, h('span', {}, label), h('div.seg', { role: 'group', 'aria-label': label }, ...buttons), hint && h('p', {}, hint));
   };
@@ -275,6 +288,8 @@ function pauseSolo(on) { if (session?.mode === 'solo') session.transport?.runner
 function openPause() {
   if ($('pause').open || joining) return;
   const inGame = document.body.dataset.screen === 'game', S = session?.snapshot;
+  $('pause-title').textContent = !inGame ? 'Settings' : session.mode === 'solo' ? 'Paused' : 'Menu';
+  $('btn-to-lobby').textContent = session?.mode === 'solo' ? 'Back to the lobby' : 'End match for everyone';
   $('btn-resume').textContent = inGame ? 'Back to the game' : 'Done';
   $('btn-leave').hidden = !inGame;
   $('btn-to-lobby').hidden = !(inGame && S?.leaderId === session?.selfId);
@@ -295,15 +310,22 @@ async function boot() {
   // leaving pointer lock with Esc is how people ask for the menu
   input.on('unlocked', () => { if (document.body.dataset.screen === 'game' && input.enabled && document.hasFocus() && game?.phase !== PHASE.RESULTS) openPause(); });
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true });
-  document.addEventListener('visibilitychange', () => { audio.suspend(document.hidden); if (document.hidden) input.releaseAll(); });
+  document.addEventListener('visibilitychange', () => {
+    audio.suspend(document.hidden);
+    if (!document.hidden) return;
+    input.releaseAll();
+    if (session?.mode === 'solo' && document.body.dataset.screen === 'game') openPause();
+  });
 
   try {
-    const probe = document.createElement('canvas');
-    if (!probe.getContext('webgl2')) throw Object.assign(new Error('no webgl'), { webgl: true });
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) throw Object.assign(new Error('no webgl'), { webgl: true });
+    const info = gl.getExtension('WEBGL_debug_renderer_info'), gpu = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
     const [{ Game }, session_] = await Promise.all([import('./game.js'), import('./net/session.js')]);
     net = session_;
     game = new Game({
-      canvas, hud, audio, input, settings: prefs, reducedMotion, onMenu: openPause, onLoading: setLoading,
+      canvas, hud, audio, input, settings: prefs, saveSettings: savePrefs, gpu, reducedMotion, onMenu: openPause, onLoading: setLoading,
       onMode: phase => { if (session) show(phase === PHASE.LOBBY ? 'lobby' : 'game'); },
     });
     await game.loadLevel(TITLE_SEED, 'Waking the village');

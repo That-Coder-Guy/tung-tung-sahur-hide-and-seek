@@ -1,9 +1,12 @@
 // Camera rig: third person with wall collision, first person, the view out of a hiding spot, and the title/lobby drift.
-import { ROLE, SILL_H, WINDOW_TOP, fwd, clamp, angDiff } from './shared/constants.js';
+import { ROLE, WORLD, SILL_H, WINDOW_TOP, fwd, clamp, angDiff } from './shared/constants.js';
 import { raycast } from './shared/physics.js';
 
 const NEAR_PAD = 0.22;                    // keep this far off surfaces so the near plane never cuts them
 const SPOT_LOOK = 1.75;                   // radians the player may turn away from the opening
+
+/** How far one can go from v in direction d before leaving the garden. */
+const leeway = (v, d) => (d > 1e-6 ? (WORLD - 0.3 - v) / d : d < -1e-6 ? (0.3 - v) / d : Infinity);
 
 export class CameraRig {
   constructor(camera, { reducedMotion = false } = {}) {
@@ -14,20 +17,28 @@ export class CameraRig {
     this.dist = 3;
     this.baseFov = 66;
     this.shakeAmp = 0;
+    this.rumbleAmp = 0;                   // dies away slowly, for the ground slam
+    this.tilt = 0;                        // lying on the ground tips the picture
     this.crouchK = 0;                     // smoothed 0..1 so ducking does not snap the view
+    this.lift = 0;                        // 0..1: with a wall right behind, the camera climbs and looks over the head
     this.bob = 0;
     this.yaw = 0;
   }
 
-  shake(amount) { if (!this.still) this.shakeAmp = Math.max(this.shakeAmp, amount); }
+  shake(amount, rumble = 0) {
+    if (this.still) return;
+    this.shakeAmp = Math.max(this.shakeAmp, amount);
+    this.rumbleAmp = Math.max(this.rumbleAmp, rumble);
+  }
   cut() { this.dist = 0.6; }
 
-  /** Follow an actor-like { x, y, z, crouch } of the given role. Returns true when the camera sits inside the head. */
-  follow(world, target, role, yaw, pitch, dt, { sprinting = false, moving = false, firstPerson = this.firstPerson } = {}) {
+  /** Follow an actor-like { x, y, z, crouch } of the given role. pull 0..1 widens the view, down = knocked over. Returns true when the camera sits inside the head. */
+  follow(world, target, role, yaw, pitch, dt, { sprinting = false, moving = false, firstPerson = this.firstPerson, pull = 0, down = false } = {}) {
     const R = ROLE[role], cam = this.camera;
     this.crouchK += ((target.crouch ? 1 : 0) - this.crouchK) * Math.min(1, dt * 12);
     const eye = R.eye + (R.crouchEye - R.eye) * this.crouchK, [fx, fz] = fwd(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
-    this.setFov(sprinting && !this.still ? 5 : 0, dt);
+    this.setFov(this.still ? 0 : (sprinting ? 5 : 0) + pull * 14, dt);
+    this.tilt += ((down && !this.still ? 0.3 : 0) - this.tilt) * Math.min(1, dt * (down ? 9 : 4));
     this.yaw = yaw;
     let x = target.x, y = target.y + eye, z = target.z;
     if (firstPerson) {
@@ -35,21 +46,39 @@ export class CameraRig {
       x += fx * 0.1; z += fz * 0.1;
     } else {
       // shoulder offset, then pull back along the view until something solid is in the way
-      const tall = role === 'seeker', side = tall ? 0.5 : 0.32, want = tall ? 3.1 : 2.7, rx = Math.cos(yaw), rz = -Math.sin(yaw);
+      const tall = role === 'seeker', side = (tall ? 0.5 : 0.32) * (cam.aspect < 1 ? 0.55 : 1) * (1 - 0.6 * this.lift), want = tall ? 3.1 : 2.7, rx = Math.cos(yaw), rz = -Math.sin(yaw);
       y += tall ? 0.12 : 0.28 - 0.1 * this.crouchK;
       const free = this.probe(world, x, y, z, rx, 0, rz, side);
       x += rx * free; z += rz * free;
-      const dx = -fx * cp, dy = -sp, dz = -fz * cp, room = this.probe(world, x, y, z, dx, dy, dz, want);
+      const dx = -fx * cp, dy = -sp, dz = -fz * cp;
+      const cramped = clamp(1.5 - this.probe(world, x, y, z, dx, dy, dz, want), 0, 1);
+      this.lift += (cramped - this.lift) * Math.min(1, dt * 6);
+      y += this.probe(world, x, y, z, 0, 1, 0, (tall ? 0.45 : 0.6) * this.lift);
+      const edge = Math.min(leeway(x, dx), leeway(z, dz)), room = Math.min(edge, this.probe(world, x, y, z, dx, dy, dz, want));
       this.dist = room < this.dist ? room : this.dist + (room - this.dist) * Math.min(1, dt * 5);
       x += dx * this.dist; y += dy * this.dist; z += dz * this.dist;
       y = Math.max(0.15, y);
+      pitch -= (tall ? 0.12 : 0.3) * this.lift;
     }
     this.place(x, y, z, yaw, pitch, dt);
-    return firstPerson || this.dist < 0.75;
+    return firstPerson || (this.dist < 0.75 && this.lift < 0.5);
+  }
+
+  /** The direction with the most room behind the target, preferring the current one: for a calm look at somebody
+      who was caught. other = whoever should not stand in the way. */
+  roomiest(world, { x, y, z }, yaw, other) {
+    const toOther = other && Math.atan2(other.x - x, other.z - z);            // the yaw whose camera would be on that side
+    let best = yaw, most = -1;
+    for (let i = 0; i < 12; i++) {
+      const turn = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI / 6, [fx, fz] = fwd(yaw + turn), room = this.probe(world, x, y + 1.3, z, -fx, 0, -fz, 2.7) - Math.abs(turn) * 0.15 - (other && Math.abs(angDiff(yaw + turn, toOther)) < 1 ? 1.5 : 0);
+      if (room > most) { most = room; best = yaw + turn; }
+    }
+    return best;
   }
 
   /** Peek out of a hiding spot. Clamps the input yaw to the opening and returns the clamped value. */
   peek(spot, yaw, pitch, dt) {
+    this.tilt = 0;
     const dx = spot.exit.x - spot.x, dz = spot.exit.z - spot.z, len = Math.hypot(dx, dz) || 1, b = spot.box;
     const out = Math.atan2(-dx, -dz), ex = dx / len, ez = dz / len;
     yaw = out + clamp(angDiff(yaw, out), -SPOT_LOOK, SPOT_LOOK);
@@ -63,6 +92,7 @@ export class CameraRig {
 
   /** Slow drift for the title and lobby: position orbits a little around `from`, always looking at `at`. */
   drift(from, at, t, dt) {
+    this.tilt = this.shakeAmp = this.rumbleAmp = 0;
     const k = this.still ? 0 : 1, x = from.x + Math.sin(t * 0.00016) * 0.7 * k, y = from.y + Math.sin(t * 0.00023) * 0.16 * k, z = from.z + Math.cos(t * 0.00013) * 0.5 * k;
     const dx = at.x - x, dy = at.y - y, dz = at.z - z;
     this.setFov(-14, dt);
@@ -89,8 +119,9 @@ export class CameraRig {
 
   place(x, y, z, yaw, pitch, dt) {
     this.shakeAmp *= Math.exp(-dt * 7);
-    const s = this.shakeAmp, j = () => (Math.random() - 0.5) * s;
+    this.rumbleAmp *= Math.exp(-dt * 2.4);
+    const s = this.shakeAmp + this.rumbleAmp, j = () => (Math.random() - 0.5) * s;
     this.camera.position.set(x + j() * 0.3, y + j() * 0.3, z + j() * 0.3);
-    this.camera.rotation.set(pitch + j() * 0.12, yaw + j() * 0.12, j() * 0.1, 'YXZ');
+    this.camera.rotation.set(pitch + j() * 0.12, yaw + j() * 0.12, this.tilt + j() * 0.1, 'YXZ');
   }
 }

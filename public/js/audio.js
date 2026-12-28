@@ -41,6 +41,12 @@ export class AudioEngine {
     breathe.connect(depth).connect(windLevel.gain);
     wind.connect(windTone).connect(windLevel).connect(this.bed);
     wind.start(); breathe.start();
+    // Sahur's slam charging: two beating saws behind a lowpass that opens as the bar fills
+    this.humTone = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 120, Q: 4 });
+    this.humLevel = new GainNode(ctx, { gain: 0 });
+    this.hums = [0, 9].map(detune => new OscillatorNode(ctx, { type: 'sawtooth', frequency: 48, detune }));
+    for (const o of this.hums) { o.connect(this.humTone); o.start(); }
+    this.humTone.connect(this.humLevel).connect(this.sfx);
   }
 
   setVolume(v) { this.settings.volume = v; if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
@@ -92,11 +98,15 @@ export class AudioEngine {
     src.start(t); src.stop(t + end + 0.05);
   }
 
-  /** Continuous layers. mood = { outdoors 0..1, danger 0..1, final: bool, playing: bool } */
+  /** Continuous layers. mood = { outdoors 0..1, danger 0..1, final: bool, charge 0..1 (own slam, silent below half) } */
   update(mood) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
     this.bed.gain.setTargetAtTime(0.25 + 0.75 * mood.outdoors, t, 0.4);
+    const k = Math.max(0, (mood.charge ?? 0) * 2 - 1), full = mood.charge >= 1;
+    this.humLevel.gain.setTargetAtTime(full ? 0.05 + 0.035 * Math.sin(t * 7) : 0.07 * k ** 2, t, 0.05);
+    this.humTone.frequency.setTargetAtTime(120 + 520 * k ** 2, t, 0.1);
+    for (const o of this.hums) o.frequency.setTargetAtTime(48 * 2 ** (k * 1.2), t, 0.1);
     if (t > this.nextCricket) {                               // two or three chirps, then a pause
       const f = 3900 + Math.random() * 900, pan = Math.random() * 1.6 - 0.8, out = new GainNode(this.ctx, { gain: 0.028 + 0.02 * Math.random() });
       out.connect(new StereoPannerNode(this.ctx, { pan })).connect(this.bed);
@@ -105,11 +115,11 @@ export class AudioEngine {
       this.nextCricket = t + chirps * 0.26 + 0.2 + Math.random() * 1.3;
     }
     if (mood.danger > 0.02 && t > this.nextHeart) {
-      const k = mood.danger, out = this.sfx;
-      this.tone(out, t, { f: 62, f2: 40, dur: 0.16, gain: 0.25 + 0.65 * k });
-      this.tone(out, t + 0.17, { f: 54, f2: 36, dur: 0.18, gain: 0.18 + 0.45 * k });
-      if (k > 0.45) RECIPES.tung(this, out, t + 0.34, { pitch: 0.62, level: (k - 0.45) * 0.5 });
-      this.nextHeart = t + 1.15 - 0.6 * k;
+      const fear = mood.danger, out = this.sfx;
+      this.tone(out, t, { f: 62, f2: 40, dur: 0.16, gain: 0.25 + 0.65 * fear });
+      this.tone(out, t + 0.17, { f: 54, f2: 36, dur: 0.18, gain: 0.18 + 0.45 * fear });
+      if (fear > 0.45) RECIPES.tung(this, out, t + 0.34, { pitch: 0.62, level: (fear - 0.45) * 0.5 });
+      this.nextHeart = t + 1.15 - 0.6 * fear;
     }
     if (mood.final && t > this.nextPulse) {                    // 144 bpm eighths, a minor second leaning on the root
       const step = this.pulseStep++ % 16, root = step < 8 ? 73.4 : 77.8;
@@ -160,15 +170,24 @@ const RECIPES = {
       else a.hiss(out, at, { f: stone ? 500 + Math.random() * 700 : 1100 + Math.random() * 900, q: 5, dur: 0.05, gain: 0.7 - i * 0.07 });
     }
   },
+  /** Wind-up of the slam: a rising roar that stops dead just before the impact. */
   leap(a, out, t) {
     a.hiss(out, t, { f: 180, f2: 1900, q: 1.2, dur: 0.85, gain: 0.8, attack: 0.6 });
+    a.tone(out, t, { type: 'sawtooth', f: 46, f2: 220, dur: 0.88, gain: 0.35, attack: 0.7 });
     a.voice(out, t, [[0, 85, 500, 900, 0], [0.12, 95, 620, 1000, 0.8], [0.7, 190, 800, 1300, 1], [0.86, 210, 850, 1400, 0]], { gain: 1.2, vibrato: 5 });
   },
+  /** The slam: one enormous hollow TUNG, a long ground rumble, and timber coming down behind the wave. */
   boom(a, out, t) {
-    a.tone(out, t, { f: 82, f2: 24, dur: 1.3, gain: 1.6 });
-    a.hiss(out, t, { type: 'lowpass', f: 2600, f2: 90, dur: 1.4, gain: 1.4 });
-    RECIPES.tung(a, out, t, { pitch: 0.5, level: 1.6 });
-    for (let i = 0; i < 14; i++) a.hiss(out, t + 0.15 + i * 0.07 + Math.random() * 0.06, { f: 300 + Math.random() * 1500, q: 4, dur: 0.07, gain: 0.8 - i * 0.045 });
+    a.hiss(out, t, { type: 'highpass', f: 1400, dur: 0.06, gain: 1.2 });
+    a.tone(out, t, { f: 96, f2: 26, dur: 1.9, gain: 1.4 });
+    for (const [ratio, gain, dur] of [[1, 1.1, 1.1], [2.42, 0.5, 0.5], [4.05, 0.25, 0.22]]) a.tone(out, t, { f: 118 * ratio * 1.08, f2: 118 * ratio, glide: 0.07, dur, gain });
+    a.hiss(out, t, { f: 240, q: 8, dur: 0.6, gain: 1.8 });
+    a.hiss(out, t + 0.03, { type: 'lowpass', f: 700, f2: 70, dur: 3.2, gain: 2.6, attack: 0.5 });
+    for (let i = 0; i < 16; i++) {
+      const at = t + 0.12 + i * 0.075 + Math.random() * 0.06, k = 1 - i / 20;
+      a.hiss(out, at, { f: 500 + Math.random() * 1900, q: 4, dur: 0.09, gain: 1.5 * k });
+      if (i % 3 === 0) a.tone(out, at, { type: 'triangle', f: 190 + Math.random() * 170, f2: 90, dur: 0.16, gain: 0.8 * k });
+    }
   },
   oof(a, out, t) { a.voice(out, t, [[0, 420, 600, 1000, 0], [0.03, 430, 600, 1000, 1], [0.2, 220, 350, 800, 0]], { type: 'triangle', gain: 2 }); a.tone(out, t, { f: 140, f2: 50, dur: 0.2, gain: 0.8 }); },
   charged(a, out, t) { [220, 330, 440, 660].forEach((f, i) => RECIPES.bell(a, out, t + i * 0.07, { f, level: 0.9 })); },

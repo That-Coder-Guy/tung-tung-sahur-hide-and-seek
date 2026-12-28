@@ -8,9 +8,12 @@ import { HostRunner, netError, normalizeCode } from './host.js';
 export const ROOM = {
   maxBytes: 3900,          // presence hard limit is 4096
   callsPerSec: 17,         // presence budget is about 40/s per page, stay well below
-  foundMs: 1200,           // how long the first peer listens before founding a game
+  foundMs: 2200,           // how long the first peer listens before founding a game: the peer list takes 1-2 s to fill up
+  freshMs: 400,            // the same for a new game under a random code, where nobody can be
   staleMs: 2500,           // a host whose snapshots stop changing for this long is dead
+  buildMs: 2500,           // extra patience right after a phase change, when a slow host is busy building the new house
   goneMs: 2500,            // a peer missing for this long has left (brief reconnects are normal)
+  awayMs: 10000,           // during a round a silent hider keeps the place this long
   rankMs: 700,             // the n-th best candidate waits n times this before taking over
   hostLeftMs: 250,         // settling time after the host vanished from the peer list
   handOverMs: 600,         // host tab hidden for this long -> hand the game to a visible peer
@@ -104,8 +107,9 @@ export function listRoomGames(room, cb, clock) {
 
 export class RoomTransport {
   /** handlers: { snapshot(S, source), status(s), error(err) }. `source` differs whenever another peer hosts. */
-  constructor({ room, code, clock, visible, handlers, seed, SimClass, wallClock = Date.now }) {
+  constructor({ room, code, fresh, clock, visible, handlers, seed, SimClass, wallClock = Date.now }) {
     Object.assign(this, { ns: room, code, clock, visible, handlers, seed, SimClass, wallClock });
+    this.foundMs = fresh ? ROOM.freshMs : ROOM.foundMs;
     this.selfId = null;
     this.isHost = false;
     this.runner = null;
@@ -245,12 +249,16 @@ export class RoomTransport {
     for (const [id, p] of this.seen) {
       const gone = now - p.at > ROOM.goneMs;
       if (gone) { this.seen.delete(id); this.claims.delete(id); }
-      if (gone || p.bye) this.runner?.drop(id);       // the claim of a host saying goodbye is still needed
+      if (p.bye) this.runner?.drop(id);               // the claim of a host saying goodbye is still needed
+    }
+    // During a round the runner itself decides how long to wait for somebody who has vanished: they may well come back.
+    if (this.runner && !this.runner.inRound) {
+      for (const id of [...this.runner.members]) if (id !== this.selfId && !this.seen.has(id)) this.runner.drop(id);
     }
 
     const best = this.#bestClaim(now);
     if (this.runner) {
-      if (best && this.#isActive(best, now) && (best.term > this.runner.term || (best.term === this.runner.term && best.peer < this.selfId))) {
+      if (best && this.#isActive(best, now) && this.#outranks(best, { term: this.runner.term, j: this.joinedAt, peer: this.selfId })) {
         this.#stepDown();
       } else {
         this.#admit(uplinks);
@@ -272,15 +280,18 @@ export class RoomTransport {
     if (!S || !Number.isFinite(S.t)) { this.claims.delete(id); return; }
     const moved = !old || old.term !== h.term || old.S.t !== S.t || old.S.seq !== S.seq;
     this.maxTerm = Math.max(this.maxTerm, h.term);
-    this.claims.set(id, { peer: id, term: h.term, resign, S, changedAt: moved ? now : old.changedAt });
+    this.claims.set(id, { peer: id, j: this.seen.get(id).j, term: h.term, resign, S, changedAt: moved ? now : old.changedAt });
   }
 
-  /** Active beats dead or resigned, then the highest term, then the smallest peer id: the same choice on every page. */
+  /** The higher term wins. Two games with the same term: the host who came first, so that a newcomer never replaces a running game. */
+  #outranks(a, b) { return a.term !== b.term ? a.term > b.term : a.j !== b.j ? a.j < b.j : a.peer < b.peer; }
+
+  /** Active beats dead or resigned, then #outranks decides: the same choice on every page. */
   #bestClaim(now) {
     let best = null, bestActive = false;
     for (const c of this.claims.values()) {
       const active = this.#isActive(c, now);
-      const better = !best || (active !== bestActive ? active : c.term !== best.term ? c.term > best.term : c.peer < best.peer);
+      const better = !best || (active !== bestActive ? active : this.#outranks(c, best));
       if (better) { best = c; bestActive = active; }
     }
     return best;
@@ -288,7 +299,8 @@ export class RoomTransport {
 
   /** Still in the room, still producing snapshots, and willing to go on. */
   #isActive(claim, now) {
-    return !claim.resign && now - claim.changedAt < ROOM.staleMs
+    const { t, phaseStart } = claim.S, building = t - phaseStart < 3000;
+    return !claim.resign && now - claim.changedAt < ROOM.staleMs + (building ? ROOM.buildMs : 0)
       && now - (this.seen.get(claim.peer)?.at ?? -Infinity) < ROOM.hostLeftMs;
   }
 
@@ -315,7 +327,7 @@ export class RoomTransport {
     this.needHost ??= now;
     if (!this.net.connected() || now < this.electFrom) return;
     // Resigned: the state is frozen and waiting, go at once. Vanished or silent: allow for a glitch. None ever: listen first.
-    const [since, wait] = !this.lastSnapshot ? [this.startedAt, ROOM.foundMs] : [this.needHost, resigned ? 0 : ROOM.hostLeftMs];
+    const [since, wait] = !this.lastSnapshot ? [this.startedAt, this.foundMs] : [this.needHost, resigned ? 0 : ROOM.hostLeftMs];
     if (now - since >= wait + this.#rank() * ROOM.rankMs) this.#becomeHost();
   }
 
@@ -327,7 +339,7 @@ export class RoomTransport {
     const term = this.maxTerm;
     let runner;
     const start = restore => new HostRunner({
-      clock: this.clock, term, restore, peers, seed: this.seed, SimClass: this.SimClass,
+      clock: this.clock, term, restore, peers, seed: this.seed, awayMs: ROOM.awayMs, SimClass: this.SimClass,
       onSnapshot: (encoded, S) => this.#onHosted(runner, encoded, S),
     });
     // a snapshot that decodes but cannot be continued must not leave the room without a game

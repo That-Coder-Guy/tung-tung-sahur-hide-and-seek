@@ -19,11 +19,21 @@ export function buildGround(level, survey) {
     g.paint(lush.map((v, i) => v + (mud[i] - v) * wet), LAYER.GRASS, path);
     A.push(g.vert(x * CELL, 0, z * CELL, 0, 1, 0, x * CELL, -z * CELL));
   }
+  // open lawn needs only one square per 2 m; next to finer ground it is a fan that takes in the vertices along that edge
+  const B = 4, M = N / B, plain = new Uint8Array(M * M).fill(1), at = (x, z) => A[x + z * (N + 1)];
+  for (let i = 0; i < N * N; i++) {
+    const x = i % N, z = (i / N) | 0;
+    if (survey.comp[i] >= 0 || floor[i] !== FLOOR.GRASS) for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) if (x + a >= 0 && z + b >= 0 && x + a < N && z + b < N) plain[Math.floor((x + a) / B) + Math.floor((z + b) / B) * M] = 0;
+  }
+  for (let z = 0; z < M; z++) for (let x = 0; x < M; x++) if (plain[x + z * M]) {
+    const ring = [], fine = (a, b) => x + a >= 0 && z + b >= 0 && x + a < M && z + b < M && !plain[x + a + (z + b) * M];
+    for (const [ox, oz, dx, dz, a, b] of [[0, 0, 0, 1, -1, 0], [0, B, 1, 0, 0, 1], [B, B, 0, -1, 1, 0], [B, 0, -1, 0, 0, -1]]) for (let k = 0; k < (fine(a, b) ? B : 1); k++) ring.push(at(x * B + ox + dx * k, z * B + oz + dz * k));
+    if (ring.length === 4) { g.tri(ring[0], ring[1], ring[2]); g.tri(ring[0], ring[2], ring[3]); } else ring.forEach((v, i) => g.tri(at(x * B + B / 2, z * B + B / 2), v, ring[(i + 1) % ring.length]));
+  }
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     const i = x + z * N;
-    if (survey.comp[i] >= 0 || floor[i] === FLOOR.PATIO) continue;
-    const a = A[x + z * (N + 1)], b = A[x + 1 + z * (N + 1)], c = A[x + (z + 1) * (N + 1)], d = A[x + 1 + (z + 1) * (N + 1)];
-    g.tri(a, c, d); g.tri(a, d, b);
+    if (survey.comp[i] >= 0 || floor[i] === FLOOR.PATIO || plain[Math.floor(x / B) + Math.floor(z / B) * M]) continue;
+    g.tri(at(x, z), at(x, z + 1), at(x + 1, z + 1)); g.tri(at(x, z), at(x + 1, z + 1), at(x + 1, z));
   }
   // meadow beyond the fence, fading into the fog
   g.paint(grass.map(v => v * 0.8), LAYER.GRASS, 0);
@@ -32,9 +42,14 @@ export function buildGround(level, survey) {
   return g;
 }
 
-/** Instanced tufts on open grass, denser along edges; returns null when there is no grass. */
+const PLOT = 20;                 // cells per side of one culled chunk of grass
+/**
+ * Tufts on open grass, denser along edges, as one instanced mesh per 10 m plot. Every tuft shrinks away at its own
+ * distance (aFar), and the tufts of a plot are sorted by it, so setting the instance count drops exactly the hidden ones.
+ * Returns { meshes, update(cameraPosition, detail) }.
+ */
 export function buildGrass(level, survey, material, quality, rnd) {
-  const { struct, floor } = level, spots = [], perCell = quality === 'high' ? 1.9 : 0.8, block = new Uint8Array(N * N);
+  const { struct, floor } = level, high = quality === 'high', plots = new Map(), perCell = high ? 1.6 : 0.75, reach = high ? 34 : 24, block = new Uint8Array(N * N);
   for (const p of level.props) {
     const k = PROPS[p.type], half = (k.trunk ?? Math.max(k.w, k.d)) / 2;
     if (p.type === 'bush' || p.type === 'flowers') continue;
@@ -48,28 +63,44 @@ export function buildGrass(level, survey, material, quality, rnd) {
     if (!open(x, z) || block[x + z * N] || level.doors.some(d => d.exterior && Math.hypot((x + 0.5) * CELL - d.x, (z + 0.5) * CELL - d.z) < 1.1)) continue;
     const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => !open(x + a, z + b)).length;
     const clump = 0.5 + 0.5 * Math.sin(x * 0.7 + Math.sin(z * 0.5) * 2) * Math.cos(z * 0.6 - x * 0.2);
-    for (let n = perCell * (0.35 + clump * 0.9 + edge * 0.8); n > rnd(); n--) spots.push((x + rnd()) * CELL, (z + rnd()) * CELL, 0.5 + clump * 0.3 + edge * 0.2 + rnd() * 0.4);
+    const key = Math.floor(x / PLOT) + Math.floor(z / PLOT) * 100;
+    if (!plots.has(key)) plots.set(key, []);
+    for (let n = perCell * (0.35 + clump * 0.9 + edge * 0.8); n > rnd(); n--) plots.get(key).push([(x + rnd()) * CELL, (z + rnd()) * CELL, 0.5 + clump * 0.3 + edge * 0.2 + rnd() * 0.4]);
   }
-  const count = spots.length / 3;
-  if (!count) return null;
-  const g = new Geo(64), blades = quality === 'high' ? 4 : 3;
-  for (let i = 0; i < blades; i++) {              // unit tuft: curved blades, dark root to light tip, lit as if facing up
-    const a = i / blades * Math.PI * 2 + 0.4, r = 0.05, lean = 0.1 + (i % 2) * 0.07, h = 0.24 - (i % 3) * 0.05, w = 0.017;
+  const g = new Geo(64), blades = high ? 4 : 3;
+  for (let i = 0; i < blades; i++) {              // unit tuft: bent blades, dark root to light tip, lit as if facing up
+    const a = i / blades * Math.PI * 2 + 0.4, r = 0.05, lean = 0.1 + (i % 2) * 0.07, h = 0.24 - (i % 3) * 0.05, w = 0.018;
     const c = Math.cos(a), s = Math.sin(a), X = c * r, Z = s * r, at = (t, side, y, sway, col) => { g.paint(col, LAYER.FLAT, sway); return g.vert(X + c * lean * t + -s * w * side, y, Z + s * lean * t + c * w * side, c * 0.25, 1, s * 0.25, 0, 0); };
     const lo = [0.42, 0.5, 0.4], mid = [0.86, 0.95, 0.8], hi = [1.35, 1.35, 1.05];
-    const p = [at(0, 1, 0, 0, lo), at(0, -1, 0, 0, lo), at(0.35, 0.8, h * 0.6, 0.02, mid), at(0.35, -0.8, h * 0.6, 0.02, mid), at(1, 0, h, 0.05, hi)];
-    g.tri(p[0], p[1], p[2]); g.tri(p[1], p[3], p[2]); g.tri(p[2], p[3], p[4]);
+    const foot = high ? [at(0, 1, 0, 0, lo), at(0, -1, 0, 0, lo)] : [at(0, 0, 0, 0, lo)], bend = [1, -1].map(side => at(0.35, side * 0.9, h * 0.58, 0.02, mid)), tip = at(1, 0, h, 0.05, hi);
+    if (high) g.tri(foot[0], foot[1], bend[0]);
+    g.tri(foot.at(-1), bend[1], bend[0]); g.tri(bend[0], bend[1], tip);
   }
-  const mesh = new THREE.InstancedMesh(g.build(), material, count), m = mesh.instanceMatrix.array, col = new Float32Array(count * 3);
-  const green = rgb('#7fb35c'), straw = rgb('#b9b45e');
-  for (let i = 0; i < count; i++) {
-    const a = rnd() * 6.283, s = spots[i * 3 + 2], c = Math.cos(a) * s, q = Math.sin(a) * s, o = i * 16, k = rnd() ** 2 * 0.7, v = 0.8 + rnd() * 0.35;
-    m[o] = c; m[o + 2] = -q; m[o + 5] = s; m[o + 8] = q; m[o + 10] = c; m[o + 12] = spots[i * 3]; m[o + 14] = spots[i * 3 + 1]; m[o + 15] = 1;
-    for (let j = 0; j < 3; j++) col[i * 3 + j] = (green[j] + (straw[j] - green[j]) * k) * v;
-  }
-  mesh.instanceColor = new THREE.InstancedBufferAttribute(col, 3);
-  mesh.frustumCulled = false; mesh.receiveShadow = true;
-  return mesh;
+  const tuft = g.build(), green = rgb('#7fb35c'), straw = rgb('#b9b45e');
+  const patches = [...plots.entries()].filter(([, spots]) => spots.length).map(([key, spots]) => {
+    const count = spots.length, geometry = tuft.clone(), mesh = new THREE.InstancedMesh(geometry, material, count), m = mesh.instanceMatrix.array, col = new Float32Array(count * 3), far = new Float32Array(count);
+    spots.forEach(([x, z, s], i) => {
+      const a = rnd() * 6.283, c = Math.cos(a) * s, q = Math.sin(a) * s, o = i * 16, k = rnd() ** 2 * 0.7, v = 0.8 + rnd() * 0.35;
+      m[o] = c; m[o + 2] = -q; m[o + 5] = s; m[o + 8] = q; m[o + 10] = c; m[o + 12] = x; m[o + 14] = z; m[o + 15] = 1;
+      for (let j = 0; j < 3; j++) col[i * 3 + j] = (green[j] + (straw[j] - green[j]) * k) * v;
+      far[i] = reach * (1 - 0.75 * Math.sqrt(i / count));
+    });
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(col, 3);
+    geometry.setAttribute('aFar', new THREE.InstancedBufferAttribute(far, 1));
+    const x0 = key % 100 * PLOT * CELL, z0 = Math.floor(key / 100) * PLOT * CELL, half = PLOT * CELL / 2;
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(x0 + half, 0.1, z0 + half), half * 1.45);
+    return { mesh, x: x0 + half, z: z0 + half, half, count };
+  });
+  return {
+    meshes: patches.map(p => p.mesh),
+    update(cam, detail) {
+      for (const p of patches) {
+        const d = Math.hypot(Math.max(0, Math.abs(cam.x - p.x) - p.half), cam.y, Math.max(0, Math.abs(cam.z - p.z) - p.half));
+        p.mesh.count = Math.ceil(p.count * Math.min(detail, Math.max(0, (1 - d / reach) / 0.75) ** 2, 1));
+        p.mesh.visible = p.mesh.count > 0;
+      }
+    },
+  };
 }
 
 /** Water sheet geometry (or null) plus the stones, reeds and lilies around it. */
@@ -101,35 +132,46 @@ export function buildPond(g, level, rnd) {
   return water.build();
 }
 
-/** Picket fence. Boundary cells get their boards near the inner face so nothing can be hidden behind them. */
+/**
+ * Picket fence. Boundary cells get their boards near the inner face so nothing can be hidden behind them; nobody ever
+ * sees those from outside, so they have no backs.
+ */
 export function buildFence(g, level, rnd) {
-  const { struct } = level, is = (x, z) => x >= 0 && z >= 0 && x < N && z < N && struct[x + z * N] === S.FENCE, spawn = level.seekerSpawn;
-  const wood = ['#94735b', '#8a6a55', '#9c7a60', '#8f7159'], gate = gatePlace(level);
+  const { struct } = level, is = (x, z) => x >= 0 && z >= 0 && x < N && z < N && struct[x + z * N] === S.FENCE;
+  const wood = ['#94735b', '#8a6a55', '#9c7a60', '#8f7159'], gate = gatePlace(level), gone = (x, z) => gate && Math.hypot((x + 0.5) * CELL - gate.x, (z + 0.5) * CELL - gate.z) < 1.3;
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!is(x, z)) continue;
     const alongX = is(x - 1, z) || is(x + 1, z), alongZ = is(x, z - 1) || is(x, z + 1), X = (x + 0.5) * CELL, Z = (z + 0.5) * CELL;
     const ox = x === 0 ? 0.12 : x === N - 1 ? -0.12 : 0, oz = z === 0 ? 0.12 : z === N - 1 ? -0.12 : 0;
-    if (gate && Math.hypot(X - gate.x, Z - gate.z) < 1.3) continue;
+    if (gone(x, z)) continue;
     const corner = alongX && alongZ || !(alongX || alongZ);
     if (corner || (x + z) % 5 === 0) {
-      g.paint('#765844', LAYER.GRAIN); g.box(X + ox, 0, Z + oz, 0.17, FENCE_H + 0.12, 0.17, 0.02);
-      g.paint('#e0b080'); g.box(X + ox, FENCE_H + 0.1, Z + oz, 0.23, 0.06, 0.23, 0.02); g.ball(X + ox, FENCE_H + 0.2, Z + oz, 0.07, 0.07, 0.07, 8);
+      g.paint('#765844', LAYER.GRAIN); g.box(X + ox, 0, Z + oz, 0.17, FENCE_H + 0.12, 0.17, 0, 'bt');
+      g.paint('#e0b080'); g.box(X + ox, FENCE_H + 0.1, Z + oz, 0.23, 0.06, 0.23, 0); g.ball(X + ox, FENCE_H + 0.2, Z + oz, 0.07, 0.07, 0.07, 8);
     }
     for (const dir of [alongX && 'x', alongZ && 'z']) if (dir) {
-      const inner = dir === 'x' ? oz || 0.01 : ox || 0.01, s = Math.sign(inner);
+      const inner = dir === 'x' ? oz || 0.01 : ox || 0.01, s = Math.sign(inner), open = Math.abs(inner) < 0.1, along = dir === 'x' ? x : z;
       g.at(X + (dir === 'x' ? 0 : ox), 0, Z + (dir === 'x' ? oz : 0), { ry: dir === 'x' ? (s > 0 ? 0 : Math.PI) : (s > 0 ? Math.PI / 2 : -Math.PI / 2) }, () => {
         for (const t of [-0.125, 0.125]) {
-          const h = FENCE_H - 0.06 + rnd() * 0.08, w = 0.215;
-          g.paint(wood[Math.floor(rnd() * 4)], LAYER.GRAIN); g.box(t, 0.06, 0.02, w, h - 0.12, 0.035, 0);
-          const y = h - 0.062, a = [t - w / 2, y, 0.0375], b = [t + w / 2, y, 0.0375], c = [t, y + 0.11, 0.0375], B = p => [p[0], p[1], 0.0025];      // pointed top
-          for (const [p, q, r, nz] of [[a, b, c, 1], [B(b), B(a), B(c), -1]]) g.tri(g.vert(...p, 0, 0, nz, p[0], p[1]), g.vert(...q, 0, 0, nz, q[0], q[1]), g.vert(...r, 0, 0, nz, r[0], r[1]));
-          g.quad(b, B(b), B(c), c); g.quad(B(a), a, c, B(c));
+          const h = FENCE_H - 0.06 + rnd() * 0.08, w = g.simple ? 0.238 : 0.215;
+          const u = rnd(), y = h - 0.062, side = [[t - w / 2, 0.06], [t + w / 2, 0.06], [t + w / 2, y], [t, y + 0.11], [t - w / 2, y]];       // outline, pointed at the top
+          g.paint(wood[Math.floor(rnd() * 4)], LAYER.GRAIN);
+          for (const nz of open ? [1, -1] : [1]) {
+            const v = side.map(p => g.vert(p[0], p[1], nz > 0 ? 0.0375 : 0.0025, 0, 0, nz, p[0] + u, p[1]));
+            for (let k = 1; k < 4; k++) g.tri(v[0], v[nz > 0 ? k : k + 1], v[nz > 0 ? k + 1 : k]);
+          }
+          if (!g.simple) for (const k of [1, 2, 3, 4]) { const [p, q] = [side[k], side[(k + 1) % 5]]; g.quad([...p, 0.0375], [...p, 0.0025], [...q, 0.0025], [...q, 0.0375]); }
         }
-        g.paint('#765844', LAYER.GRAIN); for (const y of [0.42, 1.45]) g.box(0, y, 0.06, 0.5, 0.1, 0.045, 0);
+        // rails are nailed on in lengths of up to 2 m
+        const next = k => { const at = dir === 'x' ? [k, z] : [x, k]; return is(...at) && !gone(...at); }, run = 4, first = along % run === 0 || !next(along - 1);
+        let len = 1;
+        while ((along + len) % run && next(along + len)) len++;
+        const flip = (dir === 'x') === (s > 0) ? 1 : -1;
+        g.paint('#765844', LAYER.GRAIN); if (first) for (const y of [0.42, 1.45]) g.box(flip * (len - 1) * CELL / 2, y, 0.06, len * CELL, 0.1, 0.045, 0, open ? '' : 'f');
       });
     }
   }
-  if (gate) buildGate(g, gate, spawn);
+  if (gate) buildGate(g, gate);
 }
 /** The gate sits in the boundary fence at the point closest to where Sahur starts. */
 function gatePlace(level) {
@@ -142,7 +184,7 @@ function buildGate(g, p) {
   g.at(p.x + p.nx * 0.05, 0, p.z + p.nz * 0.05, { ry: Math.atan2(p.nx, p.nz) }, () => {       // local +z = into the yard
     g.paint('#8f8797', LAYER.BRICK);
     for (const s of [-1, 1]) {
-      g.paint('#a98f86', LAYER.BRICK); g.box(s * 1.35, 0, 0, 0.42, 2.45, 0.42, 0.03);
+      g.paint('#a98f86', LAYER.BRICK); g.box(s * 1.35, 0, 0, 0.42, 2.45, 0.42, 0.03, 'bt');
       g.paint('#e6cfae'); g.box(s * 1.35, 2.43, 0, 0.54, 0.1, 0.54, 0.02); g.ball(s * 1.35, 2.66, 0, 0.16, 0.16, 0.16, 12);
     }
     for (const s of [-1, 1]) for (let i = 0; i < 5; i++) {
@@ -183,8 +225,8 @@ function patch(g, o, u, v, n, nu, nv) {
 export function hedgeSide(g, x, z, dx, dz, rnd) {
   const X = x * CELL, Z = z * CELL, C = CELL, H = HEDGE_H;
   const [o, u] = dx > 0 ? [[X + C, 0, Z + C], [0, 0, -C]] : dx < 0 ? [[X, 0, Z], [0, 0, C]] : dz > 0 ? [[X, 0, Z + C], [C, 0, 0]] : [[X + C, 0, Z], [-C, 0, 0]];
-  patch(g, o, u, [0, H, 0], [dx, 0, dz], 2, 5);
-  for (let k = 0; k < 5; k++) {
+  patch(g, o, u, [0, H, 0], [dx, 0, dz], g.simple ? 1 : 2, g.simple ? 3 : 5);
+  for (let k = 0; k < (g.simple ? 3 : 5); k++) {
     const t = rnd(), y = 0.15 + rnd() * (H - 0.15), p = place(o[0] + u[0] * t, y, o[2] + u[2] * t, dx, 0, dz);
     g.paint(shade(y / H * 0.8 + rnd() * 0.3), LAYER.FLAT, 0.02); g.leaf(...p, dx, 0.4, dz, 0.11 + rnd() * 0.06, rnd);
   }
@@ -194,9 +236,9 @@ export function buildHedges(g, level, damage, rnd) {
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!is(x, z)) continue;
     g.tag = damage.tag(damage.at[x + z * N]);
-    patch(g, [x * CELL, HEDGE_H, (z + 1) * CELL], [CELL, 0, 0], [0, 0, -CELL], [0, 1, 0], 2, 2);
+    patch(g, [x * CELL, HEDGE_H, (z + 1) * CELL], [CELL, 0, 0], [0, 0, -CELL], [0, 1, 0], g.simple ? 1 : 2, g.simple ? 1 : 2);
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!is(x + dx, z + dz)) hedgeSide(g, x, z, dx, dz, rnd);
-    for (let k = 0; k < 4; k++) { g.paint(HI.map(c => c * (0.8 + rnd() * 0.4)), LAYER.FLAT, 0.025); g.leaf((x + rnd()) * CELL, HEDGE_H - 0.01, (z + rnd()) * CELL, rnd() - 0.5, 1, rnd() - 0.5, 0.11 + rnd() * 0.06, rnd); }
+    for (let k = 0; k < (g.simple ? 2 : 4); k++) { g.paint(HI.map(c => c * (0.8 + rnd() * 0.4)), LAYER.FLAT, 0.025); g.leaf((x + rnd()) * CELL, HEDGE_H - 0.01, (z + rnd()) * CELL, rnd() - 0.5, 1, rnd() - 0.5, 0.11 + rnd() * 0.06, rnd); }
   }
   g.tag = 0;
 }

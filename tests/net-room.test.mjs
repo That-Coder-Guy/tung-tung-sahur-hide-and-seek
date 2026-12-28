@@ -14,7 +14,8 @@ const BAD = { latency: [80, 250], drop: 0.1 };      // the network most tests ru
 
 /** One player: a tab of the mock network plus its Session, with everything the tests want to look at. */
 class Player {
-  constructor(net, name, { id, SimClass = FakeSim, code = 'TEST', gameSeed = 7 } = {}) {
+  constructor(net, name, { id, SimClass = FakeSim, gameSeed = 7, ...rest } = {}) {
+    const code = 'code' in rest ? rest.code : 'TEST';          // undefined opens a new game under a random code
     this.net = net.client(id);
     this.id = this.net.peerId;
     this.visible = true;
@@ -82,13 +83,13 @@ test('room codes are validated and canonical', async () => {
 
 test('detectBackend prefers whatever answers, never throws', async () => {
   const answer = (body, ok = true) => async () => ({ ok, json: async () => body });
-  const never = () => new Promise(() => {});
+  const never = () => assert.fail('must not ask for a server');
   const room = {};
   assert.deepEqual(await detectBackend({ win: {}, fetchFn: answer({ tung: 1 }) }), { kind: 'ws' });
   assert.deepEqual(await detectBackend({ win: {}, fetchFn: answer({}, false) }), { kind: 'none' });
   assert.deepEqual(await detectBackend({ win: {}, fetchFn: () => { throw new Error('CSP'); } }), { kind: 'none' });
   assert.deepEqual(await detectBackend({ win: { claude: { use: async () => null } }, fetchFn: answer({ tung: 1 }) }), { kind: 'ws' });
-  assert.deepEqual(await detectBackend({ win: { claude: { use: never } }, fetchFn: answer({ tung: 1 }) }), { kind: 'ws' });
+  assert.deepEqual(await detectBackend({ win: { origin: 'null', claude: { use: async () => null } }, fetchFn: never }), { kind: 'none' });
   assert.equal((await detectBackend({ win: { claude: { use: async () => room } }, fetchFn: never })).room, room);
   assert.deepEqual(await detectBackend({ win: { claude: { use: async () => { throw new Error('no'); } } }, fetchFn: answer('x', false) }), { kind: 'none' });
 });
@@ -162,7 +163,7 @@ test('solo: the game runs in the page, actions apply at once', async () => {
 test('the first peer founds a game after listening, with evenly spaced snapshots and no latency for itself', async () => {
   const { clock, players: [a] } = setup(1);
   const took = await clock.until(() => a.isHost, 3000, 'founding');
-  assert.ok(took >= 1200 && took < 1500, `founded after ${took} ms`);
+  assert.ok(took >= 2200 && took < 2500, `founded after ${took} ms`);
   await clock.run(3000);
   a.gaps = [];
   await clock.run(3000);
@@ -225,6 +226,24 @@ test('a split brain (partition) heals to one host, and both halves keep playing'
   assert.ok(together(players));
 });
 
+test('a newcomer who hears nobody at first and opens a second game never replaces the running one', async () => {
+  const { clock, net, players } = setup(2, { drop: 0 });
+  await clock.until(() => together(players), 6000);
+  const old = host(players);
+  old.act();
+  net.partition((from, to) => (from === 'a000') !== (to === 'a000'));
+  const late = new Player(net, 'Late', { id: 'a000' });          // the smallest id would win a coin toss
+  await clock.until(() => late.isHost, 4000, 'the second game');
+  net.partition(null);
+  players.push(late);
+  await clock.until(() => together(players), 3000, 'one game');
+  assert.ok(old.isHost && !old.log.some(([type]) => type === 'migrate'));
+  assertExact([old]);
+  // a new game under a random code has nobody to wait for
+  const quick = new Player(net, 'Quick', { code: undefined });
+  assert.ok(await clock.until(() => quick.isHost, 3000, 'a quick start') < 700);
+});
+
 test('host crashes, twice in a row, under constant actions: the game goes on and nothing is lost or doubled', async () => {
   for (const seed of [1, 2, 3, 4, 5]) {
     const { clock, players } = setup(4, { seed });
@@ -245,7 +264,7 @@ test('host crashes, twice in a row, under constant actions: the game goes on and
       while (!host(players)) { await play(33); took += 33; assert.ok(took < 5000, 'no new host'); }
       assert.ok(host(players).S.t > t - 600, 'continues where it stopped');
       assert.ok(host(players).S.term > term);
-      await play(round ? 9000 : 400);           // the second host dies right after taking over
+      await play(round ? 12000 : 400);          // the second host dies right after taking over
     }
     await clock.run(2000);
     assert.ok(together(players), 'the two survivors play on without the crashed players');
@@ -261,7 +280,7 @@ test('three crashes at once, only the last in line survives', async () => {
   await clock.until(() => together(players), 6000);
   const last = players.filter(p => !p.isHost).sort((a, b) => b.room.joinedAt - a.room.joinedAt || (a.id < b.id ? 1 : -1))[0];
   for (const p of players) if (p !== last) p.crash();
-  const took = await clock.until(() => last.isHost, 6500, 'the survivor to host');
+  const took = await clock.until(() => last.isHost, 9000, 'the survivor to host');
   assert.ok(took > 2000);
   await clock.until(() => last.S.players.length === 1, 9000, 'crashed players to leave');
 });
@@ -315,7 +334,7 @@ test('a frozen host page wakes up, notices its successor and follows', async () 
   await clock.until(() => together(players), 6000);
   const old = host(players);
   old.net.freeze();
-  await clock.until(() => players.some(p => p !== old && p.isHost), 5000, 'takeover');
+  await clock.until(() => players.some(p => p !== old && p.isHost), 7000, 'takeover');
   await clock.run(4000);
   old.net.thaw();
   await clock.until(() => together(players), 3000, 'the old host to step down');
@@ -424,8 +443,8 @@ test('garbage from a hostile peer cannot crash or stop a game', async () => {
   // even a well-formed false claim only holds as long as it keeps coming
   await Promise.all([room.presence({ j: 1, vis: true, c: null, h: { term: 50, s: good } }), clock.run(1000)]);
   assert.ok(!players.some(p => p.isHost));
-  const took = await clock.until(() => oneHost(players), 6000, 'the game to resume');
-  assert.ok(took < 4000);
+  const took = await clock.until(() => oneHost(players), 8000, 'the game to resume');
+  assert.ok(took < 6500);
   evil.crash();
   await clock.until(() => together(players), 10000, 'the troublemaker to be gone');
 });
@@ -482,7 +501,7 @@ test('open games are listed with live numbers and vanish when they end', async (
   host(players).session.action('start');
   await clock.until(() => list[0].phase === 'hiding', 4000, 'the phase');
   host(players).crash();
-  await clock.until(() => list.length === 2 && list.find(g => g.code === 'TEST')?.players === 1, 15000, 'the successor');
+  await clock.until(() => list.length === 2 && list.find(g => g.code === 'TEST')?.players === 1, 20000, 'the successor');
   other.session.leave();
   await clock.until(() => list.length === 1, 8000, 'the end of the other game');
   stop();
@@ -545,7 +564,7 @@ async function realGame(phase, settings = {}) {
 for (const phase of ['lobby', 'hiding', 'seeking', 'results']) {
   test(`real rules: the host crashes during ${phase}`, async () => {
     const { clock, players } = await realGame(phase);
-    await clock.run(500);
+    await clock.run(3500);           // right after a phase change everybody is more patient, see ROOM.buildMs
     const old = host(players), before = alive(players).find(p => p !== old).S;
     old.crash();
     await clock.until(() => host(players), 5000, 'a new host');
@@ -557,7 +576,7 @@ for (const phase of ['lobby', 'hiding', 'seeking', 'results']) {
       assert.deepEqual([p.name, p.role, p.color, p.seeks], [was.name, was.role, was.color, was.seeks]);
       assert.ok(p.score >= was.score);
     }
-    await clock.until(() => players.every(p => p.dead || (p.S.term === after.term && !p.S.players.some(q => q.id === old.id))), 9000, 'the crashed player to be removed');
+    await clock.until(() => players.every(p => p.dead || (p.S.term === after.term && !p.S.players.some(q => q.id === old.id))), 14000, 'the crashed player to be removed');
     const next = { lobby: 'hiding', hiding: 'seeking', seeking: 'results', results: 'hiding' }[phase];
     if (phase === 'lobby') alive(players).find(p => p.id === p.S.leaderId).session.action('start');       // the leader moved on, too
     await clock.until(() => alive(players).every(p => p.S.phase === next), 70000, next);
@@ -567,7 +586,7 @@ for (const phase of ['lobby', 'hiding', 'seeking', 'results']) {
 
 test('real rules: two hosts in a row crash while seeking, and the seeking player crashes', async () => {
   const a = await realGame('seeking');
-  for (let i = 0; i < 2; i++) { host(a.players).crash(); await a.clock.until(() => host(a.players), 6000, 'a new host'); }
+  for (let i = 0; i < 2; i++) { host(a.players).crash(); await a.clock.until(() => host(a.players), 8000, 'a new host'); }
   const [last] = alive(a.players);
   assert.equal(last.S.phase, 'seeking');
   await a.clock.until(() => last.S.phase === 'results', 70000, 'the round to end');
@@ -576,6 +595,35 @@ test('real rules: two hosts in a row crash while seeking, and the seeking player
   const seeker = b.players.find(p => p.id === p.S.seekerId);
   assert.ok(seeker);
   seeker.crash();
-  await b.clock.until(() => alive(b.players).every(p => p.S.phase === 'results'), 12000, 'the round to end');
+  await b.clock.until(() => alive(b.players).every(p => p.S.phase === 'results'), 15000, 'the round to end');
   assert.deepEqual([alive(b.players)[0].S.results.reason, alive(b.players)[0].S.results.winner], ['seeker_left', 'hiders']);
+});
+
+test('real rules: a short absence costs nothing, a missing seeker ends the round, and whoever returns has their score', async () => {
+  const { clock, players } = await realGame('seeking', { seekerMode: 'rotate', bots: 0, rounds: 3 });
+  const seekerOf = p => players.find(q => q.id === p.S.seekerId), row = (p, id) => p.S.players.find(q => q.id === id);
+  const first = seekerOf(players[0]), [hider, other] = players.filter(p => p !== first);
+  await clock.run(3000);
+  hider.net.setOnline(false);
+  await clock.run(6000);
+  hider.net.setOnline(true);
+  await clock.run(3000);
+  assert.ok(together(players));
+  for (const p of players) assert.deepEqual([row(p, hider.id).role, row(p, hider.id).status], ['hider', 'alive'], 'six seconds offline');
+
+  // A phone that switched to another app: still listed in the room, but silent. First the seeker who is also the host.
+  assert.ok(first.isHost);
+  for (const [round, seeker] of [[1, first], [2, null]]) {
+    const gone = seeker ?? seekerOf(other), watcher = gone === other ? hider : other;
+    if (round === 2) assert.ok(!gone.isHost, 'and now a seeker who is not');
+    const { score, seeks } = row(watcher, gone.id);
+    gone.net.freeze();
+    const took = await clock.until(() => watcher.S.phase === 'results', 13000, `round ${round} to end`);
+    assert.ok(took > 7000, `ended after ${took} ms`);
+    assert.equal(watcher.S.results.reason, 'seeker_left');
+    gone.net.thaw();
+    await clock.until(() => together(players), 4000, 'the seeker to be back');
+    assert.deepEqual([row(watcher, gone.id).score >= score, row(watcher, gone.id).seeks], [true, seeks]);
+    if (round === 1) await clock.until(() => players.every(p => p.S.round === 2 && p.S.phase === 'seeking'), 40000, 'round 2');
+  }
 });

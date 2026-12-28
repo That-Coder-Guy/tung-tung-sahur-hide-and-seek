@@ -1,0 +1,403 @@
+// Online play, end to end: several real clients in Chromium, moved through the real input object, against the real server
+// or a mock of claude.ai's `room` with latency and loss. Not part of `npm test`, because it needs Playwright:
+//   NODE_PATH=<where playwright is installed> node tests/e2e/online.cjs [scenario ...]
+// Scenarios (each well under a minute, all of them if none is named): see the headings below. Environment: PORT (default
+// 3924), SHOTS=<folder> to also save screenshots.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { ROOT, sleep, until, serveArtifact, spawnGameServer, openBrowser, openClient, openCrowd, look, inGame, see, act, press, fly, photo } = require('./harness.cjs');
+
+const PORT = Number(process.env.PORT ?? 3924), BAD_ROOM = { latency: [80, 250], drop: 0.05 };
+const started = Date.now();
+const log = (...text) => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(6)}  `, ...text);
+const shot = (page, name) => (process.env.SHOTS ? photo(page, path.join(process.env.SHOTS, `${name}.png`)) : null);
+
+// ---- steps shared by the scenarios --------------------------------------------------------
+
+async function create(page) {
+  await page.game.click('#btn-create:enabled', { timeout: 10000 });
+  return (await inGame(page)).code;
+}
+async function joinByCode(page, code) {
+  await page.game.fill('#code', code);
+  await page.game.click('#btn-join:enabled', { timeout: 10000 });
+  return inGame(page);
+}
+/** The leader sets the rules and starts; resolves when everybody has the new house on screen. */
+async function begin(pages, leader, settings) {
+  await act(leader, 'settings', { hideSec: 10, seekSec: 60, bots: 0, ...settings });
+  await see(leader, v => v.phase === 'lobby', 3000, 'the lobby');
+  await sleep(400);
+  await leader.game.click('#btn-start');
+  return Promise.all(pages.map(p => see(p, v => v.phase === 'hiding' && v.level === v.seed && v.screen === 'game', 15000, 'the round to start')));
+}
+/** Waits until all pages (and `truth`, the host's own array) agree on everything that is broken, in state and in collision world. */
+async function agree(pages, truth, what) {
+  let views;
+  await until(async () => {
+    views = await Promise.all(pages.map(look));
+    const [a] = views;
+    return views.every(v => v.damage === a.damage && v.world === a.damage && v.doors === a.doors && v.snapDoors === a.snapDoors && v.seed === a.seed && v.level === a.seed)
+      && (!truth || truth() === a.damage);
+  }, 6000, `everybody to agree on ${what}`).catch(err => { log(views.map(v => [v.seed, v.level, v.damage.replace(/0/g, '').length, v.world.replace(/0/g, '').length, v.doors, v.snapDoors].join(' '))); throw err; });
+  const broken = [...views[0].damage].filter(d => d === '2').length;
+  log(`${what}: ${pages.length} pages agree, ${broken} of ${views[0].damage.length} pieces broken, doors ${views[0].doors}`);
+  return broken;
+}
+const noErrors = pages => { for (const p of pages) assert.deepEqual(p.errors, [], `${p.name} reported errors`); };
+const by = (v, id) => v.players.find(p => p.id === id);
+
+/** Runs fn(sim) inside the page that hosts a room, for things that would take too long to play out. */
+const rules = (host, fn) => host.game.evaluate(`(${fn})(window.__tung.session.transport.runner.sim)`);
+const endPhase = host => rules(host, sim => { sim.phaseEnd = sim.t + 200; });
+/** Exactly one of the pages hosts and all follow it. @returns [page, what it sees] */
+const oneHost = (pages, ms = 15000) => until(async () => {
+  const views = await Promise.all(pages.map(look)), hosts = views.filter(v => v.host && v.status === 'online');
+  return hosts.length === 1 && views.every(v => v.term === hosts[0].term && v.status === 'online') && [pages[views.indexOf(hosts[0])], hosts[0]];
+}, ms, 'one host');
+/** The page of the player who may start, once all pages are in one game. It may take a while if that was somebody who has just vanished. */
+async function leaderOf(pages) {
+  await oneHost(pages);
+  return until(async () => {
+    for (const p of pages) if (await p.game.evaluate(() => window.__tung.session.snapshot.leaderId === window.__tung.session.selfId)) return p;
+  }, 15000, 'a leader who is still here');
+}
+/** Nobody may come near the limits of the presence API. */
+async function budget(pages) {
+  for (const p of pages) {
+    const { largest, perSecond, rejected } = await p.game.evaluate(() => window.__mockRoom.stats);
+    const hosting = await p.game.evaluate(() => window.pilot.hosting);
+    log(`${p.name}: presence at most ${largest} bytes, ${perSecond} calls a second, ${rejected} rejected${hosting && `; hosted from + to -:${hosting}`}`);
+    assert.ok(largest < 4096 && perSecond < 30 && rejected === 0);
+  }
+}
+
+// ---- scenarios ----------------------------------------------------------------------------
+
+const scenarios = {
+  /** Server: create, join by code, list and link, a round with movement, a catch, a slam, a late joiner, a reload. */
+  async 'ws-round'({ context }) {
+    const { startServer } = await import(path.join(ROOT, 'server/server.js'));
+    const server = await startServer({ port: PORT }), url = `http://localhost:${PORT}`;
+    try {
+      const [ann, ben, cat] = await Promise.all(['Ann', 'Ben', 'Cat'].map(name => openClient(context, url, { name })));
+      const code = await create(ann);
+      await joinByCode(ben, code.toLowerCase());
+      await cat.click('#rooms button:has-text("Ann")', { timeout: 6000 });
+      await inGame(cat);
+      const { sim } = server.rooms.get(code).runner, truth = () => sim.world.damage.join('');
+      log(`game ${code}: created, joined by code and from the list`);
+      let views = await begin([ann, ben, cat], ann, { bots: 1 });
+      assert.deepEqual(views[0].players.filter(p => !p.bot).map(p => p.name), ['Ann', 'Ben', 'Cat']);
+      const role = views.map(v => v.me.role), seeker = [ann, ben, cat][role.indexOf('seeker')], [h1, h2] = [ann, ben, cat].filter(p => p !== seeker);
+      for (const p of [h1, h2]) await fly(p, 'wander');
+      sim.phaseEnd = sim.t + 200;
+      await fly(seeker, 'chase');
+      await see(seeker, v => v.phase === 'seeking', 14000, 'seeking');
+      const caught = await see(seeker, v => v.players.some(p => p.status === 'caught'), 40000, 'a catch by the bat');
+      log(`caught ${caught.players.find(p => p.status === 'caught').name} after ${(60 - caught.left / 1000).toFixed(1)} s, walked ${caught.walked.toFixed(0)} m`);
+      await fly(seeker, 'idle');
+      sim.seeker.ult = 1;                                        // the charge takes 75 s, longer than this test
+      await see(seeker, v => v.me.ult === 1, 2000, 'the charge');
+      await sleep(400);
+      await press(seeker, 'slam');
+      await see(seeker, v => v.damage.includes('2'), 4000, 'the slam');
+      await sleep(1500);
+      const broken = await agree([seeker, h1, h2], truth, 'slam');
+      assert.ok(broken > 5);
+
+      const dan = await openClient(context, url, { name: 'Dan', hash: `#${code.toLowerCase()}` });
+      await dan.waitForSelector('#btn-join:enabled');
+      log('link opened');
+      assert.match(await dan.textContent('#net-note'), new RegExp(`invited to game ${code}`));
+      await dan.click('#btn-join');
+      views = await see(dan, v => v.screen === 'game' && v.level === v.seed, 15000, 'the running round');
+      assert.equal(views.me.status, 'spectating');
+      await agree([seeker, h1, h2, dan], truth, 'late join by link');
+      await shot(dan, 'ws-late-join');
+
+      const runner = h1, before = await look(runner);
+      await runner.reload();
+      log('reloaded');
+      await runner.click('#btn-join:enabled', { timeout: 15000 });
+      const after = await see(runner, v => v.screen === 'game' && v.level === v.seed, 15000, 'to be back after a reload');
+      assert.deepEqual([after.id, after.me.role, after.me.status], [before.id, before.me.role, before.me.status], 'same player after a reload');
+      assert.ok(after.me.score >= before.me.score);
+      await agree([seeker, h1, h2, dan], truth, 'reload');
+      sim.phaseEnd = sim.t + 500;
+      const scores = await Promise.all([seeker, h1, h2, dan].map(p => see(p, v => v.phase === 'results', 5000, 'the results')));
+      for (const v of scores) assert.deepEqual(v.players.map(p => [p.name, p.score]), scores[0].players.map(p => [p.name, p.score]));
+      log('results:', scores[0].players.map(p => `${p.name} ${p.score}`).join(', '));
+      noErrors([ann, ben, cat, dan]);
+    } finally { await server.close(); }
+  },
+
+  /** Server: the seeker's page is reloaded, then closed in mid-round, then the server restarts. */
+  async 'ws-absent'({ context }) {
+    let server = await spawnGameServer(PORT);
+    try {
+      const all = await Promise.all(['Ann', 'Ben', 'Cat'].map(name => openClient(context, server.url, { name })));
+      const code = await create(all[0]);
+      await Promise.all(all.slice(1).map(p => joinByCode(p, code)));
+      const views = await begin(all, all[0]), i = views.findIndex(v => v.me.role === 'seeker'), seeker = all[i], rest = all.filter(p => p !== seeker);
+      await see(seeker, v => v.phase === 'seeking', 14000, 'seeking');
+      for (const p of rest) await fly(p, 'wander');
+      const reload = Date.now();
+      await seeker.reload();
+      await seeker.click('#btn-join:enabled');
+      const back = await inGame(seeker), away = Date.now() - reload;
+      log(`the seeker reloaded the page: back after ${(away / 1000).toFixed(1)} s as ${back.me.role}`);
+      if (away > 7000) {                                         // the round does not wait longer than 8 s: a slow computer cannot show this
+        log('that was too slow for the rest of this scenario');
+        return;
+      }
+      assert.deepEqual([back.id, back.me.role, back.phase], [views[i].id, 'seeker', 'seeking']);
+      await seeker.close();
+      const from = Date.now(), over = await Promise.all(rest.map(p => see(p, v => v.phase === 'results', 12000, 'the round to end')));
+      log(`the seeker closed the tab: round over after ${((Date.now() - from) / 1000).toFixed(1)} s, ${over[0].results.reason}`);
+      for (const v of over) assert.deepEqual([v.results.reason, v.results.winner, v.players.length], ['seeker_left', 'hiders', 2]);
+      noErrors(rest);
+      const restart = Date.now(), text = await server.stop();
+      assert.doesNotMatch(text, /failed|Error/);
+      await see(rest[0], v => v.status === 'reconnecting', 3000, 'to notice');
+      server = await spawnGameServer(PORT);
+      const again = await Promise.all(rest.map(p => see(p, v => v.status === 'online' && v.phase === 'lobby' && v.screen === 'lobby', 12000, 'the lobby of the new server')));
+      await see(rest[0], v => v.players.filter(p => !p.bot).length === 2, 6000, 'both to be there');
+      log(`server restarted: both back in lobby ${again[0].code} after ${((Date.now() - restart) / 1000).toFixed(1)} s`);
+    } finally { await server.stop(); }
+  },
+
+  /** Room: two tabs open the same code at the same moment, one joins from the list; a round with catch, slam and a late joiner. */
+  async 'room-round'({ context }) {
+    const web = await serveArtifact(PORT);
+    try {
+      const [ann, ben, cat, dan] = await Promise.all(['Ann', 'Ben', 'Cat', 'Dan'].map(name => openClient(context, web.url, { name, room: BAD_ROOM })));
+      await Promise.all([ann, ben].map(p => joinByCode(p, 'dusk')));
+      const [host] = await oneHost([ann, ben]);
+      log(`founded at once: one host (${host.name})`);
+      await cat.game.click('#rooms button', { timeout: 6000 });
+      const three = [ann, ben, cat];
+      await inGame(cat);
+      const leader = await leaderOf(three);
+      const views = await begin(three, leader, { bots: 1 }), seeker = three[views.findIndex(v => v.me.role === 'seeker')], hiders = three.filter(p => p !== seeker);
+      await endPhase((await oneHost(three))[0]);
+      for (const p of hiders) await fly(p, 'wander');
+      await fly(seeker, 'chase');
+      await see(seeker, v => v.players.some(p => p.status === 'caught'), 45000, 'a catch by the bat');
+      await fly(seeker, 'idle');
+      await rules((await oneHost(three))[0], sim => { sim.seeker.ult = 1; });
+      await see(seeker, v => v.me.ult === 1, 2000, 'the charge');
+      await sleep(500);
+      await press(seeker, 'slam');
+      await see(seeker, v => v.damage.includes('2'), 5000, 'the slam');
+      await sleep(1500);
+      assert.ok(await agree(three, null, 'slam') > 5);
+      await joinByCode(dan, 'DUSK');
+      const late = await see(dan, v => v.screen === 'game' && v.level === v.seed, 15000, 'the running round');
+      assert.equal(late.me.status, 'spectating');
+      await agree([...three, dan], null, 'late join');
+      await shot(seeker, 'room-seeker');
+      noErrors([...three, dan]);
+      await budget([...three, dan]);
+    } finally { web.close(); }
+  },
+
+  /** Room: whoever hosts goes away, in every phase, by closing the tab or leaving politely. Nothing of the game may get lost. */
+  async 'room-hosts-leave'({ context }) {
+    const web = await serveArtifact(PORT);
+    try {
+      let all = await Promise.all(['Ann', 'Ben', 'Cat', 'Dan', 'Eve'].map(name => openClient(context, web.url, { name, room: BAD_ROOM })));
+      await joinByCode(all[0], 'dawn');
+      await Promise.all(all.slice(1).map(p => joinByCode(p, 'dawn')));
+      await see(all[4], v => v.players.filter(p => !p.bot).length === 5, 20000, 'five players');
+
+      const loseHost = async (phase, politely) => {
+        const [host, was] = await oneHost(all), rest = all.filter(p => p !== host), from = Date.now();
+        if (politely) await host.game.evaluate(() => window.__tung.leave()); else await host.close();
+        const [next, now] = await oneHost(rest);
+        const views = await Promise.all(rest.map(p => see(p, v => v.term === now.term && v.status === 'online', 4000, 'to follow the new host')));
+        log(`${phase}: ${host.name} ${politely ? 'left' : 'closed the tab'}, ${next.name} hosts after ${((Date.now() - from) / 1000).toFixed(1)} s`);
+        for (const v of views) {
+          assert.deepEqual([v.phase, v.round, v.seed, v.seeker], [was.phase, was.round, was.seed, was.seeker]);
+          assert.ok(v.me, 'still in the game');
+          for (const p of v.players) {
+            const before = by(was, p.id);
+            assert.deepEqual([p.role, p.name, p.seeks], [before.role, before.name, before.seeks]);
+            assert.ok(p.score >= before.score && p.ult >= before.ult - 0.02, `${p.name}: score ${before.score} -> ${p.score}, charge ${before.ult} -> ${p.ult}`);
+          }
+          [...was.damage].forEach((d, i) => assert.ok(v.damage[i] >= d, `piece ${i} mended itself`));
+          assert.ok(Math.abs(v.t + v.left - was.t - was.left) < 50 || !was.left, 'the round ends when it was going to');
+        }
+        all = rest;
+        await agree(all, null, phase);
+        return views[0];
+      };
+
+      await loseHost('lobby');
+      const leader = await leaderOf(all);
+      await begin(all, leader, { bots: 2, seekerMode: 'bot' });
+      for (const p of all) await fly(p, 'wander');
+      await loseHost('hiding', true);
+      let [host] = await oneHost(all);
+      await endPhase(host);
+      await see(host, v => v.phase === 'seeking', 4000, 'seeking');
+      await rules(host, sim => { sim.seeker.ult = 1; sim.act(sim.seeker, [0, 'slam']); });
+      await see(host, v => v.damage.includes('2'), 4000, 'the slam');
+      await sleep(3200);                                         // the wave is over, the bar fills again
+      await rules(host, sim => { sim.seeker.ult = 0.6; });
+      await sleep(400);
+      const v = await loseHost('seeking');
+      assert.ok(by(v, v.seeker).ult >= 0.59);
+      [host] = await oneHost(all);
+      await endPhase(host);
+      await see(all[0], w => w.phase === 'results', 4000, 'the results');
+      await loseHost('results');
+      await endPhase(all[0]);
+      await see(all[0], w => w.phase === 'hiding' && w.level === w.seed, 20000, 'the next round');
+      noErrors(all);
+    } finally { web.close(); }
+  },
+
+  /** Room: the host switches to another tab. A visible player takes over; when nobody is visible the game still runs at full speed. */
+  async 'room-hidden'({ context }) {
+    const web = await serveArtifact(PORT);
+    try {
+      const all = await Promise.all(['Ann', 'Ben', 'Cat'].map(name => openClient(context, web.url, { name, room: BAD_ROOM })));
+      await joinByCode(all[0], 'moon');
+      await Promise.all(all.slice(1).map(p => joinByCode(p, 'moon')));
+      await begin(all, await leaderOf(all), { bots: 1, seekerMode: 'bot' });
+      for (const p of all) await fly(p, 'wander');
+      const hide = (page, on) => page.game.evaluate(o => window.__setHidden(o), on);
+      const [first, was] = await oneHost(all), rest = all.filter(p => p !== first), from = Date.now();
+      await hide(first, true);
+      const [second] = await oneHost(rest);
+      log(`${first.name} hid the tab: ${second.name} hosts after ${((Date.now() - from) / 1000).toFixed(1)} s`);
+      await sleep(12000);                                       // longer than the absence limit: a hidden tab is still a player
+      await hide(first, false);
+      const back = await see(first, v => v.status === 'online' && !v.host, 3000, 'to be back');
+      assert.deepEqual([back.me.role, back.phase === was.phase || back.phase === 'seeking'], ['hider', true]);
+      assert.notEqual(back.me.status, 'spectating', 'not thrown out while hidden');
+      for (const p of all) await hide(p, true);
+      await sleep(3000);
+      const a = await look(second), t0 = Date.now();
+      await sleep(3000);
+      const speed = ((await look(second)).t - a.t) / (Date.now() - t0);
+      log(`everybody hidden: the game runs at ${(speed * 100).toFixed(0)}% speed`);
+      assert.ok(speed > 0.8);
+      for (const p of all) await hide(p, false);
+      await oneHost(all);
+      noErrors(all);
+    } finally { web.close(); }
+  },
+
+  /** Room: a full game of ten people with most of the map in ruins: message sizes, rates and what hosting costs. */
+  async 'room-full'({ context }) {
+    const web = await serveArtifact(PORT);
+    try {
+      const pages = await Promise.all(['Ann', 'Ben'].map(name => openClient(context, web.url, { name, room: BAD_ROOM })));
+      await joinByCode(pages[0], 'full');
+      const [host] = await oneHost([pages[0]]);
+      const crowd = await openCrowd(context, web.url, 'FULL', Array.from({ length: 8 }, (_, i) => `Sleepwalker nr ${i}`), BAD_ROOM);
+      await see(host, v => v.players.filter(p => !p.bot).length === 9, 15000, 'nine players');
+      await joinByCode(pages[1], 'full');
+      await begin(pages, await leaderOf(pages));
+      await endPhase(host);
+      await see(pages[1], v => v.phase === 'seeking', 4000, 'seeking');
+      for (const p of pages) await fly(p, 'wander');
+      await rules(host, sim => {
+        for (const piece of sim.pieces) if (piece.id % 10 < 7) sim.damagePiece(piece, 1 + piece.id % 2);        // 7 of 10 pieces hit, half of them only cracked
+        window.sizes = [];
+        window.__tung.session.on('snapshot', () => window.sizes.push(JSON.stringify(window.__tung.session.transport.runner?.encoded ?? '').length));
+      });
+      const cdp = await context.newCDPSession(host);
+      await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
+      const cpu = async () => (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'TaskDuration').value;
+      const busy = await cpu(), from = Date.now(), before = await look(host);
+      await sleep(10000);
+      const load = (await cpu() - busy) * 1000 / (Date.now() - from), after = await look(host);
+      const sizes = (await host.evaluate(() => window.sizes)).sort((a, b) => a - b), at = q => sizes[Math.floor((sizes.length - 1) * q)];
+      log(`${after.players.length} players; snapshot ${at(0.5)} bytes (median), ${at(1)} at most; ${((after.t - before.t) / (Date.now() - from) * 100).toFixed(0)}% speed; host page main thread ${(load * 100).toFixed(0)}% busy (scene included, drawing not)`);
+      await sleep(1500);
+      const { stats, damage } = await crowd.evaluate(() => ({ stats: window.crowd.map(c => c.mock.stats), damage: window.crowd.map(c => c.session.snapshot.damage.join('')) }));
+      log(`crowd: presence at most ${Math.max(...stats.map(s => s.largest))} bytes, ${Math.max(...stats.map(s => s.perSecond))} calls a second`);
+      await budget(pages);
+      assert.ok(at(1) <= 3000 && stats.every(s => !s.rejected));
+      assert.equal(after.players.length, 10);
+      const seen = (await look(host)).damage;                    // bats and slams go on, so views may differ by what is under way
+      for (const d of damage) assert.ok([...d].filter((v, i) => v !== seen[i]).length < 30 && [...d].filter(v => v !== '0').length > 200);
+      noErrors([...pages, crowd]);
+    } finally { web.close(); }
+  },
+
+  /** claude.ai conditions: sandboxed frame, opaque origin, strict content policy. Two players, a round, no complaints in the console. */
+  async 'frame'({ context }) {
+    const web = await serveArtifact(PORT);
+    try {
+      const both = await Promise.all(['Ann', 'Ben'].map(name => openClient(context, web.url, { name, room: BAD_ROOM, framed: true })));
+      assert.equal(await both[0].game.evaluate(() => { try { return typeof localStorage; } catch { return `${origin}: no storage`; } }), 'null: no storage');
+      const code = await create(both[0]);
+      await both[0].game.click('#btn-copy');                     // the clipboard may be refused, the button must cope
+      await joinByCode(both[1], code);
+      const views = await begin(both, await leaderOf(both), { bots: 1 }), seeker = both[views.findIndex(v => v.me.role === 'seeker')];
+      await endPhase((await oneHost(both))[0]);
+      await see(seeker, w => w.phase === 'seeking', 4000, 'seeking');
+      const from = await look(seeker);
+      await seeker.mouse.click(240, 150);                        // real mouse and keys: asks for pointer lock, then walks
+      await seeker.keyboard.down('KeyW');
+      await see(seeker, w => Math.hypot(w.me.x - from.me.x, w.me.z - from.me.z) > 0.5, 4000, 'to walk with W');
+      await seeker.keyboard.up('KeyW');
+      log('pointer lock', await seeker.game.evaluate(() => (window.__tung.input.locked ? 'granted' : window.__tung.input.lockRefused ? 'refused, dragging instead' : 'pending')));
+      for (const p of both) await fly(p, p === seeker ? 'chase' : 'wander');
+      const v = await see(seeker, w => w.players.some(p => p.status === 'caught'), 45000, 'a catch by the bat');
+      assert.ok(v.walked > 5);
+      await fly(seeker, 'idle');
+      await agree(both, null, 'round in a sandboxed frame');
+      await shot(seeker, 'frame-seeker');
+      noErrors(both);
+    } finally { web.close(); }
+  },
+
+  /** The title while claude.ai says no, says nothing, or takes its time: practice always works and the note tells what is going on. */
+  async 'frame-title'({ context }) {
+    const web = await serveArtifact(PORT);
+    try {
+      const open = (name, room) => openClient(context, web.url, { name, room, framed: true });
+      const [none, never, late] = await Promise.all([open('None', { answer: 'null' }), open('Never', { answer: 'never' }), open('Late', { startDelay: 9000 })]);
+      const title = page => page.game.evaluate(() => ({ note: document.getElementById('net-note').textContent, create: !document.getElementById('btn-create').disabled, practice: !document.getElementById('btn-practice').disabled }));
+      await sleep(1500);
+      for (const p of [none, never, late]) { const t = await title(p); log(p.name, JSON.stringify(t)); assert.deepEqual([t.create, t.practice], [false, true]); }
+      await until(async () => (await title(late)).create, 14000, 'the late answer to open online play');
+      log('Late, after 9 s', JSON.stringify(await title(late)));
+      await never.game.click('#btn-practice');
+      await inGame(never);
+      await never.game.click('#btn-start');
+      await see(never, v => v.phase === 'hiding', 8000, 'practice to start');
+      noErrors([none, never, late]);
+    } finally { web.close(); }
+  },
+};
+
+(async () => {
+  const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenarios);
+  let failed = 0;
+  for (const name of names) {
+    if (!scenarios[name]) { console.log(`unknown scenario ${name}; there are ${Object.keys(scenarios).join(', ')}`); process.exit(2); }
+    const browser = await openBrowser(), from = Date.now();
+    log(`--- ${name}`);
+    try {
+      await scenarios[name](browser);
+      log(`ok ${name} (${((Date.now() - from) / 1000).toFixed(0)} s)`);
+    } catch (err) {
+      failed++;
+      log(`NOT OK ${name}:`, err.stack.replace(/Call log:[^]*?\n    at/, '\n    at'));
+      for (const p of browser.context.pages()) {
+        const v = await look(p).catch(() => ({}));
+        log(p.name, [v.status, v.screen, v.phase, v.host ? 'HOST' : 'follows', `term ${v.term}`, `t ${v.t}`, v.players?.map(q => `${q.name}/${q.role}/${q.status}`).join(' ')].join(', '));
+        log(p.name, p.errors.filter(e => !/CONNECTION_REFUSED/.test(e)).slice(0, 4));
+      }
+      for (const [i, p] of browser.context.pages().entries()) if (process.env.SHOTS) await photo(p, path.join(process.env.SHOTS, `failed-${name}-${i}.png`)).catch(() => {});
+    }
+    await browser.close();
+  }
+  process.exit(failed ? 1 : 0);
+})();

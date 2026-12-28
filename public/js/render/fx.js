@@ -1,12 +1,13 @@
 // Effects: pooled billboards and tumbling chips (one draw call each), ground pings with beams, call waves,
-// comic text, reveal markers and the alarm-clock decoy. Everything is preallocated; nothing is created per hit
+// comic text, reveal markers, the alarm-clock decoy and the ground slam. Everything is preallocated; nothing is created per hit
 // except the first use of a given piece of text.
-import { CALL } from '../shared/constants.js';
+import { CALL, SLAM, clamp } from '../shared/constants.js';
 import { applyLightGrid } from './lighting.js';
 import { TAU, clamp01, mix, smooth, easeOut, hashString, bake, canvas, canvasTexture } from './anim.js';
 
 const PUFF = 0, STAR = 1, DROP = 2, SPARK = 3;        // billboard shapes, see SPRITE_FRAG
-const MAX_SPRITES = 220, MAX_CHIPS = 120, MAX_PINGS = 24, MAX_WAVES = 6;
+const MAX_SPRITES = 380, MAX_CHIPS = 150, MAX_CLODS = 90, MAX_PINGS = 24, MAX_WAVES = 6;
+const SLAM_WORD = 'TUNG!!!', SLAM_COLOR = '#ff3d1f';
 const rand = (a, b) => a + Math.random() * (b - a);
 
 const SPRITE_VERT = `
@@ -84,6 +85,104 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
+// The ground slam: one ground quad (flash, crater, cracks, shock ring) and one wall of dust, both driven by the age of the impact.
+// The bright edge is exactly where the host's wave is: age * SLAM.speed metres from the centre.
+const SCAR_R = 5.2, SCAR_SECONDS = 14, WAVE_SECONDS = SLAM.radius / SLAM.speed, GROUND_R = SLAM.radius + 0.6;
+const SLAM_NOISE = `
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}`;
+const GROUND_VERT = `
+varying vec2 vP;
+void main() { vP = position.xy * ${(GROUND_R * 2).toFixed(2)}; gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); }`;
+const GROUND_FRAG = `
+uniform float uAge, uFront, uRing, uScar; uniform sampler2D uMap; varying vec2 vP;   // uMap: r = cracks, g = their glow, b = loose soil
+${SLAM_NOISE}
+void main() {
+  float r = length(vP), d = uFront - r, soft = fwidth(r), n = noise(vP * 3.0);
+  vec3 light = vec3(0.0); float cover = 0.0;
+  if (r < ${SCAR_R.toFixed(1)}) {
+    vec3 map = texture2D(uMap, vP / ${(SCAR_R * 2).toFixed(1)} + 0.5).rgb * smoothstep(0.0, 0.5, d) * uScar;
+    cover = max(map.r * 0.9, map.b * 0.72);
+    light += mix(vec3(0.075, 0.055, 0.045), vec3(0.012, 0.008, 0.01), map.r) * cover;                       // paint, premultiplied
+    light += vec3(1.0, 0.27, 0.05) * map.g * (1.6 * exp(-uAge * 0.9) + 0.25 * exp(-uAge * 0.3));             // embers in the cracks
+  }
+  light += vec3(1.0, 0.75, 0.42) * exp(-uAge * 8.0) * exp(-r * r * 0.12) * 1.5;                             // the flash
+  float edge = smoothstep(-soft, soft * 0.5, d) * smoothstep(0.42 + soft * 3.0, 0.16, d);                   // the line to jump
+  float wake = step(0.0, d) * exp(-d * 1.1) * (0.35 + 0.65 * n);
+  light += uRing * (vec3(1.0, 0.86, 0.55) * edge * 1.3 + vec3(1.0, 0.33, 0.06) * wake * 0.75);
+  cover = max(cover, uRing * max(edge, wake * 0.45));
+  if (cover < 0.004 && light.r < 0.004) discard;
+  gl_FragColor = vec4(light, 1.0);
+  #include <colorspace_fragment>
+  gl_FragColor.a = min(cover, 1.0);
+}`;
+const FRONT_VERT = `
+attribute vec3 iLayer;                                               // metres behind the front, height, 0 = glowing lip / 1 = dust
+uniform float uFront; varying vec2 vUv; varying float vDust, vR;
+${SLAM_NOISE}
+void main() {
+  float r = max(0.02, uFront - iLayer.x), rise = min(1.0, uFront * 0.6), bump = noise(position.xz * (3.0 + iLayer.x * 5.0) + uFront * 0.7);
+  vUv = uv; vDust = iLayer.z; vR = r;
+  float y = position.y * iLayer.y * rise * mix(1.0, 0.45 + 1.1 * bump, iLayer.z);
+  r += position.y * 0.22 * iLayer.z * (bump - 0.7);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position.x * r, y, position.z * r, 1.0);
+}`;
+const FRONT_FRAG = `
+uniform float uRing, uAge; varying vec2 vUv; varying float vDust, vR;
+${SLAM_NOISE}
+void main() {
+  float up = vUv.y, a; vec3 color;
+  if (vDust < 0.5) { a = pow(1.0 - up, 0.8) * (0.8 + 0.2 * sin(vUv.x * 471.0)); color = mix(vec3(1.0, 0.3, 0.04), vec3(1.0, 0.93, 0.66), pow(1.0 - up, 2.0)); }
+  else {
+    vec2 q = vec2(vUv.x * 6.2832 * max(1.0, floor(vR + 1.0)), up * 1.6 - uAge * 2.2);
+    float n = noise(q * vec2(1.4, 1.5)) * 0.65 + noise(q * vec2(3.7, 3.1)) * 0.35;
+    a = smoothstep(up * 0.85, up * 0.85 + 0.35, n) * smoothstep(1.0, 0.55, up) * 0.85;
+    color = mix(vec3(1.0, 0.36, 0.09), vec3(0.4, 0.33, 0.28), smoothstep(0.0, 0.55, up + n * 0.25));          // lit from below by the ring
+  }
+  a *= uRing;
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(color, a);
+  #include <colorspace_fragment>
+}`;
+
+/** The scar of a slam as data: jagged cracks (red), a blurred halo around them (green) and a rough crater floor (blue). */
+function paintScar() {
+  const N = 1024, el = canvas(N, N), ctx = el.getContext('2d'), M = N / 2 / SCAR_R;      // pixels per metre
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, N, N);
+  ctx.translate(N / 2, N / 2); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = ctx.lineJoin = 'round';
+  const soil = ctx.createRadialGradient(0, 0, 0, 0, 0, 1.6 * M);
+  soil.addColorStop(0, 'rgba(0,0,255,1)'); soil.addColorStop(0.62, 'rgba(0,0,255,.8)'); soil.addColorStop(1, 'rgba(0,0,255,0)');
+  ctx.fillStyle = soil; ctx.beginPath();
+  for (let i = 0; i < 40; i++) { const a = i / 40 * TAU, r = rand(1.15, 1.6) * M; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+  ctx.fill();
+  const cracks = [];                                                                      // [{ points: [[x, y, width]] }]
+  const grow = (x, y, a, width, left) => {
+    const points = [[x, y, width]];
+    while (left > 0 && width > 0.008) {
+      const step = rand(0.12, 0.34);
+      a += rand(-0.6, 0.6); x += Math.cos(a) * step; y += Math.sin(a) * step; left -= step; width *= rand(0.86, 0.97);
+      points.push([x, y, width]);
+      if (Math.random() < 0.24 && left > 0.6) grow(x, y, a + (Math.random() < 0.5 ? -1 : 1) * rand(0.5, 1.1), width * 0.65, left * rand(0.3, 0.6));
+      a = mix(a, Math.atan2(y, x), 0.35);                                                 // always tending outwards
+    }
+    cracks.push(points);
+  };
+  for (let i = 0; i < 13; i++) { const a = (i + rand(-0.3, 0.3)) / 13 * TAU; grow(Math.cos(a) * 0.12, Math.sin(a) * 0.12, a, rand(0.08, 0.15), rand(2.6, 4.7)); }
+  const stroke = (color, wide, extra) => {
+    ctx.strokeStyle = color;
+    for (const points of cracks) for (let i = 1; i < points.length; i++) {
+      ctx.lineWidth = (points[i][2] * wide + extra) * M;
+      ctx.beginPath(); ctx.moveTo(points[i - 1][0] * M, points[i - 1][1] * M); ctx.lineTo(points[i][0] * M, points[i][1] * M); ctx.stroke();
+    }
+  };
+  stroke('#f00', 1, 0);
+  for (const [alpha, wide, extra] of [[0.6, 0.45, 0], [0.12, 1.2, 0.02], [0.045, 1.8, 0.09]]) stroke(`rgba(0,255,0,${alpha})`, wide, extra);
+  return el;
+}
+
 /** Jagged comic burst with slanted lettering. */
 function paintComicText(text, color) {
   const px = 150, font = `900 italic ${px}px Impact, "Arial Black", system-ui, sans-serif`, probe = canvas(1, 1).getContext('2d');
@@ -149,6 +248,7 @@ function buildClock(THREE) {
 export function createFx(THREE, scene, opts = {}) {
   const root = new THREE.Group();
   scene.add(root);
+  const rich = opts.quality !== 'low';           // low: fewer particles, the same ring
   const trash = [], keep = x => (trash.push(x), x);
   const lit = material => (opts.patchMaterial ? opts.patchMaterial(material) : opts.lightGrid && applyLightGrid(material, opts.lightGrid), keep(material));
   const tint = new THREE.Color();
@@ -196,21 +296,24 @@ export function createFx(THREE, scene, opts = {}) {
     spriteDraw.show(n);
   }
 
-  // ---- wood chips and leaves ----
-  const chips = [], chipMat = lit(new THREE.MeshStandardMaterial({ roughness: 0.8 }));
-  const chipMesh = new THREE.InstancedMesh(keep(new THREE.BoxGeometry(1, 1, 1)), chipMat, MAX_CHIPS);
-  chipMesh.setColorAt(0, tint);                 // allocates instanceColor before the first compile
-  chipMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); chipMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-  chipMesh.frustumCulled = false; chipMesh.visible = false; chipMesh.castShadow = false;
-  root.add(chipMesh);
+  // ---- wood chips, leaves and clods of earth ----
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), pos = new THREE.Vector3(), size = new THREE.Vector3();
-  const chip = p => {
-    if (chips.length >= MAX_CHIPS) chips.shift();
-    chips.push({ flutter: 0, ax: rand(0, TAU), ay: rand(0, TAU), wx: rand(-14, 14), wy: rand(-10, 10), age: 0, ...p });
-  };
-  function stepChips(dt) {
+  const chipMat = lit(new THREE.MeshStandardMaterial({ roughness: 0.8 }));
+  function tumblers(geometry, max) {
+    const list = [], mesh = new THREE.InstancedMesh(keep(geometry), chipMat, max);
+    mesh.setColorAt(0, tint);                   // allocates instanceColor before the first compile
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    mesh.frustumCulled = mesh.visible = mesh.castShadow = false;
+    root.add(mesh);
+    return { list, mesh, add(p) {
+      if (list.length >= max) list.shift();
+      list.push({ flutter: 0, ax: rand(0, TAU), ay: rand(0, TAU), wx: rand(-14, 14), wy: rand(-10, 10), age: 0, ...p });
+    } };
+  }
+  const chips = tumblers(new THREE.BoxGeometry(1, 1, 1), MAX_CHIPS), clods = tumblers(new THREE.DodecahedronGeometry(0.62), MAX_CLODS), chip = chips.add;
+  function stepTumblers({ list, mesh }, dt) {
     let n = 0;
-    for (const p of chips) {
+    for (const p of list) {
       if ((p.age += dt) >= p.life) continue;
       if (p.flutter) {                          // leaves: slow, swaying fall
         const slow = Math.exp(-2.6 * dt);
@@ -218,16 +321,17 @@ export function createFx(THREE, scene, opts = {}) {
         p.x += Math.sin(p.age * 6 + p.ax) * p.flutter * dt;
       } else p.vy -= 11 * dt;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
-      if (p.y < 0.015) { p.y = 0.015; p.vy = p.vy < -1 ? p.vy * -0.4 : 0; p.vx *= 0.55; p.vz *= 0.55; p.wx *= 0.4; p.wy *= 0.4; }
+      const floor = 0.015 + p.h * 0.3;
+      if (p.y < floor) { p.y = floor; p.vy = p.vy < -1 ? p.vy * -0.4 : 0; p.vx *= 0.55; p.vz *= 0.55; p.wx *= 0.4; p.wy *= 0.4; }
       p.ax += p.wx * dt; p.ay += p.wy * dt;
       const s = 1 - smooth(0.75, 1, p.age / p.life);
-      chipMesh.setMatrixAt(n, m.compose(pos.set(p.x, p.y, p.z), q.setFromEuler(e.set(p.ax, p.ay, 0)), size.set(p.w * s, p.h * s, p.d * s)));
-      chipMesh.setColorAt(n, tint.set(p.color));
-      chips[n++] = p;
+      mesh.setMatrixAt(n, m.compose(pos.set(p.x, p.y, p.z), q.setFromEuler(e.set(p.ax, p.ay, 0)), size.set(p.w * s, p.h * s, p.d * s)));
+      mesh.setColorAt(n, tint.set(p.color));
+      list[n++] = p;
     }
-    chips.length = n;
-    chipMesh.count = n; chipMesh.visible = n > 0;
-    if (n) chipMesh.instanceMatrix.needsUpdate = chipMesh.instanceColor.needsUpdate = true;
+    list.length = n;
+    mesh.count = n; mesh.visible = n > 0;
+    if (n) mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
   }
 
   // ---- pings: [ring, beam] for those seen through walls and those that are not ----
@@ -263,13 +367,84 @@ export function createFx(THREE, scene, opts = {}) {
     return { mesh, material, age: 0, life: 1, radius: 1 };
   });
 
+  // ---- the ground slam ----
+  const slamUniforms = { uAge: { value: 0 }, uFront: { value: 0 }, uRing: { value: 0 }, uScar: { value: 0 }, uMap: { value: keep(canvasTexture(THREE, paintScar(), false)) } };
+  const ground = new THREE.Mesh(keep(new THREE.PlaneGeometry(1, 1)), keep(new THREE.ShaderMaterial({ uniforms: slamUniforms, vertexShader: GROUND_VERT, fragmentShader: GROUND_FRAG,
+    transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })));
+  const LAYERS = [[1.3, 0.8, 1], [0.6, 1.1, 1], [0.15, 0.75, 1], [0, 0.34, 0]],       // the lip is drawn last, so dust never hides it
+     frontGeo = new THREE.InstancedBufferGeometry();
+  {
+    const wall = keep(new THREE.CylinderGeometry(1, 1, 1, 96, 3, true).translate(0, 0.5, 0));
+    frontGeo.index = wall.index; frontGeo.setAttribute('position', wall.attributes.position); frontGeo.setAttribute('uv', wall.attributes.uv);
+    frontGeo.setAttribute('iLayer', new THREE.InstancedBufferAttribute(new Float32Array(LAYERS.flat()), 3));
+  }
+  const dustWall = new THREE.Mesh(keep(frontGeo), keep(new THREE.ShaderMaterial({ uniforms: slamUniforms, vertexShader: FRONT_VERT, fragmentShader: FRONT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide })));
+  ground.position.y = 0.04; ground.renderOrder = 2; dustWall.renderOrder = 4;
+  ground.frustumCulled = dustWall.frustumCulled = ground.visible = dustWall.visible = false;
+  root.add(ground, dustWall);
+  const EARTH = ['#a07a58', '#7d5f49', '#b98a5e', '#8c827b'], PLANK = ['#c98d4c', '#a56a34', '#8a5528', '#e8bd80'];
+  const slam = { x: 0, z: 0, t0: 0, thrown: 0, on: false };
+  let now = 0;                                   // the clock of the last update
+  /** Earth, boards and dust kicked up where the front is now: `r` metres out, as it passes. */
+  function kickUp(r) {
+    const count = Math.round((rich ? 3 : 1.5) + r * (rich ? 0.75 : 0.4)), start = rand(0, TAU);
+    for (let i = 0; i < count; i++) {
+      const a = start + (i + rand(-0.3, 0.3)) / count * TAU, c = Math.cos(a), s = Math.sin(a), x = slam.x + c * r, z = slam.z + s * r, out = rand(2, 4.6);
+      sprite({ x: x - c * 0.3, y: 0.18, z: z - s * 0.3, vx: c * out, vy: rand(0.3, 1.3), vz: s * out, life: rand(0.6, 1.15), size: rand(0.35, 0.6), grow: 1, color: i % 3 ? '#8d8176' : '#b98a62', alpha: 0.42, drag: 2.2, spin: rand(-1, 1) });
+      if (i % 3 === 0) clods.add({ x, y: 0.05, z, vx: c * out * 0.8, vy: rand(2.2, 4.6), vz: s * out * 0.8, w: rand(0.08, 0.2), h: rand(0.07, 0.15), d: rand(0.08, 0.18), life: rand(1.4, 2.6), color: EARTH[i % 4] });
+      if (i % 3 === 1) chip({ x, y: 0.05, z, vx: c * out * 0.7, vy: rand(2.4, 5), vz: s * out * 0.7, w: rand(0.05, 0.1), h: rand(0.2, 0.55), d: rand(0.018, 0.035), life: rand(1.3, 2.3), color: PLANK[i % 4] });
+    }
+  }
+  function burst(x, z) {
+    sprite({ x, y: 1.1, z, life: 0.15, size: 1.8, grow: 2.6, color: '#fff3cf', shape: STAR, alpha: 0.8, spin: 2 });
+    sprite({ x, y: 0.4, z, life: 0.3, size: 2.5, grow: 4, color: '#ff8a34', alpha: 0.6 });
+    for (let i = 0; i < 16; i++) {
+      const a = i / 16 * TAU + rand(-0.15, 0.15), v = rand(5, 10), c = Math.cos(a), s = Math.sin(a);
+      sprite({ x: x + c * 0.4, y: 0.25, z: z + s * 0.4, vx: c * v, vy: rand(2, 6.5), vz: s * v, life: rand(0.4, 0.85), size: rand(0.12, 0.26), color: i % 2 ? '#ffd23f' : '#ffefb0', shape: i % 4 ? DROP : STAR, stretch: 1, drag: 1.8, gravity: 9, spin: rand(-9, 9) });
+    }
+    for (let i = 0; i < (rich ? 14 : 8); i++) {                                     // a column of dust over the crater
+      const a = rand(0, TAU), v = rand(0.4, 1.6);
+      sprite({ x: x + Math.cos(a) * 0.3, y: rand(0.1, 0.5), z: z + Math.sin(a) * 0.3, vx: Math.cos(a) * v, vy: rand(1.2, 4.2), vz: Math.sin(a) * v, life: rand(0.8, 1.5), size: rand(0.4, 0.7), grow: 1.4, color: i % 2 ? '#8d8176' : '#6f655e', alpha: 0.38, drag: 2.4 });
+    }
+    for (let i = 0; i < 30; i++) {                                                   // the rim of the crater: slabs that stay as long as the scar
+      const a = i / 30 * TAU + rand(-0.1, 0.1), r = rand(0.95, 1.5);
+      clods.add({ x: x + Math.cos(a) * r * 0.7, y: 0.1, z: z + Math.sin(a) * r * 0.7, vx: Math.cos(a) * r, vy: rand(1, 2.6), vz: Math.sin(a) * r, wx: rand(-5, 5), wy: rand(-5, 5),
+        w: rand(0.12, 0.34), h: rand(0.09, 0.2), d: rand(0.12, 0.3), life: SCAR_SECONDS - rand(0, 3), color: EARTH[i % 4] });
+    }
+  }
+  function stepSlam(t) {
+    if (!slam.on) return;
+    const age = Math.max(0, t - slam.t0) / 1000, front = Math.min(age, WAVE_SECONDS) * SLAM.speed, u = slamUniforms;
+    while (slam.thrown < front - 0.4) kickUp(slam.thrown += 0.75);
+    u.uAge.value = age; u.uFront.value = front;
+    u.uRing.value = 1 - smooth(WAVE_SECONDS, WAVE_SECONDS + 0.22, age);
+    u.uScar.value = 1 - smooth(SCAR_SECONDS - 4, SCAR_SECONDS, age);
+    dustWall.visible = age < WAVE_SECONDS + 0.22;
+    ground.visible = slam.on = age < SCAR_SECONDS;
+  }
+
   // ---- comic text ----
-  const textures = new Map(), texts = Array.from({ length: 5 }, () => {
+  const textures = new Map(), textMap = (word, color) => {
+    const key = `${word}|${color}`;
+    if (!textures.has(key)) textures.set(key, canvasTexture(THREE, paintComicText(word, color)));
+    return textures.get(key);
+  };
+  textMap(SLAM_WORD, SLAM_COLOR);
+  const texts = Array.from({ length: 5 }, () => {
     const s = new THREE.Sprite(keep(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, toneMapped: false })));
     s.visible = false; s.renderOrder = 30;
     root.add(s);
     return { sprite: s, age: 9, life: 1, x: 0, y: 0, z: 0, h: 1, aspect: 1, tilt: 0 };
   });
+
+  const right = new THREE.Vector3();
+  /** Move a big word next to its source on the screen (the middle belongs to the action and the prompts), but never out of view. */
+  function placeBeside(p, camera, away, width) {
+    camera.updateMatrixWorld();
+    const half = away * Math.tan(camera.fov * Math.PI / 360) * camera.aspect, limit = Math.max(0, 0.96 - width / 2 / half), x = pos.copy(p).project(camera).x;
+    p.y = Math.min(p.y, camera.position.y + away * 0.42);
+    if (Math.abs(x) < 1) p.addScaledVector(right.setFromMatrixColumn(camera.matrixWorld, 0), (clamp(x + 0.62, -limit, limit) - x) * half);
+  }
 
   // ---- reveal markers and clocks ----
   const markerMap = keep(canvasTexture(THREE, paintMarker())), markers = new Map(), clocks = new Map();
@@ -291,12 +466,12 @@ export function createFx(THREE, scene, opts = {}) {
       }
       if (word) fx.text(x, y + 0.75, z, word, '#ff5a2e', 0.85, 1.05);
     },
-    text(x, y, z, word, color = '#ff5a2e', height = 0.7, seconds = 0.95) {
-      const key = `${word}|${color}`;
-      if (!textures.has(key)) textures.set(key, canvasTexture(THREE, paintComicText(word, color)));
-      const map = textures.get(key), slot = texts.reduce((a, b) => (b.age / b.life > a.age / a.life ? b : a));
+    /** far > 0: `height` counts at that many metres and the text keeps its size on screen and shows through walls. */
+    text(x, y, z, word, color = '#ff5a2e', height = 0.7, seconds = 0.95, far = 0) {
+      const map = textMap(word, color), slot = texts.reduce((a, b) => (b.age / b.life > a.age / a.life ? b : a));
       if (slot.sprite.material.map !== map) { slot.sprite.material.map = map; slot.sprite.material.needsUpdate = true; }
-      Object.assign(slot, { age: 0, life: seconds, x, y, z, h: height, aspect: map.image.width / map.image.height, tilt: rand(-0.18, 0.18) });
+      slot.sprite.material.depthTest = !far;
+      Object.assign(slot, { age: 0, life: seconds, x, y, z, far, h: height, aspect: map.image.width / map.image.height, tilt: rand(-0.18, 0.18) });
     },
     /** Dust puffs at foot level; strength 1 = a footstep, 3 = a hard landing. */
     dust(x, y, z, strength = 1) {
@@ -320,6 +495,21 @@ export function createFx(THREE, scene, opts = {}) {
         fx.ping(x, z, '#ff9a3d', radius, { beam: false, through: false, seconds: 1.25, alpha: 0.7 });
         if (word) fx.text(x + rand(-0.45, 0.45), y + i * 0.12, z + rand(-0.45, 0.45), word, ['#ff9a3d', '#ff7a2e', '#ff4d2e'][Math.min(i, 2)], 0.62 + i * 0.1, 0.7);
       } });
+    },
+    /**
+     * Sahur's bat hits the ground at (x, z). t0 = time of the impact on the clock given to update(); the ring runs at
+     * SLAM.speed from then on, whenever this is called, so it is always where the host's wave is. Calling it again for
+     * the same slam only corrects the time, so it may be called on every frame; whoever joins late just gets the scar.
+     */
+    slam(x, z, t0) {
+      if (slam.on && Math.hypot(x - slam.x, z - slam.z) < 0.2 && Math.abs(t0 - slam.t0) < 3000) { slam.t0 = t0; return; }
+      const late = now - t0 > 500;
+      Object.assign(slam, { x, z, t0, thrown: late ? Infinity : 0, on: true });
+      ground.position.x = dustWall.position.x = x; ground.position.z = dustWall.position.z = z;
+      ground.rotation.y = rand(0, TAU);
+      if (late) return;
+      burst(x, z);
+      fx.text(x, 2.3, z, SLAM_WORD, SLAM_COLOR, 1.35, 1.5, 5);
     },
     /** A bush (or its dweller) shaking off leaves. */
     leaves(x, y, z, count = 14) {
@@ -367,8 +557,9 @@ export function createFx(THREE, scene, opts = {}) {
       fx.dust(c.group.position.x, 0, c.group.position.z, 2);
     },
 
-    update(dt, _t, camera) {
-      dt = Math.min(dt, 0.1);
+    /** t (ms) is the clock slam() refers to. */
+    update(dt, t, camera) {
+      dt = Math.min(dt, 0.1); now = t;
       for (let i = later.length - 1; i >= 0; i--) if ((later[i].in -= dt) <= 0) later.splice(i, 1)[0].run();
       for (const [id, c] of clocks) {
         c.age += dt;
@@ -388,7 +579,8 @@ export function createFx(THREE, scene, opts = {}) {
         }
         if ((c.nextWord -= dt) <= 0) { c.nextWord = 1.5; fx.text(x, 0.85, z, hashString(String(id)) % 2 ? 'RING!' : 'KRIIING!', '#ffb52e', 0.42, 0.8); }
       }
-      stepSprites(dt); stepChips(dt); stepPings(dt);
+      stepSlam(t);
+      stepSprites(dt); stepTumblers(chips, dt); stepTumblers(clods, dt); stepPings(dt);
       for (const w of waves) {
         if (!w.mesh.visible) continue;
         const k = (w.age += dt) / w.life, r = Math.max(0.05, w.radius * (1 - (1 - k) ** 2.5));
@@ -402,7 +594,9 @@ export function createFx(THREE, scene, opts = {}) {
         const k = t.age / t.life, pop = k < 0.12 ? mix(0.2, 1.25, k / 0.12) : mix(1.25, 1, smooth(0.12, 0.28, k));
         t.sprite.position.set(t.x, t.y + 0.35 * easeOut(k), t.z);
         if (camera) t.sprite.position.lerp(camera.position, Math.min(0.5, 0.45 / Math.max(0.5, t.sprite.position.distanceTo(camera.position))));   // in front of the bodies
-        t.sprite.scale.set(t.h * t.aspect * pop, t.h * pop, 1);
+        const away = camera && t.far ? Math.min(20, t.sprite.position.distanceTo(camera.position)) : 0, h = t.h * pop * (away ? away / t.far * Math.min(1, camera.aspect) : 1);
+        if (away) placeBeside(t.sprite.position, camera, away, h * t.aspect);
+        t.sprite.scale.set(h * t.aspect, h, 1);
         t.sprite.material.rotation = t.tilt + 0.1 * Math.sin(t.age * 30) * (1 - k);
         t.sprite.material.opacity = 1 - smooth(0.7, 1, k);
       }
@@ -418,7 +612,7 @@ export function createFx(THREE, scene, opts = {}) {
     },
     dispose() {
       root.removeFromParent();
-      chipMesh.dispose();
+      chips.mesh.dispose(); clods.mesh.dispose();
       for (const map of textures.values()) map.dispose();
       for (const mark of markers.values()) mark.sprite.material.dispose();
       for (const item of trash) item.dispose();

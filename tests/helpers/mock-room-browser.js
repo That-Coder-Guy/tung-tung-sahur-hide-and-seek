@@ -2,7 +2,8 @@
 // One self-contained script that works in two places:
 //  - as a Playwright init script (context.addInitScript({ path })): installs window.claude.use('room') over a
 //    BroadcastChannel, so all tabs and iframes of ONE browser context share rooms. Options, all optional, from
-//    window.__mockRoomOptions = { latency: [80, 250], drop: 0.05, startDelay: 0, crashMs: 5000 } (set by an earlier init script).
+//    window.__mockRoomOptions = { latency: [80, 250], drop: 0.05, startDelay: 0, crashMs: 5000, answer: 'room' | 'null' | 'never' }
+//    (set by an earlier init script). In a frame with an opaque origin the parent page has to relay the messages.
 //    window.__mockRoom = { stats, setOnline(bool), crash(), peerId } controls this tab's connection.
 //  - imported by mock-room.mjs, which supplies a simulated bus and clock for Node tests.
 // Peers are fully distributed: everyone broadcasts their presence and repeats it every second (which also heals lost updates).
@@ -164,23 +165,29 @@
   globalThis.__createMockRoom = createMockRoom;
 
   if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' && !window.claude) {
-    const { latency = [0, 0], drop = 0, startDelay = 0, crashMs, joinDelay } = window.__mockRoomOptions ?? {};
-    const channel = new BroadcastChannel('mock-room');
-    const bus = { post: msg => channel.postMessage(msg), onmessage: null };
-    channel.onmessage = ({ data }) => {
-      if (data.kind === 'state' && Math.random() < drop) return;
-      const ms = latency[0] + Math.random() * (latency[1] - latency[0]);
-      if (ms > 0) setTimeout(() => bus.onmessage(data), ms); else bus.onmessage(data);
-    };
+    const { latency = [0, 0], drop = 0, startDelay = 0, crashMs, joinDelay, answer = 'room' } = window.__mockRoomOptions ?? {};
+    // the real thing lives outside of the page and is not slowed down with it when the tab is hidden
+    const { setTimeout, setInterval } = window.__steadyTimers ?? window;
     const clock = {
       now: () => performance.now(),
       after: (ms, fn) => { const h = setTimeout(fn, ms); return () => clearTimeout(h); },
       every: (ms, fn) => { const h = setInterval(fn, ms); return () => clearInterval(h); },
     };
-    const mock = createMockRoom({ bus, clock, crashMs, joinDelay, peerId: 'p' + Math.random().toString(36).slice(2, 12) });
-    window.__mockRoom = mock;
+    /** Another connection to the same rooms, for pages that play several people. */
+    window.__openMockRoom = peerId => {
+      const relayed = window.origin === 'null', channel = relayed ? null : new BroadcastChannel('mock-room');
+      const bus = { post: msg => (relayed ? parent.postMessage(msg, '*') : channel.postMessage(msg)), onmessage: null };
+      (channel ?? window).addEventListener('message', ({ data }) => {
+        if (!data?.room || (data.kind === 'state' && Math.random() < drop)) return;
+        const ms = latency[0] + Math.random() * (latency[1] - latency[0]);
+        if (ms > 0) setTimeout(() => bus.onmessage(data), ms); else bus.onmessage(data);
+      });
+      return createMockRoom({ bus, clock, crashMs, joinDelay, peerId });
+    };
+    const mock = window.__mockRoom = window.__openMockRoom('p' + crypto.getRandomValues(new Uint32Array(4)).join('').slice(0, 21));
+    const reply = name => (name === 'room' && answer === 'room' ? mock.room : null);
     window.claude = {
-      use: name => new Promise(done => setTimeout(() => done(name === 'room' ? mock.room : null), startDelay)),
+      use: name => new Promise(done => { if (answer !== 'never') setTimeout(() => done(reply(name)), startDelay); }),
     };
     addEventListener('pagehide', () => mock.crash());
   }

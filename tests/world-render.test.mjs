@@ -8,11 +8,11 @@ import { Geo, STRIDE } from '../public/js/render/world-geo.js';
 import { applyLightGrid } from '../public/js/render/lighting.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { getBreakables, breakDistance } from '../public/js/shared/breakables.js';
-import { PROPS, DAMAGE, WORLD } from '../public/js/shared/constants.js';
+import { PROPS, DAMAGE, SLAM, WORLD } from '../public/js/shared/constants.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
 const meshes = w => { const out = []; w.group.traverse(o => { if (o.isMesh && o.visible) out.push(o); }); return out; };
-const triangles = m => (m.geometry.index?.count ?? m.geometry.attributes.position.count) / 3 * (m.isInstancedMesh ? m.count : m.geometry.instanceCount !== undefined && Number.isFinite(m.geometry.instanceCount) ? m.geometry.instanceCount : 1);
+const triangles = m => Math.min(m.geometry.drawRange.count, m.geometry.index?.count ?? m.geometry.attributes.position.count) / 3 * (m.isInstancedMesh ? m.count : m.geometry.instanceCount !== undefined && Number.isFinite(m.geometry.instanceCount) ? m.geometry.instanceCount : 1);
 const total = w => meshes(w).reduce((s, m) => s + triangles(m), 0);
 const finite = m => { const a = m.geometry.attributes.position, v = a.isInterleavedBufferAttribute ? a.data.array : a.array; return v.every(Number.isFinite); };
 
@@ -31,12 +31,32 @@ test('every prop in the catalogue has a model that fits its footprint', () => {
   }
 });
 
-test('generated levels stay inside the render budget', () => {
+test('generated levels stay inside the render budget, also after the biggest slam', () => {
   for (const seed of [1, 2, 3]) for (const quality of ['high', 'low']) {
-    const w = buildWorld(THREE, generateLevel(seed), quality), t = total(w);
-    assert.ok(meshes(w).length < 60, `${meshes(w).length} meshes`);
-    assert.ok(t < (quality === 'high' ? 400000 : 260000), `seed ${seed} ${quality}: ${t} triangles`);
-    for (const m of meshes(w)) assert.ok(finite(m), 'finite positions');
+    const level = generateLevel(seed), w = buildWorld(THREE, level, quality), pieces = getBreakables(level), damage = new Uint8Array(pieces.length), high = quality === 'high';
+    const shadow = m => { m.onBeforeShadow(); const n = triangles(m); m.onAfterShadow(); return n; };
+    const check = when => {
+      const all = meshes(w), t = total(w), s = all.filter(m => m.castShadow).reduce((n, m) => n + shadow(m), 0);
+      assert.ok(all.length < 75, `${all.length} meshes`);
+      assert.ok(t <= (high ? 265000 : 125000), `seed ${seed} ${quality} ${when}: ${t} triangles`);
+      assert.ok(high ? s < 90000 : s === 0, `seed ${seed} ${quality} ${when}: ${s} triangles in the shadow pass`);
+      assert.equal(total(w), t, 'the shadow pass leaves the draw ranges as they were');
+      for (const m of all) assert.ok(finite(m), 'finite positions');
+      return t;
+    };
+    w.setDamage(damage);
+    const before = check('intact'), at = level.rooms.filter(r => r.kind !== 'shed').sort((a, b) => b.cells - a.cells)[0];
+    for (const p of pieces) if (breakDistance(p, at.x, at.z) <= SLAM.radius) damage[p.id] = DAMAGE.BROKEN;
+    w.setDamage(damage, at);
+    for (let i = 0; i < 200; i++) w.update(1 / 60, 0, {});
+    check('smashed');
+    const eye = { position: new THREE.Vector3(at.x, 1.7, at.z) }, grass = () => meshes(w).filter(m => m.geometry.attributes.aFar).reduce((n, m) => n + m.count, 0), full = grass();
+    w.update(1 / 60, 0, { camera: eye }); const near = grass();
+    assert.ok(near < full * 0.8, `far grass is dropped: ${near} of ${full}`);
+    w.detail = 0.3; w.update(1 / 60, 0, { camera: eye });
+    assert.ok(grass() < near, 'detail thins it out further');
+    w.setDamage(new Uint8Array(pieces.length)); w.detail = 1; w.update(1 / 60, 0, { camera: { position: new THREE.Vector3(20, 1, 20) } });
+    assert.ok(total(w) <= before, 'no debris is left after a reset');
     w.dispose();
   }
 });

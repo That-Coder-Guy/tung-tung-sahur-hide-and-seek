@@ -15,6 +15,9 @@ vSurf = aSurf.xyz;
   #ifdef USE_INSTANCING
     wP = (instanceMatrix * vec4(wP, 1.0)).xyz;
   #endif
+  #ifdef GRASS
+    transformed *= clamp((aFar - distance(instanceMatrix[3].xyz, cameraPosition)) * 0.4, 0.0, 1.0);      // tufts shrink away in the distance
+  #endif
   float wK = uTime * 1.7 + wP.x * 0.9 + wP.z * 0.7, wA = aSurf.w * (0.7 + 0.5 * sin(uTime * 0.37 + wP.x * 0.12));
   transformed += wA * vec3(sin(wK) + 0.4 * sin(wK * 2.7 + wP.y), 0.25 * sin(wK * 1.6), cos(wK * 0.8 + 1.0));
 }
@@ -29,21 +32,21 @@ const SAMPLE = `
   diffuseColor.rgb *= texture(uSurf, vSurf).rgb;
 #endif`;
 
-/** variant: '' | 'GROUND' (grass/path blend) | 'GRASS' (two-sided blades lit as if facing up). */
+/** variant: '' | 'GROUND' (grass/path blend) | 'LEAFY' (thin things, same light on both sides) | 'GRASS' (tufts). */
 function surface(texture, time, damage, grid, low, variant = '') {
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: variant === 'GRASS' ? THREE.DoubleSide : THREE.FrontSide });
+  const thin = variant === 'LEAFY' || variant === 'GRASS', m = new THREE.MeshLambertMaterial({ vertexColors: true, side: thin ? THREE.DoubleSide : THREE.FrontSide });
   if (variant) m.defines = { [variant]: '' };
   m.onBeforeCompile = shader => {
     shader.uniforms.uSurf = { value: texture }; shader.uniforms.uTime = time;
-    shader.vertexShader = 'attribute vec4 aSurf;\nvarying vec3 vSurf;\nuniform float uTime;\n#ifdef GROUND\nvarying float vBlend;\n#endif\n'
+    shader.vertexShader = 'attribute vec4 aSurf;\nvarying vec3 vSurf;\nuniform float uTime;\n#ifdef GROUND\nvarying float vBlend;\n#endif\n#ifdef GRASS\nattribute float aFar;\n#endif\n'
       + shader.vertexShader.replace('#include <begin_vertex>', WIND);
     shader.fragmentShader = 'uniform sampler2DArray uSurf;\nvarying vec3 vSurf;\n#ifdef GROUND\nvarying float vBlend;\n#endif\n'
       + shader.fragmentShader.replace('#include <map_fragment>', SAMPLE)
         .replace('#include <color_fragment>', variant === 'GROUND' ? '' : '#include <color_fragment>')
-        .replace('#include <normal_fragment_begin>', variant === 'GRASS' ? 'vec3 normal = normalize(vNormal);\nvec3 nonPerturbedNormal = normal;' : '#include <normal_fragment_begin>');
+        .replace('#include <normal_fragment_begin>', thin ? 'vec3 normal = normalize(vNormal);\nvec3 nonPerturbedNormal = normal;' : '#include <normal_fragment_begin>');
   };
   m.customProgramCacheKey = () => `surface${variant}`;
-  if (!variant) applyDamage(m, damage, { cracks: true });
+  if (!variant || variant === 'LEAFY') applyDamage(m, damage, { cracks: !variant });
   return grid ? applyLightGrid(m, grid, { cutMoon: low }) : m;
 }
 
@@ -53,6 +56,7 @@ export function createMaterials(quality, grid, time, damage) {
   const mats = {
     surface: surface(texture, time, damage, grid, low),
     ground: surface(texture, time, damage, grid, low, 'GROUND'),
+    leafy: surface(texture, time, damage, grid, low, 'LEAFY'),
     grass: surface(texture, time, damage, grid, low, 'GRASS'),
     roof: surface(texture, time, damage, null, low),         // lies above the light grid: moon and sky only
     shedRoof: surface(texture, time, damage, null, low),

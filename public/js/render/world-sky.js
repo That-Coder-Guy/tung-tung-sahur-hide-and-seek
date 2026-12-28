@@ -8,9 +8,11 @@ export function createSky(seed, time) {
   // the disc hangs lower than the light comes from, so it is actually in view for a player on the ground
   const disc = new THREE.Vector3(MOON_DIR.x, 0.3, MOON_DIR.z).normalize();
   const domeMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+    depthWrite: false, fog: false,
     uniforms: { uMoon: { value: disc }, uDawn: { value: DAWN_DIR }, uFog: { value: new THREE.Color(NIGHT.fog) }, uTime: time },
-    vertexShader: 'varying vec3 vD; void main() { vD = position; vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0); gl_Position = p.xyww; }',
+    // one triangle over the whole picture, at the far plane
+    vertexShader: `varying vec3 vD; void main() { gl_Position = vec4(position.xy, 1.0, 1.0);
+  vD = vec3((position.x + projectionMatrix[2][0]) / projectionMatrix[0][0], (position.y + projectionMatrix[2][1]) / projectionMatrix[1][1], -1.0) * mat3(viewMatrix); }`,
     fragmentShader: `varying vec3 vD; uniform vec3 uMoon, uDawn, uFog; uniform float uTime;
 float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -42,9 +44,10 @@ void main() {
   #include <colorspace_fragment>
 }`,
   });
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 20), domeMat);
-  dome.frustumCulled = false; dome.renderOrder = -10;
+  const dome = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)), domeMat);
   const town = skyline(seed);
+  // drawn after everything solid: this costly shader runs only where the sky really shows
+  dome.frustumCulled = false; dome.renderOrder = 4; town.renderOrder = 3;
   group.add(dome, town);
   return { group, dispose() { dome.geometry.dispose(); domeMat.dispose(); town.geometry.dispose(); town.material.dispose(); } };
 }

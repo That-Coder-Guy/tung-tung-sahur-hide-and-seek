@@ -35,6 +35,7 @@ export class BotBrain {
   /** view: see SPEC. Returns { input, actions } for the next step of this player's actor. */
   think(view, dtMs) {
     Object.assign(this, { view, t: view.t, level: view.level, world: view.world, me: view.self, actor: view.self.actor });
+    this.dt = dtMs / 1000;
     this.actions = [];
     this.move = this.gaze = null;
     const round = `${view.level.seed}/${view.self.role}`;
@@ -43,7 +44,7 @@ export class BotBrain {
     if (view.self.status === 'alive') {
       if (view.self.role === 'seeker') this.seek(); else if (view.self.role === 'hider') this.hide();
     }
-    return { input: this.drive(dtMs / 1000), actions: this.actions };
+    return { input: this.drive(this.dt), actions: this.actions };
   }
 
   reset(round) {
@@ -52,12 +53,12 @@ export class BotBrain {
       // seeker
       target: null, sightings: new Map(), lead: null, checks: [], checked: new Map(), visits: new Map(), shrugged: new Map(), scan: null, place: null, lungeAt: 1.4, nextCallT: 0, readyT: 0, clueT: -1e9,
       // hider
-      threat: null, alarmT: 0, fleeUntil: 0, plan: null, refused: new Map(), enterT: 0, startT: 0, heardCall: 0, answerAt: 0, exposedT: 0, wave: null, hop: false,
+      threat: null, alarmT: 0, fleeUntil: 0, plan: null, refused: new Map(), startT: 0, heardCall: 0, answerAt: 0, exposedT: 0, wave: null, hop: false,
       decoyT: 0, airOut: 0.03 + this.rnd() * 0.2,
     });
   }
 
-  chance(perSecond) { return this.rnd() < perSecond * 0.05; }      // think runs once per 50 ms tick
+  chance(perSecond) { return this.rnd() < perSecond * this.dt; }
   between(a, b) { return a + this.rnd() * (b - a); }
 
   // ---- senses --------------------------------------------------------------------------------------------------
@@ -98,13 +99,13 @@ export class BotBrain {
   seek() {
     if (this.phase !== PHASE.SEEKING) return;                        // blindfolded, counting
     const { slamAt } = this.me;
-    if (slamAt && this.t - slamAt < SLAM.windupMs + SLAM.recoverMs) { this.path = null; return; }        // rooted
-    this.dash = 0.8 * this.skill + (1 - this.skill) * 0.5;            // Sahur's bots are a shade slower than a determined human
+    if (slamAt && this.t - slamAt < SLAM.windupMs + SLAM.recoverMs) return this.watchThemFly();         // rooted
+    this.dash = 0.75 * this.skill + (1 - this.skill) * 0.5;           // Sahur's bots are a shade slower than a determined human
     this.lookForHiders();
     this.listenForHiders();
     if (this.wantsToSlam()) { this.actions.push(['slam']); this.readyT = 0; return; }
     if (this.target) return this.chase();
-    if (this.glimpse) { this.gaze = { yaw: yawTo(this.actor, this.glimpse) }; return; }      // stops: was there something?
+    if (this.glimpse && !(this.lead?.weight > 3)) { this.gaze = { yaw: yawTo(this.actor, this.glimpse) }; return; }      // stops: was there something?
     if (this.view.self.callReadyAt <= this.t && this.t > this.nextCallT && this.t - this.phaseStart > 15000 && this.chance(0.07)) {
       this.actions.push(['call']);
       this.nextCallT = this.t + CALL.cooldownMs + this.between(0, 20000);
@@ -125,6 +126,16 @@ export class BotBrain {
     return (this.t - this.clueT < 1500 && this.chance(3)) || (this.t - this.readyT > 45000 && !this.target);
   }
 
+  /** Whoever the wave knocks down yells: go for the closest one as soon as the bat is out of the ground. */
+  watchThemFly() {
+    this.path = null;
+    for (const e of this.view.events) {
+      const p = e.type === 'knock' && this.view.players.find(q => q.id === e.target), d = p ? dist(this.actor, p) : Infinity;
+      if (p && !(this.lead?.weight > 3 && this.lead.d < d)) { this.lead = { x: p.x, z: p.z, d, t: this.t, weight: 4 }; this.checks = []; this.scan = this.target = null; }
+    }
+    if (this.lead?.weight > 3) this.gaze = { yaw: yawTo(this.actor, this.lead) };
+  }
+
   lookForHiders() {
     const { players, events } = this.view;
     let best = null;
@@ -142,7 +153,7 @@ export class BotBrain {
       const track = s ?? [], d = dist(this.actor, p);
       track.push({ t: this.t, x: p.x, z: p.z });
       if (!s) this.sightings.set(p.id, track);
-      const notice = this.target?.id === p.id ? REACTION_MS : (REACTION_MS + 55 * d + (p.moving ? 0 : 400) + (p.crouch ? 300 : 0)) / this.skill;
+      const notice = this.target?.id === p.id || p.stunUntil > this.t ? REACTION_MS : (REACTION_MS + 55 * d + (p.moving ? 0 : 400) + (p.crouch ? 300 : 0)) / this.skill;
       if (this.t - track[0].t < notice) { if (track.length > 2) this.glimpse = p; continue; }
       // React to where the body was a moment ago, extrapolated: this is what makes the aim human.
       while (track.length > 2 && track[1].t <= this.t - REACTION_MS) track.shift();
@@ -226,7 +237,7 @@ export class BotBrain {
 
   followLead() {
     const n = this.lead;
-    if (!this.goTo(n, { sprint: n.weight > 1.5 && n.d > 5, within: 1 })) return;
+    if (!this.goTo(n, { sprint: n.weight > 3 || (n.weight > 1.5 && n.d > 5), within: 1 })) return;
     this.lead = null;
     this.startScan(this.actor.yaw);
     this.checkAround(n, 5, 0.25, 1);
@@ -349,9 +360,9 @@ export class BotBrain {
       this.threat ??= { ...this.level.seekerSpawn, t: this.t, d: 20, seenT: 0 };
       this.startFleeing();
     } else if (inSpot) {
-      // Somebody rummages right next door: the nervous ones make a run for it.
-      const rummage = this.view.events.some(e => e.type === 'search' && !e.found && dist(this.level.spots[e.spot], me) < 4.5);
-      if (rummage && this.rnd() < 0.45 - 0.35 * this.nerve) { this.actions.push(['leave']); this.startFleeing(); }
+      // He smashes his way from one hiding spot to the next, and this one may follow: the nervous ones make a run for it.
+      const rummage = this.view.events.some(e => e.type === 'search' && !e.found && dist(this.level.spots[e.spot], me) < 8);
+      if (rummage && this.rnd() < 0.7 - 0.4 * this.nerve) { this.actions.push(['leave']); this.startFleeing(); }
     }
   }
 
@@ -459,14 +470,13 @@ export class BotBrain {
     if (dist(me, spot.exit) < 1.2) this.gaze = { yaw: yawTo(me, spot) };
     if (!there || this.t < this.me.noSpotUntil) return;
     if (this.threat && this.t - this.threat.seenT < 500) { this.startFleeing(); return; }     // not while he is watching
-    if (!this.enterT) { this.actions.push(['enter', spot.id]); this.enterT = this.t; }
-    else if (this.t - this.enterT > 700) { this.refused.set(spot.id, this.t + 20000); this.enterT = 0; this.plan = null; }
+    if (!this.plan.enterT) { this.actions.push(['enter', spot.id]); this.plan.enterT = this.t; }
+    else if (this.t - this.plan.enterT > 700) { this.refused.set(spot.id, this.t + 20000); this.plan = null; }
   }
 
   stayHidden() {
     const { threat } = this, near = threat && this.t - threat.t < 4000 && threat.d < 8;
-    this.enterT = this.path = null;
-    this.plan = null;
+    this.path = this.plan = null;
     const breathless = this.me.breath <= (near ? 0 : this.airOut);
     if (this.phase !== PHASE.SEEKING || !breathless || (near && !this.chance(0.4))) return;
     this.actions.push(['leave']);

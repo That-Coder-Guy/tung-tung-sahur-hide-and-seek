@@ -22,10 +22,11 @@ export function createDebris(material, { high, blocked, looks }) {
   const box = new Geo(64), leaf = new Geo(16), r0 = rng(3);
   box.paint('#ffffff', LAYER.CONCRETE); box.box(0, -0.5, 0, 1, 1, 1, 0);
   leaf.paint('#ffffff'); leaf.leaf(-0.5, 0, 0, 0, 1, 0, 1, () => r0() * 0.02); const flat = leaf.build();
-  const pools = [[box.build(), high ? 2600 : 900], [flat, high ? 1900 : 600]].map(([geometry, cap]) => {
+  const pools = [[box.build(), high ? 2400 : 900], [flat, high ? 1900 : 600]].map(([geometry, cap], flake) => {
     const mesh = new THREE.InstancedMesh(geometry, material, cap);
     mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
-    mesh.count = 0; mesh.frustumCulled = false; mesh.castShadow = high; mesh.receiveShadow = high; mesh.visible = false;
+    mesh.count = 0; mesh.frustumCulled = false; mesh.castShadow = high && !flake; mesh.receiveShadow = high; mesh.visible = false;
+    if (!flake) { mesh.onBeforeShadow = () => geometry.setDrawRange(12, 6); mesh.onAfterShadow = () => geometry.setDrawRange(0, Infinity); }      // the underside is shadow enough
     return { mesh, cap, next: 0, bits: new Array(cap), live: new Set() };
   });
   const group = new THREE.Group(); group.add(...pools.map(p => p.mesh));

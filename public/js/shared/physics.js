@@ -69,6 +69,11 @@ export function overlaps(world, x, y, z, radius, height, opts) {
   return null;
 }
 
+/** Height of the highest top at or below y within `radius` of (x, z); the ground is 0. */
+export function floorUnder(world, x, y, z, radius) {
+  return gather(world, x, z, radius, false).reduce((h, s) => (s.top <= y + EPS && s.top > h ? s.top : h), 0);
+}
+
 // ---- actor ---------------------------------------------------------------------------------------------------
 
 export function createActor(role, x, z, yaw = 0) {

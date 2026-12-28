@@ -10,7 +10,7 @@ import { SimClock, systemClock } from './timer.js';
 export { normalizeCode, randomCode };
 
 const ACTION_GAP_MS = 25;        // actions go out at once unless the last update is even younger than this
-const KEEP_ACKED_MS = 5000;      // acked actions are kept this long, a new host may not have seen them
+const KEEP_ACKED_MS = 4000;      // acked actions are kept for this much sim time: a new host may not have seen them
 const MAX_QUEUE = 64;
 const FULL_AFTER_MS = 3000;      // hosted, but not let in for this long: the game is full
 const LIST_EVERY_MS = 2000;
@@ -18,19 +18,20 @@ const IDLE_STATE = { ep: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, crouch: false, s
 
 /**
  * Finds out how this page can do multiplayer. On claude.ai the `room` answer may take a minute, so never block the UI on it.
+ * The game server is only asked for where there can be one: elsewhere the question would leave a 404 in the console.
  * `win` and `fetchFn` are test seams.
  */
 export async function detectBackend({ win = globalThis, fetchFn = globalThis.fetch } = {}) {
-  const server = (async () => {
+  try {
+    const room = await win.claude?.use?.('room');
+    if (room) return { kind: 'room', room };
+  } catch { /* not granted */ }
+  if (win.origin === 'null') return { kind: 'none' };          // sandboxed without an origin of its own
+  try {
     const res = await fetchFn('./api/info', { signal: AbortSignal.timeout(4000), cache: 'no-store' });
-    return res.ok && (await res.json())?.tung === 1 ? { kind: 'ws' } : null;
-  })().catch(() => null);
-  let use;
-  try { use = win.claude?.use; } catch { /* no access */ }
-  const room = typeof use !== 'function' ? Promise.resolve(null) : Promise.resolve()
-    .then(() => win.claude.use('room')).then(r => (r ? { kind: 'room', room: r } : null)).catch(() => null);
-  return await Promise.race([server, room].map(p => p.then(b => b ?? new Promise(() => {}))).concat(
-    Promise.all([server, room]).then(([a, b]) => a ?? b ?? { kind: 'none' })));
+    if (res.ok && (await res.json())?.tung === 1) return { kind: 'ws' };
+  } catch { /* no server, or it is too busy */ }
+  return { kind: 'none' };
 }
 
 /** Calls cb([{ code, players, max, phase, host }]) now and on every change. @returns stop() */
@@ -70,7 +71,7 @@ export async function createSession(options) {
   const session = new Session({ code, mode, name, color, clock });
   const common = { code, clock, visible: isVisible, handlers: session.handlers, seed: options.seed, SimClass: options.SimClass };
   if (mode === 'solo') session.transport = new LocalTransport(common);
-  else if (backend.kind === 'room') session.transport = new RoomTransport({ ...common, room: backend.room, wallClock: options.wallClock });
+  else if (backend.kind === 'room') session.transport = new RoomTransport({ ...common, room: backend.room, fresh: !options.code, wallClock: options.wallClock });
   else if (backend.kind === 'ws') {
     let storage = null;
     try { storage = options.storage ?? globalThis.sessionStorage ?? null; } catch { /* blocked */ }
@@ -108,7 +109,7 @@ class LocalTransport {
 class Session {
   #listeners = new Map();
   #state = null;               // latest state from the game
-  #queue = [];                 // [{ seq, body: [type, ...args], ackedAt }], oldest first
+  #queue = [];                 // [{ seq, body: [type, ...args], ackedAt: sim time | null }], oldest first
   #seq = 0;
   #ack = 0;
   #synced = false;             // seq numbers start after what the host has already seen from this player
@@ -209,15 +210,14 @@ class Session {
     this.snapshot = S;
     this.simClock.push(S.t);
     const me = S.players.find(p => p.id === this.selfId);
-    if (me) this.#acknowledge(me.ack, migrated);
+    if (me) this.#acknowledge(me.ack, migrated, S.t);
     this.#checkFull(S, me);
     if (this.status === 'closed') return;
     if (migrated) this.#emit('migrate');
     this.#emit('snapshot', S);
   }
 
-  #acknowledge(ack, migrated) {
-    const now = this.clock.now();
+  #acknowledge(ack, migrated, t) {
     if (!this.#synced) {
       this.#synced = true;
       this.#ack = this.#seq = ack;
@@ -233,8 +233,8 @@ class Session {
     }
     this.#ack = ack;
     this.#seq = Math.max(this.#seq, ack);
-    for (const a of this.#queue) if (a.seq <= ack) a.ackedAt ??= now;
-    this.#queue = this.#queue.filter(a => a.ackedAt === null || now - a.ackedAt < KEEP_ACKED_MS);
+    for (const a of this.#queue) if (a.seq <= ack) a.ackedAt ??= t;
+    this.#queue = this.#queue.filter(a => a.ackedAt === null || t - a.ackedAt < KEEP_ACKED_MS);
   }
 
   /** A new player on the server (first welcome, or the old one expired): what was queued for the old one is void. */

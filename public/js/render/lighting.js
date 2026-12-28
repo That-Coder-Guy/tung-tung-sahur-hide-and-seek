@@ -8,6 +8,7 @@ import { GRID, WORLD, STRUCT, PROPS, clamp } from '../shared/constants.js';
 export const LIGHT_GRID = 160;
 const N = LIGHT_GRID, TEXEL = WORLD / N, PER = N / GRID;
 const OFFSET = 0.3;          // metres along the normal: sample in front of a wall, never inside or behind it
+const SLICE_MS = 3, ROUNDS = 6;    // time per frame for a rebake; it then fades in over ROUNDS * 4 frames
 const PASS = { [STRUCT.OPEN]: 1, [STRUCT.WALL]: 0, [STRUCT.WINDOW]: 0.85, [STRUCT.DOOR]: 0.6, [STRUCT.FENCE]: 0, [STRUCT.HEDGE]: 0.55 };
 
 export const MOON_DIR = new THREE.Vector3(-0.5, 0.72, 0.48).normalize();       // towards the moon
@@ -18,7 +19,7 @@ const INTACT = { gone: () => false, roofGone: () => false, propGone: () => false
 
 /**
  * lamps: [{ x, y, z, color: [r, g, b] linear, power, range }]
- * Returns { texture, shape, uniforms, data, sample(x, z) -> { r, g, b, sky }, rebake(lamps, holes), update(dt), dispose() }.
+ * Returns { texture, shape, uniforms, data, sample(x, z) -> { r, g, b, sky }, rebake(lamps, holes), update(), dispose() }.
  * After walls or roofs fall, rebake() recomputes the light in small slices during update() and fades over to it.
  */
 export function bakeLightGrid(level, lamps) {
@@ -28,15 +29,22 @@ export function bakeLightGrid(level, lamps) {
   const texture = new THREE.DataTexture(half, N, N, THREE.RGBAFormat, THREE.HalfFloatType);
   const shapeTex = new THREE.DataTexture(shape, N, N, THREE.RGBAFormat, THREE.UnsignedByteType);
   for (const t of [texture, shapeTex]) t.magFilter = t.minFilter = THREE.LinearFilter;
-  const upload = () => {
-    for (let i = 0; i < texel * 4; i++) half[i] = THREE.DataUtils.toHalfFloat(Math.min(now.rad[i], 100));
-    for (let i = 0; i < texel; i++) {
-      for (let k = 0; k < 3; k++) shape[i * 4 + k] = clamp(now.dir[i * 3 + k] * 127.5 + 127.5, 0, 255);
-      shape[i * 4 + 3] = now.shade[i] * 255;
-    }
-    texture.needsUpdate = shapeTex.needsUpdate = true;
+  const put = i => {
+    for (let k = i * 4; k < i * 4 + 4; k++) half[k] = THREE.DataUtils.toHalfFloat(Math.min(now.rad[k], 100));
+    for (let k = 0; k < 3; k++) shape[i * 4 + k] = clamp(now.dir[i * 3 + k] * 127.5 + 127.5, 0, 255);
+    shape[i * 4 + 3] = now.shade[i] * 255;
   };
-  let job = null, goal = null, fade = 0;
+  const upload = () => { texture.needsUpdate = shapeTex.needsUpdate = true; };
+  const channels = [['rad', 4], ['dir', 3], ['shade', 1]];
+  let job = null, goal = null, changed = [], step = 0;
+  const differs = i => channels.some(([key, n]) => { for (let k = i * n; k < i * n + n; k++) if (Math.abs(goal[key][k] - now[key][k]) > 0.004) return true; return false; });
+  function* prepare(lamps, holes) {
+    const next = yield* bake(level, lamps, holes);
+    yield;
+    goal = next; changed = []; step = 0;
+    for (let i = 0; i < texel; i++) if (differs(i)) changed.push(i);
+  }
+  for (let i = 0; i < texel; i++) put(i);
   upload();
   return {
     texture, shape: shapeTex, data: now.rad, size: N,
@@ -47,22 +55,22 @@ export function bakeLightGrid(level, lamps) {
     },
     /** holes: { gone(cell), roofGone(cell), propGone(propId) }. immediate = no slicing, no fade. */
     rebake(lamps, holes, immediate = false) {
-      job = bake(level, lamps, holes); goal = null;
+      goal = null; job = immediate ? null : prepare(lamps, holes);
       if (!immediate) return;
-      const done = run(job); job = null;
-      for (const key of ['rad', 'dir', 'shade']) now[key].set(done[key]);
+      const done = run(bake(level, lamps, holes));
+      for (const [key] of channels) now[key].set(done[key]);
+      for (let i = 0; i < texel; i++) put(i);
       upload();
     },
-    update(dt) {
-      if (job) {
-        const end = performance.now() + 3;
-        while (job && performance.now() < end) { const r = job.next(); if (r.done) { goal = r.value; job = null; fade = 0; } }
-      }
+    /** Call once per frame. */
+    update() {
+      if (job) { for (const end = performance.now() + SLICE_MS; performance.now() < end;) if (job.next().done) { job = null; break; } return; }
       if (!goal) return;
-      fade = Math.min(1, fade + dt * 3);
-      for (const key of ['rad', 'dir', 'shade']) { const a = now[key], b = goal[key], k = fade === 1 ? 1 : Math.min(1, dt * 6); for (let i = 0; i < a.length; i++) a[i] += (b[i] - a[i]) * k; }
+      const f = 1 / (ROUNDS - (step >> 2));                      // a quarter of the texels per frame takes its next small step
+      for (const [key, n] of channels) { const a = now[key], b = goal[key]; for (let q = step & 3; q < changed.length; q += 4) for (let k = changed[q] * n; k < changed[q] * n + n; k++) a[k] += (b[k] - a[k]) * f; }
+      for (let q = step & 3; q < changed.length; q += 4) put(changed[q]);
       upload();
-      if (fade === 1) goal = null;
+      if (++step === ROUNDS * 4) goal = null;
     },
     dispose() { texture.dispose(); shapeTex.dispose(); },
   };
@@ -78,7 +86,7 @@ function* bake(level, lamps, holes) {
     indoor[x + z * N] = (level.roomId[c] >= 0 || s === STRUCT.DOOR || s === STRUCT.WINDOW || s === STRUCT.WALL) && !holes.roofGone(c) ? 1 : 0;
   }
   const rad = new Float32Array(N * N * 4), dir = new Float32Array(N * N * 3), lum = new Float32Array(N * N);
-  for (const lamp of lamps) { direct(lamp, pass, solid, rad, dir, lum); yield; }
+  for (const lamp of lamps) yield* direct(lamp, pass, solid, rad, dir, lum);
   yield* bounce(rad, solid, pass, 3);
   yield* skylight(rad, solid, indoor, pass);
   for (let i = 0; i < N * N; i++) {            // direction * coherence; bounced light has no direction
@@ -86,22 +94,23 @@ function* bake(level, lamps, holes) {
     for (let k = 0; k < 3; k++) dir[i * 3 + k] /= total;
   }
   for (let i = 0; i < N * N; i++) {            // soft knee: a group of lamps must not burn out what stands between them
-    const l = rad[i * 4] * 0.3 + rad[i * 4 + 1] * 0.6 + rad[i * 4 + 2] * 0.1, over = l - 2;
-    if (over > 0) { const k = (2 + over / (1 + over * 0.45)) / l; for (let c = 0; c < 3; c++) rad[i * 4 + c] *= k; }
+    const l = rad[i * 4] * 0.3 + rad[i * 4 + 1] * 0.6 + rad[i * 4 + 2] * 0.1, over = l - 1.5;
+    if (over > 0) { const k = (1.5 + over / (1 + over * 0.7)) / l; for (let c = 0; c < 3; c++) rad[i * 4 + c] *= k; }
   }
+  yield;
   spread(rad, dir, solid);
-
   yield;
   return { rad, dir, shade: contactShade(level, holes) };
 }
 
 /** Light that reaches texel centres straight from one lamp; four sub-samples give soft shadow edges. */
-function direct(lamp, pass, solid, rad, dir, lum) {
+function* direct(lamp, pass, solid, rad, dir, lum) {
   const { range, power, color } = lamp, weight = color[0] * 0.3 + color[1] * 0.6 + color[2] * 0.1, rise = Math.max(0.2, lamp.y - 0.9);
   const x0 = Math.max(0, Math.floor((lamp.x - range) / TEXEL)), x1 = Math.min(N - 1, Math.floor((lamp.x + range) / TEXEL));
   const z0 = Math.max(0, Math.floor((lamp.z - range) / TEXEL)), z1 = Math.min(N - 1, Math.floor((lamp.z + range) / TEXEL));
   for (let tz = z0; tz <= z1; tz++) for (let tx = x0; tx <= x1; tx++) {
     const i = tx + tz * N;
+    if (tx === x0 && tz % 8 === 0) yield;
     if (solid[i]) continue;
     const x = (tx + 0.5) * TEXEL, z = (tz + 0.5) * TEXEL, dx = lamp.x - x, dz = lamp.z - z, d = Math.hypot(dx, dz);
     if (d >= range) continue;

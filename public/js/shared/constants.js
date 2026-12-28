@@ -106,3 +106,12 @@ export const SLAM = {
   stunMs: 1500, dodgeHeight: 0.25,            // hiders it touches are knocked down, unless they are in the air
   knockOut: 5, knockUp: 3.6, recoverMs: 700,  // Sahur is stuck for a moment after the impact
 };
+
+// ---- boarding up -------------------------------------------------------------------------
+// Hiders nail planks across doors and windows. Nobody gets through until Sahur has smacked them down.
+export const BOARD = {
+  hp: 2,                        // bat hits; the last one takes the door or window behind the planks with it
+  perRound: 3,                  // barricades each hider can put up in a round
+  buildMs: 1800, pryMs: 900,    // hold still this long to nail up / to pull down again
+  reach: 1.8, noiseRadius: 10, knockEveryMs: 450,
+};

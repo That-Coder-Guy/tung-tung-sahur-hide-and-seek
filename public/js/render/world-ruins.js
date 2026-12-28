@@ -1,5 +1,6 @@
 // What a hole looks like: broken brick or timber sections where standing walls, hedges and roofs meet a gap, and the
-// stumps of trees, lamp posts and cars. Rebuilt from the current damage whenever something new breaks.
+// stumps of trees, lamp posts and cars. Rebuilt from the current damage whenever something new breaks; both builders are
+// generators that pause often, because a shock wave breaks something new every few frames.
 import { CELL, GRID, WALL_H, STRUCT, rng } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
 import { extents, isWallish } from './world-house.js';
@@ -7,7 +8,7 @@ import { hedgeSide } from './world-yard.js';
 
 const N = GRID, SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-export function buildRuins(g, level, survey, damage) {
+export function* buildRuins(g, level, survey, damage) {
   const { struct } = level;
   for (let i = 0; i < N * N; i++) {
     if (!damage.gone(i)) continue;
@@ -20,10 +21,11 @@ export function buildRuins(g, level, survey, damage) {
       const shed = survey.buildings[survey.comp[j]].shed, ry = dx ? -dx * Math.PI / 2 : dz > 0 ? Math.PI : 0;      // local +z = into the gap
       g.at((x + 0.5 + dx / 2) * CELL, 0, (z + 0.5 + dz / 2) * CELL, { ry }, () => { for (const [y0, y1] of extents(struct[j])) section(g, y0, y1, shed, rnd); });
     }
+    yield;
   }
   for (const p of level.props) {
     const id = damage.prop[p.id];
-    if (id >= 0 && damage.isBroken(id) && STUMPS[p.type]) g.at(p.x, 0, p.z, { ry: p.rot * Math.PI / 2 }, () => STUMPS[p.type](g, rng(p.id * 13 + 1)));
+    if (id >= 0 && damage.isBroken(id) && STUMPS[p.type]) { g.at(p.x, 0, p.z, { ry: p.rot * Math.PI / 2 }, () => STUMPS[p.type](g, rng(p.id * 13 + 1))); yield; }
   }
 }
 /** End of a torn wall: plaster skins on both faces, brick core with jutting stones (or shed boards on a post). */
@@ -32,27 +34,28 @@ function section(g, y0, y1, shed, rnd) {
   g.paint(shed ? '#5d4433' : '#9c5f4c', shed ? LAYER.GRAIN : LAYER.BRICK);
   g.quad([-half, y0, 0.002], [half, y0, 0.002], [half, y1, 0.002], [-half, y1, 0.002], [[0, y0], [CELL, y0], [CELL, y1], [0, y1]]);
   if (shed) {
-    g.paint('#b98d62', LAYER.GRAIN); g.box(0, y0, 0.03, 0.12, h, 0.1, 0.008);
-    for (let y = y0; y < y1 - 0.05; y += 0.2) for (const s of [-1, 1]) g.box(s * 0.235, y + 0.01, 0.02 + rnd() * 0.05, 0.03, 0.18, 0.06 + rnd() * 0.2, 0);
+    g.paint('#b98d62', LAYER.GRAIN); g.box(0, y0, 0.03, 0.12, h, 0.1, 0, 'f');
+    for (let y = y0; y < y1 - 0.05; y += 0.2) for (const s of [-1, 1]) g.box(s * 0.235, y + 0.01, 0.02 + rnd() * 0.05, 0.03, 0.18, 0.06 + rnd() * 0.2, 0, 'f');
     return;
   }
   for (let y = y0; y < y1 - 0.03;) {             // ragged plaster edge
     const t = Math.min(y1 - y, 0.1 + rnd() * 0.2);
-    g.paint('#eadcc6', LAYER.PLASTER); for (const s of [-1, 1]) { const d = 0.02 + rnd() * 0.1; g.box(s * 0.236, y, d / 2, 0.034, t, d, 0); }
+    g.paint('#eadcc6', LAYER.PLASTER); for (const s of [-1, 1]) { const d = 0.02 + rnd() * 0.1; g.box(s * 0.236, y, d / 2, 0.034, t, d, 0, 'f'); }
     y += t;
   }
   for (let y = y0 + rnd() * 0.05, row = 0; y < y1 - 0.1; y += 0.145, row++) for (const s of row % 2 ? [-0.1, 0.1] : [0]) {
     if (rnd() < 0.25) continue;
     const d = 0.05 + rnd() * rnd() * 0.24;
-    g.paint(['#b8705a', '#a86350', '#c4826a', '#9a5c4c'][Math.floor(rnd() * 4)], LAYER.CONCRETE); g.box(s + (rnd() - 0.5) * 0.03, y, d / 2, 0.2, 0.125, d, 0.012);
+    g.paint(['#b8705a', '#a86350', '#c4826a', '#9a5c4c'][Math.floor(rnd() * 4)], LAYER.CONCRETE); g.box(s + (rnd() - 0.5) * 0.03, y, d / 2, 0.2, 0.125, d, 0, 'f');
   }
 }
 /** Closes the attic where roof squares are missing: boarded sections up to the slope, with rafter ends. */
-export function buildRoofRuins(g, building, damage) {
+export function* buildRoofRuins(g, building, damage) {
   const { W, inside, owner, X, Z, H } = building.roof;
   for (let i = W; i < W * W - W; i++) {
     if (!inside[i] || !damage.isBroken(owner[i])) continue;
     const rnd = rng(i * 17 + 3);
+    yield;
     // [neighbour, lattice corners of the shared edge ordered so that the face looks into the gap]
     for (const [j, a, b] of [[i + 1, i + 1, i + W + 1], [i - 1, i + W, i], [i + W, i + W + 1, i + W], [i - W, i, i + 1]]) {
       if (!inside[j] || damage.isBroken(owner[j])) continue;
@@ -60,7 +63,7 @@ export function buildRoofRuins(g, building, damage) {
       g.paint('#b0896a', LAYER.PLANKS); g.quad([P[0], WALL_H, P[1]], [Q[0], WALL_H, Q[1]], [Q[0], hb, Q[1]], [P[0], ha, P[1]], [[0, 0], [CELL, 0], [CELL, hb - WALL_H], [0, ha - WALL_H]]);
       const mx = (P[0] + Q[0]) / 2, mz = (P[1] + Q[1]) / 2, len = 0.15 + rnd() * 0.35, dx = Math.sign(i % W - j % W), dz = dx ? 0 : Math.sign(i - j);
       g.paint('#a97c58', LAYER.GRAIN);           // joist and rafter stubs reaching into the hole
-      for (const y of [WALL_H + 0.02, (ha + hb) / 2 - 0.14]) if (rnd() < 0.8) g.box(mx + dx * len / 2, y, mz + dz * len / 2, dx ? len : 0.09, 0.11, dz ? len : 0.09, 0.01);
+      for (const y of [WALL_H + 0.02, (ha + hb) / 2 - 0.14]) if (rnd() < 0.8) g.box(mx + dx * len / 2, y, mz + dz * len / 2, dx ? len : 0.09, 0.11, dz ? len : 0.09, 0);
     }
   }
 }

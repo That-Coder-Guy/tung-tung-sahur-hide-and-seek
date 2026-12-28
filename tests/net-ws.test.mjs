@@ -190,6 +190,29 @@ test('lost players are dropped after the grace period, then the room; a late ret
   });
 });
 
+test('a seeker who disappears ends the round after a few seconds and gets score and turn back on return', async () => {
+  await withServer({ SimClass: undefined }, async server => {
+    const storage = new Storage(), a = await player(server, 'A', { storage }), b = await player(server, 'B');
+    await until(() => row(server, b.selfId), 3000);
+    a.action('settings', { bots: 0, hideSec: 10, rounds: 3 });
+    a.action('start');
+    const { sim } = await until(() => server.rooms.get('ROOM').runner.snapshot.phase === 'hiding', 3000).then(() => server.rooms.get('ROOM').runner);
+    sim.phaseEnd = sim.t + 100;                      // no need to wait for the hiding phase
+    await until(() => b.snapshot.phase === 'seeking' && b.snapshot.seekerId === a.selfId, 3000, 'A to seek');
+    sim.player(a.selfId).score = 77;
+    a.transport.WebSocketClass = class { constructor() { throw new Error('offline'); } };
+    a.transport.ws.terminate();
+    const took = await until(() => b.snapshot.phase === 'results', 9500, 'the round to end');
+    assert.ok(took > 7000, `ended after ${took} ms`);
+    assert.equal(b.snapshot.results.reason, 'seeker_left');
+    a.transport.WebSocketClass = WebSocket;
+    await until(() => row(server, a.selfId), 9000, 'A to be back');
+    const { score, seeks } = row(server, a.selfId);
+    assert.deepEqual([score, seeks], [77, 1]);
+    await Promise.all([a.leave(), b.leave()]);
+  });
+});
+
 test('the server restarts: clients come back by themselves', async () => {
   let server = await startServer({ port: 0, host: '127.0.0.1', SimClass: FakeSim });
   const { port } = server;

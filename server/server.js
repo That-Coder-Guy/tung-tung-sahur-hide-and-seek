@@ -26,7 +26,7 @@ export const LIMITS = {
   rooms: 40,
   connections: 400, connectionsPerIp: 40,
   helloMs: 5000,
-  reclaimMs: 20000,          // a lost player keeps their place this long
+  reclaimMs: 20000,          // a lost player can come back this long (AWAY in net/host.js: a round waits less for its seeker)
   pingMs: 5000,              // two unanswered pings and the connection is dead
   bufferedBytes: 64 * 1024,  // slow receivers skip snapshots instead of queueing them
 };
@@ -64,6 +64,12 @@ class Room {
     if (!this.runner.join(client.id, { name, color })) return null;
     this.clients.set(client.id, client);
     return client;
+  }
+
+  /** One client state. A player who was away for so long that the game went on without them rejoins it by this. */
+  hear({ id }, raw, ws, reject) {
+    if (this.runner.admit(id, raw)) return;
+    if (this.runner.has(id)) reject(); else refuse(ws, CLOSE.FULL, 'full', 'Your place in this game was taken while you were away.');
   }
 
   /** The connection is gone; the player stays for a while in case it comes back. */
@@ -174,7 +180,7 @@ function createGameServer({ clock, limits, SimClass }) {
       if (!isBinary) try { msg = JSON.parse(data.toString()); } catch { /* not JSON */ }
       if (!msg || typeof msg !== 'object') { reject(); return; }
       if (msg.t === 'hello' && !seat) seat = enterRoom(ws, msg);
-      else if (msg.t === 's' && seat) { if (!seat.room.runner.uplink(seat.client.id, msg.d)) reject(); }
+      else if (msg.t === 's' && seat) seat.room.hear(seat.client, msg.d, ws, reject);
       else if (msg.t === 'bye' && seat) { seat.room.remove(seat.client); ws.close(1000); }
       else reject();
     });

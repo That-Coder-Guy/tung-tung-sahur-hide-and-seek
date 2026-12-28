@@ -71,14 +71,14 @@ function laundry(g, { rnd }) {
   for (let i = 0; i < 3; i++) { g.paint(pick(rnd, FABRICS), L.FABRIC); const a = i * 2.1 + rnd(); g.at(Math.cos(a) * 0.38, 0.79, Math.sin(a) * 0.38, { ry: -a, rz: -0.5 }, () => g.ball(0.04, -0.03, 0, 0.13, 0.05, 0.11, 8)); }
 }
 function basket(g, h) {
-  const rows = 8;
+  const rows = g.simple ? 5 : 8;
   for (let i = 0; i < rows; i++) {               // woven bands, alternating tones
     const y0 = i / rows * h, y1 = (i + 1) / rows * h, s = t => 0.76 + 0.14 * Math.sin(t / h * 1.9), w0 = s(y0), w1 = s(y1);
     g.paint(i % 2 ? '#d9a566' : '#c48c50', L.FABRIC);
-    g.loft(0, 0, 0, [[y0, w0, w0, 0.2], [y0 + 0.02, w0 + 0.05, w0 + 0.05, 0.22], [y1 - 0.02, w1 + 0.05, w1 + 0.05, 0.22], [y1, w1, w1, 0.2]], { capStart: i === 0 });
+    g.loft(0, 0, 0, g.simple ? [[y0, w0 + 0.03, w0 + 0.03, 0.2], [y1, w1 + 0.03, w1 + 0.03, 0.2]] : [[y0, w0, w0, 0.2], [y0 + 0.02, w0 + 0.05, w0 + 0.05, 0.22], [y1 - 0.02, w1 + 0.05, w1 + 0.05, 0.22], [y1, w1, w1, 0.2]], {});
   }
   g.paint('#a06c3b', L.FABRIC); g.loft(0, h - 0.03, 0, [[0, 0.93, 0.93, 0.24], [0.05, 0.96, 0.96, 0.25], [0.07, 0.9, 0.9, 0.23], [0.02, 0.82, 0.82, 0.2]], {});
-  g.paint('#5a3b2a'); g.box(0, h - 0.06, 0, 0.8, 0.02, 0.8, 0);
+  g.paint('#5a3b2a'); g.loft(0, h - 0.06, 0, [[0, 0.84, 0.84, 0.2], [0.02, 0.84, 0.84, 0.2]], { capEnd: true });
   for (const s of [-1, 1]) { g.paint('#a06c3b'); g.tube([[s * 0.46, 0.5, -0.12], [s * 0.5, 0.58, -0.08], [s * 0.5, 0.58, 0.08], [s * 0.46, 0.5, 0.12]], 0.02, 6); }
 }
 function sofa(g, { rnd }) { couch(g, 2.0, 2, pick(rnd, FABRICS), rnd); }
@@ -102,7 +102,7 @@ function table(g, { rnd, room, glow, halo, outdoor }) {
     g.box(0.62, 0.2, 0.02, 0.5, 0.42, 0.72, 0.015); g.paint(BRASS); for (const y of [0.32, 0.5]) g.ball(0.62, y, -0.36, 0.022, 0.022, 0.022, 6);
     tableLamp(g, glow, halo, -0.72, 0.75, 0.22, rnd);
     bookStack(g, 0.68, 0.75, 0.18, 4, rnd);
-    g.paint('#fff7e4'); g.at(-0.05, 0.752, -0.1, { ry: 0.12 }, () => { g.box(-0.13, 0, 0, 0.25, 0.018, 0.34, 0.004); g.box(0.13, 0, 0, 0.25, 0.018, 0.34, 0.004); g.paint('#9a8f86'); for (let i = 0; i < 6; i++) for (const s of [-0.13, 0.13]) g.box(s, 0.018, -0.12 + i * 0.045, 0.18, 0.002, 0.008, 0); });
+    g.paint('#fff7e4'); g.at(-0.05, 0.752, -0.1, { ry: 0.12 }, () => { g.box(-0.13, 0, 0, 0.25, 0.018, 0.34, 0.004); g.box(0.13, 0, 0, 0.25, 0.018, 0.34, 0.004); g.paint('#9a8f86'); for (let i = 0; i < 6; i++) for (const s of [-0.13, 0.13]) g.box(s, 0.018, -0.12 + i * 0.045, 0.18, 0.002, 0.008, 0, 'blrfk'); });
     g.paint('#3f9e97'); g.cyl(0.3, 0.75, -0.2, 0.04, 0.045, 0.1, 10);
     return;
   }
@@ -182,18 +182,24 @@ function bookshelf(g, { rnd, glow }) {
   const shelves = [0.06, 0.44, 0.82, 1.2, 1.57]; for (const y of shelves) g.box(0, y, 0, 1.4, 0.04, 0.44, 0.006);
   shelves.forEach((y0, row) => {
     const y = y0 + 0.04, max = row === 4 ? 0.29 : 0.31;
+    let left = null;                             // the previous book, if it stands right next to this one
     for (let x = -0.67; x < 0.62;) {
-      if (rnd() < 0.09 && x < 0.45) { trinket(g, x + 0.11, y, -0.02, rnd, glow); x += 0.24; continue; }
-      const w = 0.035 + rnd() * 0.04, h = max * (0.68 + rnd() * 0.3), d = 0.26 + rnd() * 0.07;
-      g.paint(pick(rnd, ['#c4573a', '#2f7d78', '#e0a13a', '#4c69b0', '#8d4c86', '#5f9450', '#f0dfc0', '#a8362f'])); g.box(x + w / 2, y, 0.03, w - 0.004, h, d, 0);
-      if (rnd() < 0.45) { g.paint('#f8e2a0'); g.box(x + w / 2, y + h * 0.7, 0.03 - d / 2 - 0.0005, w * 0.7, 0.02, 0.004, 0); }
-      x += w + (rnd() < 0.08 ? 0.05 : 0.001);
+      if (rnd() < 0.09 && x < 0.45) { left?.side('r'); trinket(g, x + 0.11, y, -0.02, rnd, glow); x += 0.24; left = null; continue; }
+      const w = (g.simple ? 0.045 : 0.035) + rnd() * 0.04, h = max * (0.68 + rnd() * 0.3), d = 0.26 + rnd() * 0.07, gap = rnd() < 0.08;
+      const lower = left && h <= left.h && d <= left.d, higher = left && h >= left.h && d >= left.d;       // whose side is hidden by the other
+      if (left && !higher) left.side('r');
+      g.paint(pick(rnd, ['#c4573a', '#2f7d78', '#e0a13a', '#4c69b0', '#8d4c86', '#5f9450', '#f0dfc0', '#a8362f'])); const color = g.c, X = x;
+      const side = s => { g.paint(color); g.box(X + w / 2, y, 0.03, w - 0.004, h, d, 0, 'lrbtfk'.replace(s, '')); };
+      g.box(x + w / 2, y, 0.03, w - 0.004, h, d, 0, lower ? 'lrbk' : 'rbk');
+      if (rnd() < 0.45) { const z = 0.03 - d / 2 - 0.0025, r = w * 0.35, c = x + w / 2, q = y + h * 0.7; g.paint('#f8e2a0'); g.quad([c + r, q, z], [c - r, q, z], [c - r, q + 0.02, z], [c + r, q + 0.02, z]); }
+      x += w + (gap ? 0.05 : 0.001); left = gap ? null : { h, d, side };
+      if (gap || x >= 0.62) side('r');
     }
   });
 }
 function trinket(g, x, y, z, rnd, glow) {
   const k = rnd();
-  if (k < 0.35) { g.paint('#d8704a'); g.cyl(x, y, z, 0.045, 0.06, 0.09, 10); g.paint('#5fa860'); for (let i = 0; i < 9; i++) g.leaf(x, y + 0.08, z, Math.cos(i), 1, Math.sin(i), 0.14, rnd); }
+  if (k < 0.35) { g.paint('#d8704a'); g.cyl(x, y, z, 0.045, 0.06, 0.09, 10); g.paint('#5fa860'); for (let i = 0; i < (g.simple ? 6 : 9); i++) g.leaf(x, y + 0.08, z, Math.cos(i), 1, Math.sin(i), 0.14, rnd); }
   else if (k < 0.7) { g.paint(BRASS); g.cyl(x, y, z, 0.05, 0.02, 0.05, 10); g.paint('#4c8fc4'); g.ball(x, y + 0.13, z, 0.075, 0.075, 0.075, 12); g.paint('#7fc06a'); g.ball(x + 0.02, y + 0.15, z - 0.03, 0.052, 0.045, 0.05, 7); }
   else { g.paint(CREAM); g.cyl(x, y, z, 0.04, 0.035, 0.08, 8); glow.paint([2.2, 1.2, 0.4]); glow.ball(x, y + 0.105, z, 0.012, 0.025, 0.012, 6); }
 }
@@ -214,15 +220,15 @@ function plant(g, { rnd }) {
   g.paint(pick(rnd, ['#d8704a', '#3f8a8a', CREAM])); g.lathe(0, 0, 0, [[0.13, 0], [0.19, 0.27], [0.19, 0.27], [0.215, 0.28], [0.215, 0.34], [0.19, 0.345], [0.17, 0.3]], 14, { capStart: true });
   g.paint('#5a3b2a'); g.cyl(0, 0.29, 0, 0.175, 0.175, 0.03, 12);
   for (let i = 0; i < 13; i++) {                 // arching blades
-    const a = i * 2.4, up = 0.45 + (i % 4) * 0.13, out = 0.13 + (3 - i % 4) * 0.045 + rnd() * 0.03, w = 0.055, c = Math.cos(a), s = Math.sin(a), rows = [];
-    for (let k = 0; k <= 4; k++) { const t = k / 4, r = 0.03 + out * t ** 1.5, y = 0.31 + up * Math.sin(t * 1.75) * 0.95, ww = w * Math.sin(Math.min(1, t * 1.05 + 0.14) * 2.9) + 0.003; rows.push([[c * r - s * ww, y, s * r + c * ww], [c * (r - 0.01), y - 0.014, s * (r - 0.01)], [c * r + s * ww, y, s * r - c * ww]]); }
-    g.paint(['#3f8a52', '#57a35a', '#74bb60', '#4b9a68'][i % 4], L.FLAT, 0.008); g.skin(rows, { closed: false }); g.skin(rows, { closed: false, flip: true });
+    const a = i * 2.4, up = 0.45 + (i % 4) * 0.13, out = 0.13 + (3 - i % 4) * 0.045 + rnd() * 0.03, w = 0.055, c = Math.cos(a), s = Math.sin(a), rows = [], n = g.simple ? 3 : 4;
+    for (let k = 0; k <= n; k++) { const t = k / n, r = 0.03 + out * t ** 1.5, y = 0.31 + up * Math.sin(t * 1.75) * 0.95, ww = w * Math.sin(Math.min(1, t * 1.05 + 0.14) * 2.9) + 0.003; rows.push([[c * r - s * ww, y, s * r + c * ww], [c * (r - 0.01), y - 0.014, s * (r - 0.01)], [c * r + s * ww, y, s * r - c * ww]]); }
+    g.paint(['#3f8a52', '#57a35a', '#74bb60', '#4b9a68'][i % 4], L.FLAT, 0.008); g.thin(() => g.skin(rows, { closed: false }));
   }
 }
 function rug(g, { rnd }) {
   const [a, b, c] = pick(rnd, [['#b8433a', '#f3d9a4', '#2f6f78'], ['#2f6f78', '#f0c06a', '#c4573a'], ['#6a4a8c', '#f2c9b0', '#e0a13a']]);
-  g.paint(CREAM, L.FABRIC); for (let i = 0; i < 28; i++) for (const s of [-1, 1]) g.box(s * 0.965, 0.004, -0.68 + i * 0.0504, 0.06, 0.008, 0.02, 0);
-  for (const [w, d, y, col] of [[1.88, 1.44, 0.014, a], [1.72, 1.28, 0.016, b], [1.64, 1.2, 0.018, a], [1.36, 0.92, 0.02, c], [1.3, 0.86, 0.022, a]]) { g.paint(col, L.CARPET); g.box(0, 0.002, 0, w, y - 0.002, d, 0.004); }
+  g.paint(CREAM, L.FABRIC); for (let i = 0; i < 28; i++) for (const s of [-1, 1]) g.box(s * 0.965, 0.004, -0.68 + i * 0.0504, 0.06, 0.008, 0.02, 0, 'lrbfk');
+  for (const [w, d, y, col] of [[1.88, 1.44, 0.014, a], [1.72, 1.28, 0.016, b], [1.64, 1.2, 0.018, a], [1.36, 0.92, 0.02, c], [1.3, 0.86, 0.022, a]]) { g.paint(col, L.CARPET); g.box(0, 0.002, 0, w, y - 0.002, d, 0, 'b'); }
   const diamond = (x, z, r, y, col) => { g.paint(col, L.CARPET); g.quad([x - r, y, z], [x, y, z + r], [x + r, y, z], [x, y, z - r]); };
   diamond(0, 0, 0.38, 0.0235, b); diamond(0, 0, 0.27, 0.025, c); diamond(0, 0, 0.13, 0.0265, b); for (const s of [-1, 1]) { diamond(s * 0.48, 0, 0.15, 0.0235, b); diamond(s * 0.48, 0, 0.08, 0.025, c); }
 }
@@ -256,13 +262,13 @@ function doghouse(g, { rnd }) {
 function tree(g, { rnd, glow, halo }) {
   const bark = pick(rnd, ['#8a6148', '#7a5a4a', '#96704f']), mango = rnd() < 0.5, tall = 0.9 + rnd() * 0.25, lean = (rnd() - 0.5) * 0.3;
   g.paint(bark, L.GRAIN); g.lathe(0, 0, 0, [[0.34, 0], [0.24, 0.12], [0.19, 0.5], [0.165, 1.3], [0.15, 2.1 * tall]], 10);
-  for (let i = 0; i < 5; i++) { const a = i / 5 * 6.283 + 0.4; g.tube([[Math.cos(a) * 0.12, 0.16, Math.sin(a) * 0.12], [Math.cos(a) * 0.3, 0.04, Math.sin(a) * 0.3], [Math.cos(a) * 0.46, -0.03, Math.sin(a) * 0.46]], [0.09, 0.06, 0.02], 6); }
+  if (!g.simple) for (let i = 0; i < 5; i++) { const a = i / 5 * 6.283 + 0.4; g.tube([[Math.cos(a) * 0.12, 0.16, Math.sin(a) * 0.12], [Math.cos(a) * 0.3, 0.04, Math.sin(a) * 0.3], [Math.cos(a) * 0.46, -0.03, Math.sin(a) * 0.46]], [0.09, 0.06, 0.02], 6); }
   const top = 2.05 * tall, clumps = [[lean, top + 1.35, 0, 1.05]];
   for (let i = 0; i < 5; i++) { const a = i / 5 * 6.283 + rnd() * 0.7, r = 0.75 + rnd() * 0.3; clumps.push([Math.cos(a) * r + lean, top + 0.62 + rnd() * 0.5, Math.sin(a) * r, 0.68 + rnd() * 0.2]); }
   for (const [x, y, z] of clumps.slice(1, 5)) { g.paint(bark, L.GRAIN); g.tube([[0, top * 0.82, 0], [x * 0.45, top + 0.1, z * 0.45], [x * 0.85, y - 0.1, z * 0.85]], [0.1, 0.07, 0.04], 6); }
   const greens = pick(rnd, [['#2f6b3f', '#86bf58'], ['#35704a', '#9ac25e'], ['#2c6350', '#6fb473']]);
-  for (const [x, y, z, r] of clumps) g.foliage(x, y, z, r, r * 0.76, r, greens, rnd, { leaves: 58, leaf: 0.16, sway: 0.05, seg: 11 });
-  if (mango) for (let i = 0; i < 12; i++) { const c = clumps[1 + i % 5], a = rnd() * 6.283; g.paint(pick(rnd, ['#ffb03a', '#ff8a3a', '#ffd04a']), L.FLAT, 0.06); g.ball(c[0] + Math.cos(a) * c[3] * 0.8, c[1] - c[3] * (0.45 + rnd() * 0.15), c[2] + Math.sin(a) * c[3] * 0.8, 0.07, 0.09, 0.07, 7); }
+  for (const [x, y, z, r] of clumps) g.foliage(x, y, z, r, r * 0.76, r, greens, rnd, { leaves: 44, leaf: 0.17, sway: 0.05, seg: 11 });
+  if (mango) for (let i = 0; i < (g.simple ? 9 : 12); i++) { const c = clumps[1 + i % 5], a = rnd() * 6.283; g.paint(pick(rnd, ['#ffb03a', '#ff8a3a', '#ffd04a']), L.FLAT, 0.06); g.ball(c[0] + Math.cos(a) * c[3] * 0.8, c[1] - c[3] * (0.45 + rnd() * 0.15), c[2] + Math.sin(a) * c[3] * 0.8, 0.07, 0.09, 0.07, 7); }
   else if (rnd() < 0.8) {                         // a tyre swing's cheerful cousin: paper lantern on a cord
     const c = clumps[1], x = c[0] * 1.1, z = c[2] * 1.1, y = 1.95; g.paint(DARK); g.tube([[x, c[1] - 0.3, z], [x, y + 0.17, z]], 0.007, 3);
     glow.paint([1.8, 0.62, 0.22]); glow.ball(x, y, z, 0.15, 0.17, 0.15, 12); g.paint('#8a3528'); g.cyl(x, y + 0.15, z, 0.06, 0.06, 0.03, 10); g.cyl(x, y - 0.18, z, 0.06, 0.06, 0.03, 10); halo(x, y, z, 1.2, [0.28, 0.1, 0.035]);
@@ -321,19 +327,19 @@ function crate(g, { rnd }) {
 function flowers(g, { rnd }) {
   for (let i = 0; i < 7; i++) {
     const a = i * 2.4, r = 0.08 * Math.sqrt(i), x = Math.cos(a) * r, z = Math.sin(a) * r, h = 0.2 + rnd() * 0.17, c = pick(rnd, ['#ff7a5c', '#ffd25e', '#ff9ec4', '#fff2dc', '#c79bff']);
-    g.paint('#5a9a4c', L.FLAT, 0.02); for (const s of [1, -1]) g.quad([x - 0.007 * s, 0, z], [x + 0.007 * s, 0, z], [x + 0.01 + 0.005 * s, h, z], [x + 0.01 - 0.005 * s, h, z]); for (let k = 0; k < 2; k++) g.leaf(x, h * 0.3, z, Math.cos(a + k * 3), 0.8, Math.sin(a + k * 3), 0.13, rnd);
+    g.paint('#5a9a4c', L.FLAT, 0.02); g.thin(() => g.quad([x - 0.007, 0, z], [x + 0.007, 0, z], [x + 0.015, h, z], [x + 0.005, h, z])); for (let k = 0; k < 2; k++) g.leaf(x, h * 0.3, z, Math.cos(a + k * 3), 0.8, Math.sin(a + k * 3), 0.13, rnd);
     g.paint(c, L.FLAT, 0.03); for (let k = 0; k < 5; k++) {               // five flat petals
       const at = (b, r, y) => [x + 0.01 + Math.cos(b) * r, h + y, z + Math.sin(b) * r], b = k / 5 * 6.283, p = [at(b, 0.008, 0), at(b + 0.55, 0.045, 0.012), at(b, 0.07, 0.004), at(b - 0.55, 0.045, 0.012)];
-      g.quad(...p); g.quad(...p.reverse());
+      g.thin(() => g.quad(...p));
     }
-    g.paint('#ffb52e', L.FLAT, 0.03); g.box(x + 0.01, h, z, 0.03, 0.016, 0.03, 0);
+    g.paint('#ffb52e', L.FLAT, 0.03); g.box(x + 0.01, h, z, 0.03, 0.016, 0.03, 0, g.simple ? 'blrfk' : 'b');
   }
 }
 const MODELS = { bed, wardrobe, bathtub, laundry, sofa, armchair, table, counter, stove, fridge, toilet, sink, bookshelf, tv, plant, rug, bush, bin, doghouse, tree, car, bench, rock, lamp, crate, flowers };
 
 // ---- moving parts ----------------------------------------------------------------------
 // pose(o, open 0..1, shake -1..1 wobble) sets the part's local transform on a dummy Object3D that starts reset at `at`.
-// Geometry is tinted per instance, so tintable surfaces are painted near-white.
+// Geometry is tinted per instance, so tintable surfaces are painted near-white. thin = made of leaves or cloth.
 const MOVERS = {
   bed: [{
     at: [0, 0.46, 0.34],
@@ -354,8 +360,8 @@ const MOVERS = {
     pose(o, open, shake) { o.rotation.y = s * (-open * 1.85 - Math.abs(shake) * 0.14); },
   })),
   bathtub: [{
-    at: [-0.94, 0, -0.46], tint: () => '#ffffff',
-    build(g) { g.paint('#f3f8f4', L.FABRIC); curtain(g, 0.6, 0, 1.2, 2.0, 0.3, 0.05, 8); g.paint('#5cb8c9', L.FABRIC); curtain(g, 0.6, -0.004, 1.21, 0.62, 0.42, 0.05, 8); g.paint(BRASS); for (let i = 0; i < 9; i++) g.ball(0.03 + i * 0.142, 2.015, 0, 0.022, 0.026, 0.022, 5); },
+    at: [-0.94, 0, -0.46], thin: true, tint: () => '#ffffff',
+    build(g) { g.paint('#f3f8f4', L.FABRIC); curtain(g, 0.6, 0, 1.2, 2.0, 0.3, 0.05, 8, -1); g.paint('#5cb8c9', L.FABRIC); curtain(g, 0.6, -0.004, 1.21, 0.62, 0.42, 0.05, 8, -1); g.paint(BRASS); for (let i = 0; i < 9; i++) g.ball(0.03 + i * 0.142, 2.015, 0, 0.022, 0.026, 0.022, 5); },
     pose(o, open, shake) { o.scale.x = 1 - open * 0.68 + shake * 0.05; o.rotation.x = shake * 0.06; },
   }],
   laundry: [{
@@ -369,10 +375,10 @@ const MOVERS = {
     pose(o, open, shake) { o.rotation.x = open * 1.7 + Math.abs(shake) * 0.24; },
   }],
   bush: [{
-    at: [0, 0, 0], tint: rnd => pick(rnd, BUSH_GREENS),
+    at: [0, 0, 0], thin: true, tint: rnd => pick(rnd, BUSH_GREENS),
     build(g) {
       const rnd = rng(9), c = [[0.42, 0.42, 0.42], [1.25, 1.25, 1.15]];
-      for (const [x, y, z, r] of [[0, 0.78, 0, 0.55], [-0.34, 0.5, 0.18, 0.42], [0.36, 0.52, 0.1, 0.42], [0.05, 0.46, -0.36, 0.42], [-0.02, 0.48, 0.36, 0.38], [-0.3, 0.42, -0.26, 0.36]]) g.foliage(x, y, z, r, r * 0.9, r, c, rnd, { leaves: 44, leaf: 0.14, sway: 0.02, seg: 10 });
+      for (const [x, y, z, r] of [[0, 0.78, 0, 0.55], [-0.34, 0.5, 0.18, 0.42], [0.36, 0.52, 0.1, 0.42], [0.05, 0.46, -0.36, 0.42], [-0.02, 0.48, 0.36, 0.38], [-0.3, 0.42, -0.26, 0.36]]) g.foliage(x, y, z, r, r * 0.9, r, c, rnd, { leaves: 36, leaf: 0.15, sway: 0.02, seg: 10 });
       for (let i = 0; i < 16; i++) { const a = rnd() * 6.283, h = 0.45 + rnd() * 0.7, r = h > 0.85 ? 0.42 : 0.72; g.paint([2.6, 0.75, 0.6], L.FLAT, 0.03); g.ball(Math.cos(a) * r, h, Math.sin(a) * r, 0.035, 0.035, 0.035, 5); }
     },
     pose(o, open, shake) { o.scale.set(1 + open * 0.12 + Math.abs(shake) * 0.05, 1 - open * 0.1 + shake * 0.07, 1 + open * 0.12 + Math.abs(shake) * 0.05); o.rotation.x = shake * 0.1; o.rotation.z = shake * 0.13; },
@@ -387,10 +393,11 @@ const MOVERS = {
 const SHAKE = { soft: { time: 0.7, amp: 0.45 }, strong: { time: 1.0, amp: 1.0 } };
 
 /**
- * Builds every prop of the level. Static geometry goes into g (lit surfaces) and glow (emissive).
+ * Builds every prop of the level. Static geometry goes into g (lit surfaces) and glow (emissive). Only what stands
+ * outdoors throws a shadow: indoors the roof keeps the moon out and the light grid darkens the feet of things.
  * Returns { group, update(dt), shake(spotId, strong), open(spotId, bool), setBroken(propId, bool), dispose }.
  */
-export function buildProps(level, { g, glow, halo, damage, material, castShadow }) {
+export function buildProps(level, { g, glow, halo, damage, material, leafy, shadows }) {
   const group = new THREE.Group(), kinds = new Map(), bySpot = new Map(), byProp = new Map(), kitchen = pick(rng(level.seed + 17), ['#4fa08f', '#e9b25a', '#d9705a', '#6f94c4']);
   for (const p of level.props) {
     const rnd = rng(level.seed * 31 + p.id * 977 + 5), cell = Math.floor(p.x / 0.5) + Math.floor(p.z / 0.5) * level.size, room = level.rooms[level.roomId[cell]]?.kind;
@@ -399,11 +406,13 @@ export function buildProps(level, { g, glow, halo, damage, material, castShadow 
     const put = (x, y, z, size, color) => { const v = new THREE.Vector3(x, y, z).applyMatrix4(base); halo(v.x, v.y, v.z, size, color); };
     damage.use(damage.tag(damage.prop[p.id]));
     for (const b of [g, glow]) { b.stack.push(b.m); b.m = base; }
+    g.cast = !room && p.type !== 'flowers';
     MODELS[p.type](g, { rnd, room, tone: p.type === 'counter' ? kitchen : tint, glow, halo: put, outdoor: !room });
     for (const b of [g, glow]) b.m = b.stack.pop();
+    g.cast = true;
     (MOVERS[p.type] ?? []).forEach((part, i) => {
       const key = p.type + i;
-      if (!kinds.has(key)) kinds.set(key, { part, items: [] });
+      if (!kinds.has(key)) kinds.set(key, { part, items: [], outdoor: !room });
       const state = bySpot.get(p.spot) ?? { base, open: 0, target: 0, shakeT: 0, shake: SHAKE.soft, moving: true, broken: false, slots: [] };
       if (p.spot >= 0) bySpot.set(p.spot, state);
       byProp.set(p.id, state);
@@ -416,8 +425,8 @@ export function buildProps(level, { g, glow, halo, damage, material, castShadow 
   const dummy = new THREE.Object3D(), m = new THREE.Matrix4(), states = new Set();
   for (const kind of kinds.values()) {
     const b = new Geo(1024, g.simple); kind.part.build(b);
-    kind.mesh = new THREE.InstancedMesh(b.build(), material, kind.items.length);
-    kind.mesh.castShadow = castShadow; kind.mesh.receiveShadow = true; kind.mesh.frustumCulled = false;
+    kind.mesh = new THREE.InstancedMesh(b.build(), kind.part.thin ? leafy : material, kind.items.length);
+    kind.mesh.castShadow = shadows && kind.outdoor; kind.mesh.receiveShadow = shadows; kind.mesh.frustumCulled = false;
     kind.items.forEach((it, i) => { kind.mesh.setColorAt(i, new THREE.Color(it.tint)); states.add(it.state); });
     group.add(kind.mesh);
   }
@@ -442,7 +451,7 @@ export function buildProps(level, { g, glow, halo, damage, material, castShadow 
     shake(id, strong) { const s = bySpot.get(id); if (s) { s.shake = strong ? SHAKE.strong : SHAKE.soft; s.shakeT = s.shake.time; s.moving = true; } },
     open(id, on) { const s = bySpot.get(id); if (s) { s.target = on ? 1 : 0; s.moving = true; } },
     /** Show or remove the moving parts of a prop. */
-    setBroken(id, on) { const s = byProp.get(id); if (s) { s.broken = on; s.moving = true; } },
+    setBroken(id, on) { const s = byProp.get(id); if (s && s.broken !== on) { s.broken = on; s.moving = true; } },
     dispose() { for (const k of kinds.values()) { k.mesh.geometry.dispose(); k.mesh.dispose(); } },
   };
 }

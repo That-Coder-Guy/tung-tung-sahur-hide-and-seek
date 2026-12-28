@@ -13,7 +13,8 @@ export class Input {
     this.enabled = false;                  // true only while a round is on screen and no dialog is open
     this.yaw = 0; this.pitch = 0;
     this.touch = matchMedia('(pointer: coarse)').matches;
-    this.lockRefused = false;
+    this.lockRefused = false;              // pointer lock is not available here at all: drag to look instead
+    this.everLocked = false;
     this.stick = null;                     // { id, ox, oy, x, y, run } while a thumb is down
     this.held = new Set();
     this.scripted = { mx: 0, mz: 0, held: new Set() };   // test hook: setMove() / hold()
@@ -21,30 +22,35 @@ export class Input {
     this.crouchToggle = false;
     this.handlers = new Map();
     this.drag = null;
+    this.dragged = false;                  // has looked around by dragging
     this.bind();
   }
 
   on(type, fn) { (this.handlers.get(type) ?? this.handlers.set(type, new Set()).get(type)).add(fn); return () => this.handlers.get(type).delete(fn); }
   emit(type, ...args) { for (const fn of this.handlers.get(type) ?? []) fn(...args); }
 
-  /** Fire a named action as if its key had been pressed: primary, interact, ability, slam, decoy, view, menu, scores, prev, next, skip. */
-  press(name) { if (this.enabled || name === 'menu') this.emit('press', name); }
-  /** Hold or release jump / sprint / crouch (test hook and touch buttons). */
+  /** Fire a named action as if its key had been pressed: primary, interact, ability, slam, decoy, jump, crouch, view, menu, scores, prev, next, skip. */
+  press(name) {
+    if (this.enabled && name === 'crouch') this.crouchToggle = !this.crouchToggle;
+    if (this.enabled || name === 'menu') this.emit('press', name);
+  }
+  /** Hold or release jump / sprint / crouch (test hook). */
   hold(name, down) { this.scripted.held[down ? 'add' : 'delete'](name); }
   setMove(mx, mz) { this.scripted.mx = mx; this.scripted.mz = mz; }
   look(dYaw, dPitch) { this.yaw += dYaw; this.pitch = clamp(this.pitch + dPitch, -MAX_PITCH, MAX_PITCH); }
 
   get locked() { return document.pointerLockElement === this.canvas; }
-  /** Must be called from a click. Falls back to drag-to-look when the browser or the hosting frame refuses. */
-  lock() {
+  /** True while a click on the picture is needed to look around. */
+  get wantsClick() { return this.enabled && !this.touch && !this.locked && !this.lockRefused && !this.pad.active; }
+  /** Call from a click. direct = the click was on the canvas itself: if that is refused, looking works by dragging from
+      then on. A browser that has locked before only refuses for a moment (right after Esc), so the next click tries again. */
+  lock(direct = false) {
     if (this.touch || this.locked || this.lockRefused) return;
-    const refuse = () => { this.lockRefused = true; this.emit('lockrefused'); };
-    try {
-      const p = this.canvas.requestPointerLock?.();
-      if (p?.catch) p.catch(refuse);
-      else if (!this.canvas.requestPointerLock) refuse();
-    } catch { refuse(); }
+    this.lockDirect = direct;
+    if (!this.canvas.requestPointerLock) return this.refused();
+    try { this.canvas.requestPointerLock()?.catch?.(() => this.refused()); } catch { this.refused(); }
   }
+  refused() { if (this.lockDirect && !this.everLocked) this.lockRefused = true; }
   unlock() { if (this.locked) document.exitPointerLock?.(); }
 
   releaseAll() {
@@ -77,7 +83,7 @@ export class Input {
     const { canvas } = this, typing = e => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName ?? '');
     addEventListener('keydown', e => {
       if (typing(e)) return;
-      if (e.code === 'Escape') { if (!this.locked && !document.querySelector('dialog[open]')) this.emit('press', 'menu'); return; }
+      if (e.code === 'Escape') { if (!this.locked && !document.querySelector('dialog[open]')) { e.preventDefault(); this.emit('press', 'menu'); } return; }     // unprevented, the same Esc would close the menu again
       if (!this.enabled || e.metaKey || e.altKey || e.ctrlKey) return;
       this.setTouch(false);
       if (KEYS[e.code] || PRESS[e.code]) e.preventDefault();
@@ -85,7 +91,7 @@ export class Input {
       if (KEYS[e.code]) {
         if (KEYS[e.code] === 'crouch') { this.crouchDown = performance.now(); this.wasToggled = this.crouchToggle; this.crouchToggle = false; }
         this.held.add(KEYS[e.code]);
-        if (e.code === 'Space') this.emit('press', 'jump');
+        if (e.code === 'Space' || e.code === 'KeyC') this.emit('press', KEYS[e.code]);
       } else if (PRESS[e.code]) this.press(PRESS[e.code]);
     });
     addEventListener('keyup', e => {
@@ -96,8 +102,8 @@ export class Input {
       if (KEYS[e.code] === 'crouch' && performance.now() - this.crouchDown < 260) this.crouchToggle = !this.wasToggled;
     });
     addEventListener('blur', () => this.releaseAll());
-    document.addEventListener('pointerlockchange', () => { if (!this.locked) { this.held.clear(); this.emit('unlocked'); } });
-    document.addEventListener('pointerlockerror', () => { this.lockRefused = true; this.emit('lockrefused'); });
+    document.addEventListener('pointerlockchange', () => { if (this.locked) this.everLocked = true; else { this.held.clear(); this.emit('unlocked'); } });
+    document.addEventListener('pointerlockerror', () => this.refused());
     canvas.addEventListener('contextmenu', e => e.preventDefault());
 
     canvas.addEventListener('pointerdown', e => {
@@ -107,7 +113,7 @@ export class Input {
       if (e.pointerType === 'touch') return this.touchDown(e);
       if (e.button !== 0) return;
       if (this.locked) return this.press('primary');
-      if (!this.lockRefused) return this.lock();
+      if (!this.lockRefused) return this.lock(true);
       this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0, at: performance.now() };
       try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
     });
@@ -121,6 +127,7 @@ export class Input {
         const dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y;
         this.drag.x = e.clientX; this.drag.y = e.clientY; this.drag.moved += Math.abs(dx) + Math.abs(dy);
         this.turn(dx, dy, 2);
+        this.dragged ||= this.drag.moved > 60;
       }
     });
     const up = e => {
@@ -153,6 +160,7 @@ export class Input {
   pollGamepad(dt) {
     let pad = null;
     try { pad = [...(navigator.getGamepads?.() ?? [])].find(p => p?.connected && p.mapping === 'standard'); } catch { /* not allowed here */ }
+    this.pad.active = !!pad;
     if (!pad) { this.pad.mx = this.pad.mz = 0; this.pad.held.clear(); return; }
     const dead = v => (Math.abs(v) < 0.18 ? 0 : v);
     this.pad.mx = dead(pad.axes[0]); this.pad.mz = -dead(pad.axes[1]);

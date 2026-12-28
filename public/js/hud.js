@@ -5,10 +5,10 @@ import { PLAYER_COLORS, clamp } from './shared/constants.js';
 
 const clockText = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const PHASE_LABEL = { hiding: { hider: 'Find a hiding place', seeker: 'No peeking', none: 'The kids are hiding' }, seeking: { hider: 'Sahur is hunting', seeker: 'Hunt them down', none: 'Sahur is hunting' }, results: { hider: 'The night is over', seeker: 'The night is over', none: 'The night is over' } };
-const PING_ICON = { step: 'foot', land: 'foot', cough: 'ear', taunt: 'taunt', decoy: 'clock', rustle: 'ear', ping: 'eye', reveal: 'eye', call: 'call' };
+const PING_ICON = { slam: 'slam', step: 'foot', land: 'foot', cough: 'ear', taunt: 'taunt', decoy: 'clock', rustle: 'ear', ping: 'eye', reveal: 'eye', call: 'call' };
 
 export class Hud {
-  /** on: { press(name), hold(name, down), menu() } */
+  /** on: { press(name), menu() } */
   constructor(root, on) {
     this.root = root;
     this.on = on;
@@ -36,9 +36,11 @@ export class Hud {
       e.banner = h('div.banner', { role: 'status' }),
       e.stick = h('div.stick', { hidden: true }, e.knob = h('i')),
       e.bottom = h('div.hud-bottom', {},
-        e.hint = h('button.hint', { type: 'button', tabIndex: -1, hidden: true, onpointerdown: ev => { ev.preventDefault(); this.on.press('interact'); } }),
+        e.hint = h('button.hint', { type: 'button', tabIndex: -1, hidden: true, onpointerdown: ev => { ev.preventDefault(); this.on.press(this.hintPress); } }),
         e.breath = h('div.meter', { hidden: true }, e.breathText = h('span'), h('div.bamboo.air', {}, e.breathBar = h('i'))),
-        e.stamina = h('div.meter', { hidden: true }, h('div.bamboo', {}, e.staminaBar = h('i')))),
+        e.stamina = h('div.meter', { hidden: true }, h('div.bamboo', {}, e.staminaBar = h('i'))),
+        e.slam = h('button.slam', { type: 'button', tabIndex: -1, hidden: true, onpointerdown: ev => { ev.preventDefault(); this.on.press('slam'); } }, h('span', {}, e.slamBar = h('i')), e.slamText = h('b'), h('kbd', {}, 'R'))),
+      e.markers = h('div.markers'),
       e.abilities = h('div.abilities'),
       e.callout = h('div.callout', { hidden: true },
         e.callTitle = h('strong'), e.beatRow = h('div.beats', {}, ...(e.beats = [h('i'), h('i'), h('i')])),
@@ -62,9 +64,9 @@ export class Hud {
   reset() {
     const e = this.el;
     this.last.clear();
-    this.root.classList.remove('blind');
-    for (const el of [e.callout, e.blindfold, e.spectate, e.card, e.board, e.slit, e.reticle, e.hint, e.breath, e.stamina, e.net, e.stick]) el.hidden = true;
-    e.banner.replaceChildren(); e.feed.replaceChildren(); e.pointers.replaceChildren(); e.kids.replaceChildren(); e.abilities.replaceChildren();
+    this.root.classList.remove('blind', 'boarding');
+    for (const el of [e.callout, e.blindfold, e.spectate, e.card, e.board, e.slit, e.reticle, e.hint, e.breath, e.stamina, e.slam, e.net, e.stick]) el.hidden = true;
+    e.banner.replaceChildren(); e.feed.replaceChildren(); e.pointers.replaceChildren(); e.kids.replaceChildren(); e.abilities.replaceChildren(); e.markers.replaceChildren();
     this.pointers.clear(); this.abilityEls.clear();
     clearTimeout(this.bannerTimer); clearTimeout(this.cardTimer);
   }
@@ -74,9 +76,9 @@ export class Hud {
     this.text(e.time, 'time', m.timed ? clockText(m.left) : '');
     this.bar(e.slitbar, 'slit', m.timed ? m.left / m.total : 0);
     this.when('final', m.final, v => e.log.classList.toggle('final', v));
-    this.text(e.label, 'label', m.caught ? 'You were caught' : PHASE_LABEL[m.phase]?.[role] ?? '');
-    this.when('role', `${role}${m.me.color}${m.round}/${m.rounds}${m.score}`, () => {
-      const lines = [role === 'seeker' ? 'You are Sahur' : role === 'hider' ? 'You are hiding' : 'You are watching', `Round ${m.round} of ${m.rounds}, ${m.score} points`];
+    this.text(e.label, 'label', m.caught ? 'You were caught' : m.inSpot ? 'Hidden. Stay quiet' : PHASE_LABEL[m.phase]?.[role] ?? '');
+    this.when('role', `${role}${m.me.color}${m.round}/${m.rounds}${m.score}${m.caught}`, () => {
+      const lines = [role === 'seeker' ? 'You are Sahur' : role === 'hider' && !m.caught ? 'You are hiding' : 'You are watching', `Round ${m.round} of ${m.rounds}, ${m.score} ${m.score === 1 ? 'point' : 'points'}`];
       e.role.replaceChildren(h('b', { svg: role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[m.me.color]) }), h('span', {}, lines[0], h('small', {}, lines[1])));
     });
     this.when('kids', m.kids.map(k => `${k.color}${k.caught}`).join(), () => {
@@ -96,29 +98,63 @@ export class Hud {
       this.when('breathLow', m.breath < 0.25, v => e.breathBar.parentElement.classList.toggle('low', v));
       this.text(e.breathText, 'breathText', m.breath <= 0 ? 'Too stuffy. You are coughing!' : m.breath < 0.25 ? 'Getting stuffy' : 'Air');
     }
-    this.when('hint', m.hint ? `${m.hint.key}|${m.hint.text}|${m.hint.soft}` : '', v => {
+    this.when('hint', m.hint ? `${m.hint.key}|${m.hint.text}|${m.hint.press}` : '', v => {
       e.hint.hidden = !v;
       if (!v) return;
-      e.hint.classList.toggle('soft', !!m.hint.soft);
+      this.hintPress = m.hint.press;
+      e.hint.classList.toggle('soft', !m.hint.press);
       e.hint.replaceChildren(...[m.hint.key && h('kbd', {}, m.hint.key), h('span', {}, m.hint.text)].filter(Boolean));
     });
+    this.updateSlam(m.slam);
     this.updateAbilities(m.abilities);
+    this.updateTip(m.tip);
+    this.updateMarkers(m.markers);
     this.updateCallout(m.callout);
     this.updateBlindfold(m.blindfold);
     this.show(e.spectate, 'spectate', m.watching); this.text(e.watching, 'watching', m.watching ?? '');
     this.updatePointers(m.pointers);
   }
 
-  /** list: [{ id, slot, icon, label, key, ready 0..1, left ms, used, press | hold, touchOnly }] */
+  /** Sahur's charge meter: null | { charge 0..1, ready, active } */
+  updateSlam(s) {
+    const e = this.el;
+    this.show(e.slam, 'slam', s);
+    if (!s) return;
+    this.bar(e.slamBar, 'slamBar', s.active ? 1 : s.charge);
+    this.when('slamReady', s.ready, v => e.slam.classList.toggle('ready', v));
+    this.when('slamActive', s.active, v => e.slam.classList.toggle('active', v));
+    this.text(e.slamText, 'slamText', s.active ? 'Tung!' : s.ready ? (this.touch ? 'Slam! Tap here' : 'Slam ready') : `Slam ${Math.floor(s.charge * 100)}%`);
+  }
+
+  /** The one-time label over an ability button: null | { id, text }, id = the ability it explains */
+  updateTip(tip) {
+    this.when('tip', tip?.id ?? null, id => {
+      this.tipEl?.remove(); this.tipEl = null;
+      for (const [key, { el }] of this.abilityEls) el.classList.toggle('teach', key === id);
+      if (id) this.el.abilities.append(this.tipEl = h('div.tip', { role: 'status' }, tip.text));
+    });
+  }
+
+  /** Free hiding places close by: [{ x, y (px), size, alpha }]; the elements are reused. size and alpha fall with distance. */
+  updateMarkers(list) {
+    const box = this.el.markers;
+    while (box.children.length < list.length) box.append(h('div.marker', { svg: ICONS.hide }));
+    [...box.children].forEach((el, i) => {
+      const m = list[i];
+      el.hidden = !m;
+      if (m) { el.style.transform = `translate(${m.x.toFixed(1)}px, ${m.y.toFixed(1)}px) rotate(-45deg) scale(${m.size.toFixed(2)})`; el.style.opacity = m.alpha.toFixed(2); }
+    });
+  }
+
+  /** list: [{ id, slot, icon, label, key, ready 0..1, left ms, used, on, press, touchOnly }] */
   updateAbilities(list) {
     this.when('abilitySet', `${this.touch}${list.map(a => a.id + a.label).join()}`, () => {
       this.abilityEls.clear();
-      for (const key of [...this.last.keys()]) if (key.startsWith('ab:')) this.last.delete(key);
+      for (const key of [...this.last.keys()]) if (key === 'tip' || key.startsWith('ab:')) this.last.delete(key);
       this.el.abilities.replaceChildren(...list.map(a => {
         const num = h('b'), icon = h('span'), disc = h('div.disc', {}, icon, num);
         const el = h(`button.ability.${a.slot}${a.touchOnly ? '.touch-only' : ''}`, { type: 'button', tabIndex: -1, 'aria-label': a.label }, disc, h('em', {}, a.label), a.key && h('kbd', {}, a.key));
-        el.addEventListener('pointerdown', ev => { ev.preventDefault(); if (a.hold) this.on.hold(a.hold, true); if (a.press) this.on.press(a.press); });
-        if (a.hold) for (const t of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(t, () => this.on.hold(a.hold, false));
+        el.addEventListener('pointerdown', ev => { ev.preventDefault(); this.on.press(a.press); });
         this.abilityEls.set(a.id, { el, disc, icon, num });
         return el;
       }));
@@ -131,18 +167,20 @@ export class Hud {
       this.when(`ab:r:${a.id}`, !!a.charged, v => el.classList.toggle('charged', v));
       this.when(`ab:u:${a.id}`, !!a.used, v => el.classList.toggle('used', v));
       this.when(`ab:i:${a.id}`, !!a.idle, v => el.classList.toggle('idle', v));
+      this.when(`ab:o:${a.id}`, !!a.on, v => el.classList.toggle('on', v));
       this.text(num, `ab:n:${a.id}`, a.left > 1500 ? String(Math.ceil(a.left / 1000)) : '');
     }
   }
 
-  /** The big "do this now" prompt: null | { title, button, press, open, left 0..1, beat 1..3 or null } */
+  /** The big "do this now" prompt: null | { kind, title, button, press, open, left 0..1, beat 1..3 or null } */
   updateCallout(c) {
     const e = this.el;
     this.show(e.callout, 'callout', c);
+    this.when('calling', !!c, v => e.banner.classList.toggle('hushed', v));
     if (!c) return;
     this.calloutPress = c.press;
     this.when('calloutText', `${c.title}|${c.button}|${c.open}`, () => {
-      e.callout.classList.toggle('wait', !c.open);
+      e.callout.className = `callout ${c.kind}${c.open ? '' : ' wait'}`;
       e.callTitle.textContent = c.title;
       e.callGo.textContent = c.button;
     });
@@ -159,7 +197,7 @@ export class Hud {
     this.when('blindBuilt', this.touch, touch => {
       e.count = h('strong');
       e.blindfold.innerHTML = SAHUR_FACE;
-      e.blindfold.append(h('h2', {}, 'You are Sahur. Count down!'), e.count, h('p', {}, 'No peeking. The kids are finding their hiding places.'), keyList('seeker', touch));
+      e.blindfold.append(h('h2', {}, 'You are Sahur. Count down!'), e.count, h('p', {}, 'No peeking. The kids are hiding.'), keyList('seeker', touch, 'brief'));
       this.last.delete('count');
     });
     this.text(e.count, 'count', String(seconds));
@@ -181,7 +219,7 @@ export class Hud {
 
   banner(title, detail = '', { alarm = false, ms = 2600, delay = 0 } = {}) {
     const e = this.el;
-    if (delay) { clearTimeout(this.bannerTimer); this.bannerTimer = setTimeout(() => this.banner(title, detail, { alarm, ms }), delay); return; }
+    if (delay) { clearTimeout(this.bannerTimer); e.banner.replaceChildren(); this.bannerTimer = setTimeout(() => this.banner(title, detail, { alarm, ms }), delay); return; }
     e.banner.classList.toggle('alarm', alarm);
     e.banner.replaceChildren(h('div', {}, title, detail && h('small', {}, detail)));
     clearTimeout(this.bannerTimer);
@@ -194,17 +232,19 @@ export class Hud {
     while (this.el.feed.children.length > 4) this.el.feed.firstChild.remove();
     setTimeout(() => li.remove(), 6000);
   }
-  flash() { this.el.hurt.classList.remove('on'); void this.el.hurt.offsetWidth; this.el.hurt.classList.add('on'); }
+  /** kind: 'caught' (red) | 'dizzy' (white) */
+  flash(kind) { const { hurt } = this.el; hurt.className = 'hurt'; void hurt.offsetWidth; hurt.classList.add('on', kind); }
 
   roleCard(role, color) {
     const e = this.el, T = ROLE_TEXT[role];
     e.card.className = 'rolecard mat';
     e.card.innerHTML = role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[color]);
-    e.card.append(h('h2', {}, T.title), h('p', {}, T.goal), keyList(role, this.touch, 3));
+    e.card.append(h('h2', {}, T.title), h('p', {}, T.goal), keyList(role, this.touch, 'brief'));
     e.card.hidden = false;
     clearTimeout(this.cardTimer);
-    this.cardTimer = setTimeout(() => { e.card.hidden = true; }, 3600);
+    this.cardTimer = setTimeout(() => this.hideCard(), 9000);
   }
+  hideCard() { this.el.card.hidden = true; }
 
   /** The small on-screen thumb stick, at its touch origin. */
   stick(s) {
@@ -220,6 +260,7 @@ export class Hud {
   board(m) {
     const { board, card } = this.el;
     this.show(board, 'board', m);
+    this.when('boarding', !!m, v => this.root.classList.toggle('boarding', v));
     if (!m) return;
     this.when('boardBody', JSON.stringify([m.results, m.rows, m.selfId, m.caught, m.skip]), () => {
       const r = m.results, [title, why] = r ? REASON_TEXT[r.reason] : ['Tonight so far', ''], face = p => (p.role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[p.color]));
@@ -230,16 +271,17 @@ export class Hud {
         h('table', {}, h('thead', {}, h('tr', {}, ...['Player', 'Tonight', 'Total'].map(c => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, m.rows.map(p => h(p.id === m.selfId ? 'tr.me' : 'tr', {},
             h('td', {}, h('span', {}, h('i', { svg: face(p) }), h('b', {}, p.name), h('small', {}, note(p, m.caught)))), h('td', {}, `+${p.roundScore}`), h('td', {}, String(p.score)))))),
-        h('div.foot', {}, this.el.boardFoot = h('p'), m.skip && h('button.plank.small', { type: 'button', onclick: () => this.on.press('skip') }, m.skip, !this.touch && h('kbd', {}, 'Enter'))),
+        r && h('div.foot', {}, this.el.boardFoot = h('p'), m.skip && h('button.plank.small', { type: 'button', onclick: () => this.on.press('skip') }, m.skip, !this.touch && h('kbd', {}, 'Enter'))),
       ].filter(Boolean));
       this.last.delete('boardFoot');
     });
-    this.text(this.el.boardFoot, 'boardFoot', m.foot ?? '');
+    if (m.results) this.text(this.el.boardFoot, 'boardFoot', m.foot);
   }
 }
 
 const note = (p, caught) => (p.role === 'seeker' ? `Sahur, caught ${caught}` : p.role === 'none' ? 'Watching' : p.status === 'caught' ? 'Caught' : 'Still free');
 
-export function keyList(role, touch, max = 9) {
-  return h('ul.keys', {}, ROLE_TEXT[role].keys.slice(0, max).map(([key, control, what]) => h('li', {}, h('kbd', {}, keyName(key, control, touch, role)), h('span', {}, what))));
+/** set: 'brief' = the three lines of the role screens, 'keys' = everything. A fourth entry is the wording for touch screens. */
+export function keyList(role, touch, set = 'keys') {
+  return h('ul.keys', {}, ROLE_TEXT[role][set].map(([key, control, what, touchWhat]) => h('li', {}, h('kbd', {}, keyName(key, control, touch, role)), h('span', {}, touch && touchWhat || what))));
 }

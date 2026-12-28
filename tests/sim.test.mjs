@@ -851,6 +851,107 @@ test('slam: bots are launched outwards', () => {
   assert.ok(bot.x > 23.5 && bot.x < 26.5 && bot.y === 0, `landed at ${bot.x}`);
 });
 
+test('slam: the round may end, by the clock or without its seeker, at any moment of it', () => {
+  for (const reason of ['time', 'seeker_left']) for (const ms of [50, SLAM.windupMs - 50, SLAM.windupMs, SLAM.windupMs + 300, SLAM.windupMs + WAVE_MS + 200]) {
+    const g = new Game(['a', 'b', 'c'], { rounds: 3 });
+    g.hunt();
+    if (reason === 'time') g.step(g.sim.phaseEnd - g.sim.t - ms);
+    charged(g, 20, 5).put('b', 23, 5).act('a', 'slam');
+    if (reason === 'time') g.step(ms); else { g.step(ms); g.sim.removePlayer('a'); }
+    assert.deepEqual([g.sim.phase, g.sim.results.reason, g.p('b').status], ['results', reason, 'alive']);
+    const broken = g.sim.world.damage.slice();
+    assert.ok(g.S);
+    g.step(4000);
+    assert.equal(g.sim.slam, null);
+    assert.deepEqual(g.sim.world.damage, broken, 'nothing moves while the results are up');
+    g.step(RESULTS_MS - 4000);
+    assert.equal(g.sim.phase, 'hiding');
+    assert.ok(g.sim.players.every(p => p.slamAt === 0 && p.stunUntil === 0 && p.ult === 0) && g.sim.world.damage.every(d => d === 0));
+  }
+});
+
+test('slam: a short round still gets one', () => {
+  const g = new Game(['a', 'b'], { seekSec: 60 });
+  g.hunt();
+  g.step(20000);
+  assert.ok(g.p('a').ult < 1);
+  g.step(8000);
+  assert.equal(g.p('a').ult, 1);
+});
+
+test('slam: a catch right after it already charges the next one', () => {
+  const g = charged(duel(0, 3), ...YARD).act('a', 'slam').step(SLAM.windupMs + SLAM.recoverMs + 100);
+  assert.ok(g.p('b').stunUntil > g.sim.t && g.p('a').slamAt > 0);
+  g.put('a', g.p('b').x, g.p('b').z - 1, Math.PI);
+  swing(g, 'a');
+  g.step(400);
+  assert.equal(g.p('b').status, 'caught');
+  assert.ok(g.p('a').ult >= SLAM.catchCharge - 1e-9, `${g.p('a').ult}`);
+});
+
+test('slam: falling off furniture that breaks is not a jump, jumping off it is', () => {
+  for (const jumps of [false, true]) {
+    const g = charged(duel(0, 10), 20, 5), crate = g.sim.pieces.find(b => b.kind === 'prop' && b.x === 2.5), foot = { x: crate.x, z: crate.z };
+    charged(g, foot.x + 6, foot.z).put('b', foot.x, foot.z, 0, 0.9).put('c', 36, 5).act('a', 'slam').step(SLAM.windupMs);
+    const jumpAt = g.sim.slam.at + 6 / SLAM.speed * 1000 - 200;
+    let fallAt = 0;
+    for (let i = 0; i < 24; i++) {
+      if (g.sim.isBroken(crate.id)) fallAt ||= g.sim.t;
+      const s = (g.sim.t - jumpAt) / 1000, drop = fallAt ? (g.sim.t - fallAt) / 1000 : 0;
+      const y = jumps && s > 0 ? Math.max(0, 0.9 + 4.6 * s - 5.75 * s * s) : Math.max(0, 0.9 - 5.75 * drop * drop);
+      g.uplink('b', { y, air: y > 0 && y !== 0.9 });
+      g.step(50);
+    }
+    assert.ok(fallAt > 0);
+    assert.deepEqual(g.types('knock', 'dodge'), [jumps ? 'dodge' : 'knock']);
+  }
+});
+
+test('slam: nobody slips into a hiding spot between the wave and the floor', () => {
+  const g = charged(duel(0, 10), 20, 5), s = spotOf('bush', 0);
+  g.put('b', s.exit.x, s.exit.z).put('a', s.exit.x + 6, s.exit.z).act('a', 'slam').step(SLAM.windupMs + 6 / SLAM.speed * 1000 - 50);
+  while (!g.sim.aux.get('b').waveT) g.step(10);
+  g.sim.world.damage[g.sim.spotPiece[s.id]] = DAMAGE.INTACT;                 // as if the bush stood just out of the wave's reach
+  g.act('b', 'enter', s.id);
+  assert.equal(g.p('b').spot, -1);
+  g.step(300);
+  assert.equal(g.types('knock').length, 1);
+});
+
+test('a hider whose cover is smashed cannot dive into the next spot at once', () => {
+  const g = duel(0, 5), s = spotOf('bush', 0), next = spotOf('bush', 1);
+  g.put('b', s.exit.x, s.exit.z).act('b', 'enter', s.id);
+  g.sim.throwOut(g.p('b'));
+  g.put('b', next.exit.x, next.exit.z).act('b', 'enter', next.id);
+  assert.equal(g.p('b').spot, -1);
+  g.step(SPOT.reenterMs).act('b', 'enter', next.id);
+  assert.equal(g.p('b').spot, next.id);
+});
+
+test('movement: nobody climbs the air or hovers, honest jumps on and off furniture pass', () => {
+  const g = duel(0, 10), crate = g.sim.pieces.find(b => b.kind === 'prop' && b.x === 2.5);
+  let top = 0;
+  for (let i = 0; i < 100; i++) { g.uplink('b', { y: g.p('b').y + 0.9, air: true }); g.step(50); top = Math.max(top, g.p('b').y); }
+  assert.ok(top < 1.2, `climbed to ${top}`);
+  g.put('b', 22, 9);
+  let high = 0;
+  while (high < 9000 && (!high || g.p('b').y > 0.5)) { g.uplink('b', { y: 0.9, air: true }); g.step(50); high += 50; }
+  assert.ok(high < 4000, `hovered for ${high} ms`);
+
+  // off a crate, which breaks in mid-jump
+  g.put('b', crate.x, crate.z, 0, 0.9).step(100);
+  const { ep } = g.p('b');
+  for (let s = 0.05; s < 1; s += 0.05) {
+    if (s > 0.15) g.sim.world.damage[crate.id] = DAMAGE.BROKEN;
+    g.uplink('b', { y: Math.max(0, 0.9 + 4.6 * s - 5.75 * s * s), air: true });
+    g.step(50);
+  }
+  assert.equal(g.p('b').ep, ep);
+  // and hopping on the spot for a minute
+  for (let ms = 0; ms < 60000; ms += 50) { const s = ms % 800 / 1000; g.uplink('b', { y: 4.6 * s - 5.75 * s * s, air: true }); g.step(50); }
+  assert.equal(g.p('b').ep, ep);
+});
+
 // ---- the Sahur call ---------------------------------------------------------------------
 
 test('call: answer in the window, too early, too late, out of earshot, from a spot', () => {
@@ -1200,6 +1301,18 @@ test('migration during a slam: windup and wave carry on, nobody is hit twice', (
   assert.ok(g.p('a').ult < 0.05);
   g.step(3000);
   assert.equal(g.sim.slam, null);
+});
+
+test('migration mid-wave: whoever was thrown out ahead of the front is not knocked down again', () => {
+  const g = duel(0, 5), s = spotOf('bush', 0), away = Math.sign(s.x - s.exit.x) || 0, back = Math.sign(s.z - s.exit.z) || 0;
+  g.put('b', s.exit.x, s.exit.z).act('b', 'enter', s.id);
+  charged(g, s.x + away * 4, s.z + back * 4).act('a', 'slam').step(SLAM.windupMs);
+  while (g.p('b').spot >= 0) g.step(10);
+  const { stunUntil } = g.p('b');
+  assert.ok(stunUntil > g.sim.t && Math.hypot(g.p('b').x - g.sim.slam.x, g.p('b').z - g.sim.slam.z) > g.sim.waveFront());
+  migrate(g, ['a', 'b', 'c'], 2);
+  g.step(700);
+  assert.equal(g.p('b').stunUntil, stunUntil);
 });
 
 test('a host can also restart from its own raw snapshot', () => {

@@ -3,7 +3,6 @@
 import { CELL, GRID, WALL_H, DOOR_H, SILL_H, WINDOW_TOP, FLOOR, STRUCT, rng } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
 
-
 const N = GRID, S = STRUCT;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const isWallish = s => s === S.WALL || s === S.WINDOW || s === S.DOOR;
@@ -118,7 +117,10 @@ export function buildWalls(g, level, survey, damage) {
     const alongX = dz !== 0;
     for (let line = 0; line < N; line++) {
       let run = null;
-      const flush = end => { g.tag = run?.tag; if (run) for (const [y0, y1] of run.segs) wallRun(g, looks[run.look], alongX, dx, dz, line, run.start, end, y0, y1); run = null; };
+      const cell = k => (alongX ? k + line * N : line + k * N), solid = i => i >= 0 && i < N * N && isWallish(struct[i]);
+      // a moulding shows its end only where the wall itself ends, not where it runs on or into another wall
+      const ends = (from, to) => [from - 1, to].map(k => k >= 0 && k < N && !solid(cell(k)) && !solid(cell(k) + dx + dz * N));
+      const flush = end => { g.tag = run?.tag; if (run) for (const [y0, y1] of run.segs) wallRun(g, looks[run.look], alongX, dx, dz, line, run.start, end, y0, y1, ends(run.start, end)); run = null; };
       for (let k = 0; k <= N; k++) {
         const x = alongX ? k : line, z = alongX ? line : k, i = x + z * N;
         let segs = null, look = 0;
@@ -148,7 +150,7 @@ function subtract(segs, cut) {
   for (const [c0, c1] of cut) out = out.flatMap(([a, b]) => (c1 <= a || c0 >= b ? [[a, b]] : [[a, Math.min(b, c0)], [Math.max(a, c1), b]].filter(([p, q]) => q - p > 1e-6)));
   return out;
 }
-function wallRun(g, look, alongX, dx, dz, line, k0, k1, y0, y1) {
+function wallRun(g, look, alongX, dx, dz, line, k0, k1, y0, y1, ends) {
   const a = k0 * CELL, b = k1 * CELL, side = dx + dz, face = (line + (side > 0 ? 1 : 0)) * CELL, uvSide = side * (alongX ? 1 : -1);
   const at = (t, y, out = 0) => (alongX ? [t, y, face + out * side] : [face + out * side, y, t]);
   const [p, q] = uvSide > 0 ? [a, b] : [b, a];   // counter-clockwise seen from the open side
@@ -162,12 +164,17 @@ function wallRun(g, look, alongX, dx, dz, line, k0, k1, y0, y1) {
   }
   if (look.reveal) return;
   // thin mouldings: skirting, chair rail, cornice
+  const [endP, endQ] = uvSide > 0 ? ends : [ends[1], ends[0]];
   const strip = (y, h, t, color) => {
     if (y < y0 - 1e-6 || y + h > y1 + 1e-6) return;
-    g.paint(color);
+    g.paint(color); g.cast = false;
     const A = at(p, y, t), B = at(q, y, t), D = at(p, y + h, t), E = at(q, y + h, t);
-    g.quad(A, B, E, D); g.quad(D, E, at(q, y + h), at(p, y + h)); g.quad(at(p, y), at(q, y), B, A);
-    g.quad(at(p, y), A, D, at(p, y + h)); g.quad(B, at(q, y), at(q, y + h), E);
+    g.quad(A, B, E, D);
+    if (y + h < WALL_H - 0.01) g.quad(D, E, at(q, y + h), at(p, y + h));      // only the edges that eyes can get to see
+    if (y > 1.5) g.quad(at(p, y), at(q, y), B, A);
+    if (endP) g.quad(at(p, y), A, D, at(p, y + h));
+    if (endQ) g.quad(B, at(q, y), at(q, y + h), E);
+    g.cast = true;
   };
   if (look.out) { if (look.rail) strip(look.rail, 0.06, 0.035, TRIM); return; }
   if (look.bare) return;
@@ -184,7 +191,7 @@ function cornerBoards(g, level, survey, damage) {
     g.tag = damage.tag(damage.at[i]);
     for (const sx of [1, -1]) for (const sz of [1, -1]) if (out(x + sx, z) && out(x, z + sz)) {
       g.paint(b.shed ? '#7d5238' : TRIM, b.shed ? LAYER.GRAIN : LAYER.FLAT);
-      g.box((x + (sx > 0 ? 1 : 0)) * CELL - sx * 0.05, 0, (z + (sz > 0 ? 1 : 0)) * CELL - sz * 0.05, 0.16, WALL_H, 0.16, 0.015);
+      g.box((x + (sx > 0 ? 1 : 0)) * CELL - sx * 0.05, 0, (z + (sz > 0 ? 1 : 0)) * CELL - sz * 0.05, 0.16, WALL_H, 0.16, 0, 'bt');
     }
   }
 }
@@ -224,9 +231,10 @@ export function buildWindows(g, glass, level, survey, damage, rnd) {
     g.at(o.x, 0, o.z, { ry }, () => {
       g.paint(shed ? '#7d5238' : TRIM, shed ? LAYER.GRAIN : LAYER.FLAT);
       for (const z of [-0.26, 0.26]) {
-        for (const s of [-1, 1]) g.box(s * (w / 2 + 0.035), SILL_H - 0.02, z, 0.1, H + 0.04, 0.06, 0.012);
-        g.box(0, WINDOW_TOP - 0.02, z, w + 0.26, 0.11, 0.08, 0.015);
-        g.box(0, SILL_H - 0.07, z * 1.1, w + 0.3, 0.075, 0.14, 0.015);
+        const wallSide = z < 0 ? 'k' : 'f';
+        for (const s of [-1, 1]) g.box(s * (w / 2 + 0.05), SILL_H - 0.02, z, 0.1, H + 0.04, 0.06, 0, 'bt' + wallSide);
+        g.box(0, WINDOW_TOP, z, w + 0.26, 0.09, 0.08, 0, wallSide);
+        g.box(0, SILL_H - 0.07, z * 1.1, w + 0.3, 0.075, 0.14, 0, wallSide);
       }
       if (out === 0) return;
       const n = w > 1.2 ? 2 : 1, pane = w / 2;
@@ -237,7 +245,7 @@ export function buildWindows(g, glass, level, survey, damage, rnd) {
         g.at(s * (w / 2), SILL_H, -0.29, { ry: s * 0.3 }, () => {
           g.paint(survey.paint.shutter);
           const c = s * pane / 2;
-          for (const x of [0.03, pane - 0.03]) g.box(s * x, 0.02, 0, 0.06, H - 0.04, 0.04, 0.01);
+          for (const x of [0.03, pane - 0.03]) g.box(s * x, 0.02, 0, 0.06, H - 0.04, 0.04, 0, 'b');
           for (const y of [0.02, H - 0.08]) g.box(c, y, 0, pane, 0.06, 0.04, 0.01);
           g.box(c, H / 2 - 0.02, 0, pane, 0.035, 0.03, 0.008);
           if (n > 1) g.box(c, 0.05, 0, 0.03, H - 0.1, 0.03, 0.008);
@@ -261,16 +269,17 @@ export function buildWindows(g, glass, level, survey, damage, rnd) {
   }
   damage.use(0);
 }
-/** Wavy hanging cloth, both faces, centred on x. */
-export function curtain(g, x, z, width, top, bottom, depth, folds = 4) {
-  const n = folds * 4, pinch = 0.8, ring = (y, k) => Array.from({ length: n + 1 }, (_, i) => [x + (i / n - 0.5) * width * k, y, z + Math.sin(i / 4 * Math.PI * 2) * depth * (0.6 + 0.4 * k)]);
-  const rows = [ring(bottom, 1), ring(bottom + (top - bottom) * 0.35, 0.92), ring(bottom + (top - bottom) * 0.75, pinch), ring(top, 0.95)];
-  g.skin(rows, { closed: false }); g.skin(rows.map(r => r.map(p => [p[0], p[1], p[2] - 0.006])), { closed: false, flip: true });
+/** Wavy hanging cloth, centred on x. It is lit as seen from side (+1 = +z, -1 = -z). */
+export function curtain(g, x, z, width, top, bottom, depth, folds = 4, side = 1) {
+  const per = g.simple ? 2 : 4, n = folds * per, pinch = 0.8, ring = (y, k) => Array.from({ length: n + 1 }, (_, i) => [x + (i / n - 0.5) * width * k, y, z + Math.cos(i / per * Math.PI * 2) * depth * (0.6 + 0.4 * k)]);
+  const rows = [ring(bottom, 1), ring(bottom + (top - bottom) * 0.75, pinch), ring(top, 0.95)];
+  if (!g.simple) rows.splice(1, 0, ring(bottom + (top - bottom) * 0.35, 0.92));
+  g.thin(() => g.skin(rows, { closed: false, flip: side > 0 }));
 }
 function flowerBox(g, w, rnd) {
-  g.paint('#a8623c', LAYER.GRAIN); g.box(0, SILL_H - 0.3, -0.38, w - 0.1, 0.2, 0.2, 0.02);
+  g.paint('#a8623c', LAYER.GRAIN); g.box(0, SILL_H - 0.3, -0.38, w - 0.1, 0.2, 0.2, 0, 'k');
   for (let x = -w / 2 + 0.15; x < w / 2 - 0.1; x += 0.13) {
-    g.paint('#4f8f4a', LAYER.FLAT, 0.015); for (let k = 0; k < 3; k++) g.leaf(x, SILL_H - 0.12, -0.38, 0, 1, 0, 0.2, rnd);
+    g.paint('#4f8f4a', LAYER.FLAT, 0.015); for (let k = 0; k < (g.simple ? 2 : 3); k++) g.leaf(x, SILL_H - 0.12, -0.38, 0, 1, 0, 0.2, rnd);
     g.paint(['#ff7a5c', '#ffd25e', '#ff9ec4', '#fff2dc'][Math.floor(rnd() * 4)], LAYER.FLAT, 0.02);
     g.ball(x, SILL_H - 0.03 + rnd() * 0.06, -0.4 + rnd() * 0.05, 0.045, 0.035, 0.045, 6);
   }
@@ -284,11 +293,12 @@ export function buildDoorFrames(g, level, survey, damage) {
     g.at(d.x, 0, d.z, { ry }, () => {
       g.paint(TRIM);
       for (const z of [-0.265, 0.265]) {
-        for (const s of [-1, 1]) g.box(s * (d.w / 2 + 0.05), 0, z, 0.13, DOOR_H + 0.02, 0.06, 0.012);
-        g.box(0, DOOR_H - 0.01, z, d.w + 0.3, 0.13, 0.08, 0.015);
+        const wallSide = z < 0 ? 'k' : 'f';
+        for (const s of [-1, 1]) g.box(s * (d.w / 2 + 0.065), 0, z, 0.13, DOOR_H + 0.02, 0.06, 0, 'bt' + wallSide);
+        g.box(0, DOOR_H, z, d.w + 0.3, 0.12, 0.08, 0, wallSide);
       }
-      for (const s of [-1, 1]) g.box(s * (d.w / 2 - 0.012), 0, 0.045, 0.03, DOOR_H, 0.05, 0.006);     // stops
-      g.paint(WALNUT, LAYER.GRAIN); g.box(0, -0.02, 0, d.w, 0.04, 0.5, 0.01);
+      for (const s of [-1, 1]) g.box(s * (d.w / 2 - 0.012), 0, 0.045, 0.03, DOOR_H, 0.05, 0, 'bt' + (s < 0 ? 'l' : 'r'));     // stops
+      g.paint(WALNUT, LAYER.GRAIN); g.box(0, -0.02, 0, d.w, 0.04, 0.5, 0, 'blr');
       if (!d.exterior || !out) return;
       g.paint('#b98a4e', LAYER.FABRIC); g.box(0, 0.005, -0.72, 0.9, 0.03, 0.5, 0.01);
       g.paint('#6d4b33', LAYER.FABRIC); g.box(0, 0.012, -0.72, 0.74, 0.03, 0.34, 0.01);
@@ -391,24 +401,24 @@ export function buildWallArt(g, level, damage, rnd) {
   g.tag = 0;
 }
 function wallClock(g) {
-  g.at(0, 0.1, 0.03, { rx: Math.PI / 2 }, () => { g.paint('#c94f3f'); g.cyl(0, -0.03, 0, 0.2, 0.2, 0.06, 20); g.paint('#fff6e0'); g.cyl(0, 0, 0, 0.165, 0.165, 0.035, 20); });
+  g.at(0, 0.1, 0.03, { rx: Math.PI / 2 }, () => { g.paint('#c94f3f'); g.cyl(0, -0.03, 0, 0.2, 0.2, 0.06, 18); g.paint('#fff6e0'); g.cyl(0, 0, 0, 0.165, 0.165, 0.035, 18); });
   g.paint('#3a2b35');                             // ten past four: sahur
   g.at(0, 0.1, 0.07, { rz: -2.1 }, () => g.box(0, 0, 0, 0.022, 0.09, 0.008, 0.002));
   g.at(0, 0.1, 0.075, { rz: -1.05 }, () => g.box(0, 0, 0, 0.016, 0.135, 0.008, 0.002));
 }
 function picture(g, rnd) {
   const w = 0.5 + rnd() * 0.4, h = 0.42 + rnd() * 0.3, pick = a => a[Math.floor(rnd() * a.length)];
-  g.paint(pick(['#c99242', '#7a4a30', '#f3e6cf']), LAYER.GRAIN); g.box(0, -h / 2, 0.02, w, h, 0.04, 0.012);
+  g.paint(pick(['#c99242', '#7a4a30', '#f3e6cf']), LAYER.GRAIN); g.box(0, -h / 2, 0.02, w, h, 0.04, 0, 'f');
   const night = rnd() < 0.5, sky = night ? '#33457f' : '#f6a57c', iw = w - 0.12, ih = h - 0.12;
-  g.paint(sky); g.box(0, -ih / 2, 0.036, iw, ih, 0.012, 0.002);
-  g.paint(night ? '#fff0b8' : '#ffe07a'); g.at(iw * 0.2, ih * 0.16, 0.043, { rx: Math.PI / 2 }, () => g.cyl(0, 0, 0, ih * 0.16, ih * 0.16, 0.004, 12));
-  g.paint(night ? '#4c6d8f' : '#c96a5a'); hill(g, -iw * 0.16, -ih / 2, 0.0445, iw * 0.62, ih * 0.55, -iw / 2);
-  g.paint(night ? '#2f7d6a' : '#5f9d6a'); hill(g, iw * 0.14, -ih / 2, 0.047, iw * 0.7, ih * 0.36, -iw / 2);
+  g.paint(sky); g.quad([-iw / 2, -ih / 2, 0.042], [iw / 2, -ih / 2, 0.042], [iw / 2, ih / 2, 0.042], [-iw / 2, ih / 2, 0.042]);
+  g.paint(night ? '#fff0b8' : '#ffe07a'); disc(g, iw * 0.2, ih * 0.16, 0.0435, ih * 0.16, ih * 0.16, 12, iw / 2);
+  g.paint(night ? '#4c6d8f' : '#c96a5a'); disc(g, -iw * 0.16, -ih / 2, 0.045, iw * 0.31, ih * 0.55, 8, iw / 2, 1);
+  g.paint(night ? '#2f7d6a' : '#5f9d6a'); disc(g, iw * 0.14, -ih / 2, 0.0475, iw * 0.35, ih * 0.36, 8, iw / 2, 1);
 }
-/** Half-ellipse flat on the picture, clipped to the canvas. */
-function hill(g, x, y, z, w, h, left) {
-  const pts = []; for (let i = 0; i <= 10; i++) { const a = i / 10 * Math.PI; pts.push([Math.max(left, Math.min(-left, x + Math.cos(a) * w / 2)), y + Math.sin(a) * h]); }
-  const c = g.vert(Math.max(left, Math.min(-left, x)), y, z, 0, 0, 1, 0, 0), v = pts.map(p => g.vert(p[0], p[1], z, 0, 0, 1, 0, 0));
-  for (let i = 0; i < 10; i++) g.tri(c, v[i], v[i + 1]);
+/** Flat ellipse facing +z (turn 1 = only its upper half), clipped to |x| <= edge. */
+function disc(g, x, y, z, rx, ry, seg, edge, turn = 2) {
+  const ids = [];
+  for (let i = 0; i <= seg; i++) { const a = i / seg * Math.PI * turn; ids.push(g.vert(Math.max(-edge, Math.min(edge, x + Math.cos(a) * rx)), y + Math.sin(a) * ry, z, 0, 0, 1, 0, 0)); }
+  for (let i = 1; i < seg; i++) g.tri(ids[0], ids[i], ids[i + 1]);
 }
 export { TRIM, isWallish };

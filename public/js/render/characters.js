@@ -1,7 +1,7 @@
 // Procedural characters: Tung Tung Tung Sahur (seeker) and the pyjama kids (hiders). No assets.
 // Models face -Z at yaw 0. Limbs are solved with IK between joints and drawn as one InstancedMesh, so a
-// whole character is 10-11 draw calls (seeker) or 6-8 (hider) and limbs can never come apart.
-import { PLAYER_COLORS, SWING, CALL, clamp, angDiff } from '../shared/constants.js';
+// whole character is 11-12 draw calls (seeker, 2 more during the slam) or 6-8 (hider) and limbs can never come apart.
+import { PLAYER_COLORS, SWING, SLAM, CALL, clamp, angDiff } from '../shared/constants.js';
 import { applyLightGrid } from './lighting.js';
 import {
   TAU, clamp01, mix, smooth, easeOut, damp, gauss, hashString, acquire, release, idOf,
@@ -463,6 +463,99 @@ function swingAt(ms, out) {
   return out;
 }
 
+/**
+ * The ground slam, as key poses in beats: 0 = button, 1 = impact (SLAM.windupMs), 2 = free again (SLAM.recoverMs later).
+ * [beat, hop, crouch, torso pitch, fists up, fists ahead (torso space), bat angle (0 = up, + = ahead), feet tucked, both hands on the bat, bat stuck, easing into this pose]
+ */
+const EASE = { soft: t => t * t * (3 - 2 * t), out: easeOut, fall: t => t * t };
+const SLAM_KEYS = [
+  [0, 0, 0, -0.05, 0.42, 0.46, 0.3, 0, 0, 0, 'soft'],
+  [0.26, 0, 0.29, -0.52, 0.12, 0.5, 1.25, 0, 1, 0, 'soft'],          // gather: down on his haunches, bat low
+  [0.36, 0, 0.27, -0.46, 0.2, 0.53, 1.05, 0, 1, 0, 'soft'],
+  [0.6, 0.78, 0, 0.26, 1.1, 0.44, -0.55, 0.8, 1, 0, 'out'],          // leap: everything swings up and back
+  [0.82, 0.86, 0, 0.4, 1.17, 0.36, -1.0, 1, 1, 0, 'soft'],           // hang time
+  [1, 0, 0.26, -0.82, 0.74, 0.66, 1.5, 0, 1, 1, 'fall'],             // impact
+  [1.13, 0, 0.35, -0.98, 0.74, 0.66, 1.5, 0, 1, 1, 'out'],           // the body sinks in after the bat
+  [1.4, 0, 0.24, -0.72, 0.74, 0.66, 1.5, 0, 1, 1, 'soft'],
+  [1.56, 0, 0.32, -0.5, 0.74, 0.66, 1.5, 0, 1, 1, 'soft'],           // leaning back to pull it out
+  [1.72, 0, 0.08, 0.14, 0.62, 0.52, 0.35, 0, 1, 0, 'out'],
+  [2, 0, 0, -0.02, 0.42, 0.46, 0.2, 0, 0, 0, 'soft'],
+];
+const SLAM_TRACKS = ['hop', 'crouch', 'pitch', 'up', 'ahead', 'angle', 'tuck', 'grip', 'stuck'];
+const STUCK = { y: 0.37, z: -0.98, angle: 2.13 };                     // the bat with its tip in the ground, in front of his feet
+const slamBeat = ms => (ms < SLAM.windupMs ? ms / SLAM.windupMs : 1 + (ms - SLAM.windupMs) / SLAM.recoverMs);
+function slamAt(beat, out) {
+  const i = clamp(SLAM_KEYS.findIndex(key => key[0] > beat), 1, SLAM_KEYS.length - 1), a = SLAM_KEYS[i - 1], b = SLAM_KEYS[i];
+  const t = EASE[b[10]](clamp01((beat - a[0]) / (b[0] - a[0])));
+  SLAM_TRACKS.forEach((name, k) => { out[name] = mix(a[k + 1], b[k + 1], t); });
+  if (beat < 1) out.stuck = smooth(0.93, 1, beat);
+  // the fists and the bat in the middle plane, relative to the ground below him
+  const hipY = HIP_Y - out.crouch, c = Math.cos(out.pitch), s = Math.sin(out.pitch), rattle = beat > 1 ? 0.05 * Math.sin(beat * 95) * Math.exp((1 - beat) * 11) : 0;
+  out.y = mix(out.hop + hipY + out.up * c + out.ahead * s, STUCK.y, out.stuck);
+  out.z = mix(out.up * s - out.ahead * c, STUCK.z, out.stuck);
+  out.bat = mix(out.angle - out.pitch, STUCK.angle + rattle, out.stuck);
+  return out;
+}
+
+// Everything that glows on or below Sahur is one instanced quad mesh: two eye flares, the bat's halo, embers, and dust drawn in for the leap.
+const GLOW_EMBERS = 26, GLOW_DUST = 34;
+const GLOW_VERT = `
+attribute float iId;
+uniform float uTime, uUlt, uBlaze, uGather; uniform vec3 uBat[2]; uniform vec3 uEye[2];
+varying vec2 vUv; varying vec4 vTint;
+float hash(float n) { return fract(sin(n * 78.233) * 43758.5453); }
+void main() {
+  vUv = position.xy * 2.0;
+  float a = hash(iId + 1.0), b = hash(iId + 37.0), c = hash(iId + 91.0), size, near = 0.0, age = fract(uTime * (0.7 + 0.6 * a) + b);
+  vec3 p;
+  if (iId < 2.0) { p = iId < 1.0 ? uEye[0] : uEye[1]; size = 0.34 + 0.05 * sin(uTime * 31.0 + iId); near = 0.16; vTint = vec4(1.0, 0.42, 0.08, uBlaze); }
+  else if (iId < 7.0) {
+    p = mix(uBat[0], uBat[1], 0.35 + (iId - 2.0) * 0.15); size = 0.26 + 0.05 * iId; near = 0.05;
+    vTint = vec4(1.0, 0.36, 0.06, (0.17 + 0.05 * sin(uTime * 6.0 + iId)) * uUlt);
+  } else if (iId < ${7 + GLOW_EMBERS}.0) {
+    p = mix(uBat[0], uBat[1], 0.25 + 0.75 * c) + vec3(0.09 * sin(a * 40.0 + age * 5.0), 0.5 * age * age + 0.05 * age, 0.09 * cos(b * 40.0 + age * 4.0));
+    size = 0.034 * (1.0 - age) + 0.008; vTint = vec4(1.0, 0.5 + 0.3 * a, 0.16, uUlt * smoothstep(0.0, 0.1, age) * (1.0 - age * age) * 1.4);
+  } else {
+    float turn = a * 6.2832 + age * 2.4, r = mix(0.7 + 2.2 * c, 0.25, age * age);
+    p = vec3(cos(turn) * r, 0.05 + 0.3 * b * (1.0 - age) + 0.9 * age * age * age, sin(turn) * r);
+    size = 0.05 + 0.05 * b; vTint = vec4(1.0, 0.62, 0.3, uGather * sin(3.1416 * age) * 0.8);
+  }
+  if (vTint.a < 0.01) size = 0.0;
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  mv.xy += position.xy * size;
+  mv.xyz *= 1.0 - near / max(0.4, -mv.z);
+  gl_Position = projectionMatrix * mv;
+}`;
+const GLOW_FRAG = `
+varying vec2 vUv; varying vec4 vTint;
+void main() {
+  float g = max(0.0, 1.0 - length(vUv)), a = (g * g + pow(g, 7.0) * 1.5) * vTint.a;
+  gl_FragColor = vec4(mix(vTint.rgb, vec3(1.0, 0.95, 0.75), pow(g, 5.0)), a);
+  #include <colorspace_fragment>
+}`;
+
+// The warning on the ground: the whole reach of the wave starts to glow, brighter and faster until the bat comes down.
+// Nothing in it runs outwards, so nobody mistakes it for the wave.
+const WARN_SIZE = SLAM.radius + 0.4;
+const WARN_VERT = `
+varying vec2 vP;
+void main() { vP = position.xy * ${(WARN_SIZE * 2).toFixed(2)}; gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); }`;
+const WARN_FRAG = `
+uniform float uBeat, uTime; varying vec2 vP;
+void main() {
+  float r = length(vP), R = ${SLAM.radius.toFixed(2)}, a = atan(vP.y, vP.x), soft = fwidth(r);
+  float rim = smoothstep(0.13 + soft, 0.05, abs(r - R)) * (0.55 + 0.45 * step(0.0, sin(a * 36.0 + uTime * 2.5)));
+  float inside = step(r, R) * uBeat * (0.26 + 0.34 * smoothstep(R * 0.2, R, r)) * (0.7 + 0.3 * sin(uBeat * uBeat * 40.0));
+  float run = fract(r * 0.22 + uTime * 1.7 + 0.37 * sin(a * 7.0)), ray = pow(max(0.0, sin(a * 9.0 + sin(a * 4.0) + r * 0.5)), 5.0);
+  float pull = ray * run * run * smoothstep(1.0, 0.7, run) * smoothstep(R, 1.0, r) * 0.9;     // streaks drawn towards him
+  float core = exp(-r * r * 1.6) * 0.45 * uBeat;
+  float alpha = (rim * 0.9 + inside + pull + core) * smoothstep(0.0, 0.12, uBeat) * (1.0 - smoothstep(1.0, 1.12, uBeat)) * step(r, R + 0.15 + soft);
+  if (alpha < 0.004) discard;
+  gl_FragColor = vec4(mix(vec3(1.0, 0.2, 0.03), vec3(1.0, 0.6, 0.2), core), 1.0);
+  #include <colorspace_fragment>
+  gl_FragColor = vec4(gl_FragColor.rgb, 0.6) * min(alpha, 1.0);              // premultiplied: part paint, part light, so it stays red on any floor
+}`;
+
 export function createSeeker(THREE, opts = {}) {
   const geo = acquire('seeker-parts', () => buildSeekerParts(THREE));
   const group = new THREE.Group(), rig = new THREE.Group(), torso = new THREE.Group();
@@ -475,6 +568,7 @@ export function createSeeker(THREE, opts = {}) {
     wood: new THREE.MeshStandardMaterial({ map: geo.wood, vertexColors: true, roughness: 0.62 }),
     limb: new THREE.MeshStandardMaterial({ map: geo.wood, color: LIMB_WOOD, roughness: 0.62 }),
     brow: new THREE.MeshStandardMaterial({ map: geo.wood, color: '#4a2811', roughness: 0.7 }),
+    bat: new THREE.MeshStandardMaterial({ map: geo.wood, vertexColors: true, emissiveMap: geo.wood, emissive: '#ff4a10', emissiveIntensity: 0, roughness: 0.62 }),
     cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }),
     eye: new THREE.MeshStandardMaterial({ map: geo.eyeMap, emissiveMap: geo.eyeMap, emissive: '#ffffff', emissiveIntensity: 0.2, roughness: 0.12 }),
   }), opts);
@@ -485,9 +579,24 @@ export function createSeeker(THREE, opts = {}) {
   const limbs = make.instanced(geo.limb, 'limb', 8, rig);
   const fist = make.mesh(geo.fist, 'wood', rig), hand = make.mesh(geo.hand, 'wood', rig);
   const feet = [make.mesh(geo.footL, 'wood', rig), make.mesh(geo.footR, 'wood', rig)];
-  const bat = make.mesh(geo.bat, 'wood', fist);
+  const fistL = make.mesh(geo.fist, 'wood', rig);              // replaces the open hand while both hands hold the bat
+  make.mesh(geo.bat, 'bat', fist);
+  fistL.visible = false;
   lids.position.set(0, EYE.y - HIP_Y, EYE.z);
   blindfold.position.y = EYE.y - HIP_Y;
+
+  const glowGeo = new THREE.InstancedBufferGeometry(), quad = new THREE.PlaneGeometry(1, 1), glowMax = 7 + GLOW_EMBERS + GLOW_DUST;
+  glowGeo.index = quad.index; glowGeo.setAttribute('position', quad.attributes.position);
+  glowGeo.setAttribute('iId', new THREE.InstancedBufferAttribute(Float32Array.from({ length: glowMax }, (_, i) => i), 1));
+  const vec = () => new THREE.Vector3();
+  const glowMat = new THREE.ShaderMaterial({ vertexShader: GLOW_VERT, fragmentShader: GLOW_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 }, uUlt: { value: 0 }, uBlaze: { value: 0 }, uGather: { value: 0 }, uBat: { value: [vec(), vec()] }, uEye: { value: [vec(), vec()] } } });
+  const warnMat = new THREE.ShaderMaterial({ vertexShader: WARN_VERT, fragmentShader: WARN_FRAG, transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, uniforms: { uBeat: { value: 0 }, uTime: { value: 0 } } });
+  const aura = new THREE.Mesh(glowGeo, glowMat), warn = new THREE.Mesh(quad, warnMat);
+  warn.position.y = 0.045;
+  aura.renderOrder = 7; warn.renderOrder = 3;
+  aura.frustumCulled = warn.frustumCulled = false;
+  group.add(aura, warn);
 
   // motion trail behind the bat, drawn only while swinging
   const TRAIL = 12, trailGeo = new THREE.BufferGeometry(), trailPos = new Float32Array(TRAIL * 6), trailCol = new Float32Array(TRAIL * 8), trailIdx = [];
@@ -502,7 +611,7 @@ export function createSeeker(THREE, opts = {}) {
   const trailMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
   const trail = new THREE.Mesh(trailGeo, trailMat);
   trail.frustumCulled = false; trail.visible = false;
-  torso.add(trail);
+  rig.add(trail);
 
   const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
   // Arm targets in torso space: right fist, bat direction, left wrist, left finger direction, left palm normal.
@@ -528,12 +637,12 @@ export function createSeeker(THREE, opts = {}) {
   };
 
   const heading = createHeading(), blink = createBlink(), place = limbPlacer(THREE);
-  const sw = {}, step = {}, hip = V(), foot = V(), knee = V(), shoulder = V(), wrist = V(), elbow = V(), target = V();
+  const sw = {}, sl = {}, step = {}, hip = V(), foot = V(), knee = V(), shoulder = V(), wrist = V(), elbow = V(), target = V();
   const ax = V(), ay = V(), az = V(), basis = new THREE.Matrix4(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), one = V(1, 1, 1);
-  const poleR = V(0.75, -0.7, 0.55), poleL = V(-0.75, -0.7, 0.55), poleKnee = [V(-0.16, 0, -1), V(0.16, 0, -1)];
+  const poleR = V(0.75, -0.7, 0.55), poleL = V(-0.75, -0.7, 0.55), poleOut = [V(-1, 0.1, 0.5), V(1, 0.1, 0.5)], poleKnee = [V(-0.16, 0, -1), V(0.16, 0, -1)];
   const glow = { calm: new THREE.Color('#ffffff'), final: new THREE.Color('#ff7a14'), tint: new THREE.Color('#ff9d3c') };
-  const w = { move: 0, run: 0, air: 0, blind: 0, stun: 0, final: 0 };
-  let clock = 0, phase = 0, lastYaw = null, turn = 0, vy = 0, lastY = null, gazeX = 0, gazeY = 0, glance = 0, glanceIn = 2;
+  const w = { move: 0, run: 0, air: 0, blind: 0, stun: 0, final: 0, slam: 0, ult: 0 };
+  let frames = 0, clock = 0, phase = 0, lastYaw = null, turn = 0, vy = 0, lastY = null, gazeX = 0, gazeY = 0, glance = 0, glanceIn = 2;
 
   function update(dt, pose) {
     dt = Math.min(dt, 0.1);
@@ -552,6 +661,13 @@ export function createSeeker(THREE, opts = {}) {
     w.blind = damp(w.blind, pose.blindfold ? 1 : 0, 7, dt);
     w.stun = damp(w.stun, pose.stun ? 1 : 0, pose.stun ? 16 : 6, dt);
     w.final = damp(w.final, pose.final ? 1 : 0, 2, dt);
+    w.ult = damp(w.ult, smooth(0.9, 1, pose.ult ?? 0), 5, dt);
+    const slamT = pose.slamT ?? -1, beat = slamT < 0 ? 2 : slamBeat(slamT), slamming = beat < 2;
+    w.slam = damp(w.slam, slamming ? 1 - smooth(1.75, 2, beat) : 0, 30, dt);
+    if (w.slam < 0.002) w.slam = 0;
+    const S = w.slam, rest = 1 - S;
+    slamAt(beat, sl);
+    const hop = sl.hop * S;
     if (dt > 0) {
       turn = damp(turn, lastYaw === null ? 0 : clamp(angDiff(pose.yaw, lastYaw) / dt, -6, 6), 8, dt);
       vy = damp(vy, lastY === null ? 0 : (pose.y - lastY) / dt, 12, dt);
@@ -560,8 +676,8 @@ export function createSeeker(THREE, opts = {}) {
 
     // call: three knocks on his own body, the first at 0 ms, then he listens with a hand to his head
     const calling = call >= 0 ? clamp01(call / 60) * (1 - smooth(2 * CALL.beatMs + 1100, 2 * CALL.beatMs + 1450, call)) : 0;
-    const beat = clamp(Math.floor(call / CALL.beatMs), 0, CALL.beats - 1), since = call - beat * CALL.beatMs;
-    const last = beat === CALL.beats - 1;
+    const nth = clamp(Math.floor(call / CALL.beatMs), 0, CALL.beats - 1), since = call - nth * CALL.beatMs;
+    const last = nth === CALL.beats - 1;
     const knock = since < 70 ? 1 : Math.max(1 - smooth(70, 260, since), last ? 0 : smooth(CALL.beatMs - 95, CALL.beatMs, since));
     const thump = call >= 0 && since < 400 ? Math.exp(-since / 85) * calling : 0;
     const listen = calling * (last ? smooth(200, 420, since) : 0);
@@ -581,11 +697,13 @@ export function createSeeker(THREE, opts = {}) {
       + 0.05 * w.blind * count + 0.1 * Math.sin(stagger * 0.7) * w.stun + 0.1 * w.air;
     let yaw = 0.05 * sway * calm + Math.sin(phase * TAU) * mix(0.1, 0.17, w.run) * w.move + sw.twist * swinging - 0.12 * calling * (1 - listen);
     let roll = 0.035 * sway * calm - 0.2 * glance + Math.sin(phase * TAU) * 0.055 * w.move + 0.16 * Math.sin(stagger) * w.stun + 0.2 * listen;
-    const drop = 0.012 * (breathe + 1) * calm + w.move * mix(0.035 + 0.022 * stompPulse, 0.075 + 0.035 * stompPulse, w.run)
+    let drop = 0.012 * (breathe + 1) * calm + w.move * mix(0.035 + 0.022 * stompPulse, 0.075 + 0.035 * stompPulse, w.run)
       + 0.05 * thump + 0.05 * swinging * smooth(150, 330, swingT) + 0.03 * w.blind * count + 0.07 * w.stun;
+    if (S) { pitch = mix(pitch, sl.pitch, S); yaw *= rest; roll = roll * rest + S * 0.05 * Math.sin(clock * 70) * smooth(0.05, 0.3, beat) * (1 - smooth(0.3, 0.42, beat)); drop = mix(drop, sl.crouch, S); }
+    rig.position.y = hop;
     torso.position.set(0.035 * sway * calm + 0.05 * Math.sin(stagger) * w.stun, HIP_Y - drop, 0.03 * w.run);
     torso.rotation.set(pitch, yaw, roll);
-    const squash = 1 - 0.035 * thump - 0.012 * w.move * Math.max(0, stompPulse);
+    const squash = 1 - 0.035 * thump - 0.012 * w.move * Math.max(0, stompPulse) + S * (0.05 * gauss(beat - 0.45, 0.1) - 0.1 * gauss(beat - 1.05, 0.07));
     torso.scale.set(1 / Math.sqrt(squash), squash, 1 / Math.sqrt(squash));
     torso.updateMatrix();
 
@@ -618,6 +736,7 @@ export function createSeeker(THREE, opts = {}) {
       setArms(swinging, [-Math.sin(sw.hand) * r, sw.y, -Math.cos(sw.hand) * r], [-Math.sin(sw.bat), sw.up, -Math.cos(sw.bat)],
         [mix(-0.5, -0.46, swinging), 0.35, 0.2 - 0.25 * sw.twist], [-0.6, -0.6, 0.1], [0.6, -0.6, -0.3]);
     }
+    if (S) setArms(S, [0.03, sl.up, -sl.ahead], [0, Math.cos(sl.angle), -Math.sin(sl.angle)], [-0.34, 0.25, -0.3], [0, -0.6, -0.8], [1, 0, 0]);
     clearLog();
     const hl = Math.hypot(arm.hand.x, arm.hand.z);
     if (hl < LOG.r + 0.035) { arm.hand.x *= (LOG.r + 0.035) / (hl || 1); arm.hand.z *= (LOG.r + 0.035) / (hl || 1); }
@@ -628,21 +747,35 @@ export function createSeeker(THREE, opts = {}) {
     rigSpace(target.copy(arm.fist));
     rigSpace(shoulder.set(SHOULDER.x, SHOULDER.y, 0));
     turnOnly(ay.copy(arm.bat));
-    target.y += Math.max(0, 0.05 - target.y - ay.y * BAT_TIP);               // a lowered bat rests on the floor, not in it
+    target.y += Math.max(0, 0.05 - target.y - ay.y * BAT_TIP) * (1 - S);      // a lowered bat rests on the floor, not in it
+    if (S && sl.stuck) {
+      target.lerp(az.set(0.03, sl.y - hop, sl.z), S * sl.stuck);
+      ay.lerp(az.set(0, Math.cos(sl.bat), -Math.sin(sl.bat)), S * sl.stuck).normalize();
+    }
     az.subVectors(shoulder, target).add(ax.set(0, -0.25, 0));
     az.addScaledVector(ay, -az.dot(ay)).normalize();
     ax.crossVectors(ay, az);
     fist.position.copy(target);
     fist.quaternion.setFromRotationMatrix(basis.makeBasis(ax, ay, az));
+    glowMat.uniforms.uBat.value.forEach((v, i) => { v.copy(target).addScaledVector(ay, i ? BAT_TIP : 0.2).y += hop; });
     wrist.copy(target).addScaledVector(az, 0.055);
-    bend(elbow, shoulder, wrist, UPPER_ARM, FOREARM, turnOnly(target.copy(poleR)));
+    bend(elbow, shoulder, wrist, UPPER_ARM, FOREARM, turnOnly(target.copy(poleR).lerp(poleOut[1], S)));
     place(limbs, 0, shoulder, elbow, 0.04);
     place(limbs, 1, elbow, wrist, 0.034);
 
     // left arm
-    rigSpace(wrist.copy(arm.hand));
     rigSpace(shoulder.set(-SHOULDER.x, SHOULDER.y, 0));
-    bend(elbow, shoulder, wrist, UPPER_ARM, FOREARM, turnOnly(target.copy(poleL)));
+    const grip = S * sl.grip, holds = grip > 0.5;
+    rigSpace(wrist.copy(arm.hand));
+    if (grip) {                                                               // the left fist sits above the right one on the handle
+      target.copy(fist.position).addScaledVector(ay, 0.115);
+      az.subVectors(shoulder, target).addScaledVector(ay, -az.dot(ay)).normalize();
+      fistL.position.copy(target);
+      fistL.quaternion.setFromRotationMatrix(basis.makeBasis(ax.crossVectors(ay, az), ay, az));
+      wrist.lerp(target.addScaledVector(az, 0.055), smooth(0, 0.5, grip));
+    }
+    fistL.visible = holds; hand.visible = !holds;
+    bend(elbow, shoulder, wrist, UPPER_ARM, FOREARM, turnOnly(target.copy(poleL).lerp(poleOut[0], S)));
     place(limbs, 2, shoulder, elbow, 0.04);
     place(limbs, 3, elbow, wrist, 0.034);
     turnOnly(ay.copy(arm.fingers)).normalize().negate();
@@ -662,11 +795,16 @@ export function createSeeker(THREE, opts = {}) {
       // braced stance while swinging, tiptoe dangle in the air
       fz += swinging * calm * (i ? 0.16 : -0.12); fx += side * 0.05 * swinging * calm + side * 0.05 * w.stun;
       fz = mix(fz, i ? 0.14 : -0.16, w.air); lift = mix(lift, i ? 0.16 : 0.24, w.air); tilt = mix(tilt, vy > 0 ? -0.5 : 0.15, w.air);
+      if (S) {                                                                  // wide squat, knees tucked in the air, a lunge to land
+        const lunge = smooth(0.86, 1, beat) * (1 - smooth(1.6, 1.95, beat));
+        fx = mix(fx, side * (0.2 + 0.05 * lunge), S); fz = mix(fz, (i ? 0.2 : -0.24) * lunge + 0.26 * sl.tuck + 0.02, S);
+        lift = mix(lift, sl.tuck * (i ? 0.2 : 0.27), S); tilt = mix(tilt, -0.85 * smooth(0, 0.4, sl.tuck) - (i ? 0.35 : 0) * lunge, S);
+      }
       // the foot pivots on its toes (heel up) or its heel (toes up), so it never dips under the floor
       const lever = tilt < 0 ? 0.2 : -0.078, a = Math.abs(tilt), cos = Math.cos(a), sin = Math.sin(a);
       foot.set(fx, lift + ANKLE * cos + Math.abs(lever) * sin, fz - lever + lever * cos + (tilt < 0 ? -1 : 1) * ANKLE * sin);
       rigSpace(hip.set(side * HIP_X, 0.0, 0));
-      bend(knee, hip, foot, THIGH, SHIN, poleKnee[i]);
+      bend(knee, hip, foot, THIGH, SHIN, target.copy(poleKnee[i]).setX(poleKnee[i].x + side * 0.9 * S * sl.crouch / 0.3));
       place(limbs, 4 + i * 2, hip, knee, 0.052);
       place(limbs, 5 + i * 2, knee, foot, 0.043);
       feet[i].position.copy(foot);
@@ -682,7 +820,8 @@ export function createSeeker(THREE, opts = {}) {
     eyes.visible = lids.visible = !covered;
     blindfold.visible = w.blind > 0.02;
     blindfold.scale.set(mix(1.25, 1, w.blind), mix(0.3, 1, w.blind), mix(1.25, 1, w.blind));
-    const angry = Math.max(w.final, swinging * 0.8, w.run * 0.7), shut = Math.max(blink(dt), 0);
+    const blaze = Math.max(S * smooth(0.12, 0.55, beat) * (1 - smooth(1.2, 1.9, beat)), 0.12 * w.ult), hot = Math.max(w.final, blaze);
+    const angry = Math.max(w.final, swinging * 0.8, w.run * 0.7, S), shut = Math.max(blink(dt), 0);
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1, spin = clock * 11 + i * 2;
       q.setFromEuler(e.set(mix(lookY, 0.4 * Math.sin(spin), dizzy), mix(lookX - side * 0.05, 0.4 * Math.cos(spin), dizzy), 0, 'YXZ'));
@@ -692,15 +831,43 @@ export function createSeeker(THREE, opts = {}) {
       brows.setMatrixAt(i, m.compose(target.set(side * 0.105, 1.752 - HIP_Y + raise, -0.268), q, one));
     }
     eyes.instanceMatrix.needsUpdate = brows.instanceMatrix.needsUpdate = true;
-    const openness = 0.36 + lookY * 0.35 - 0.16 * angry - 0.1 * glance + 0.35 * Math.max(thump, listen) + 0.3 * w.air;
+    const openness = 0.36 + lookY * 0.35 + 0.3 * S - 0.16 * angry - 0.1 * glance + 0.35 * Math.max(thump, listen) + 0.3 * w.air;
     lids.rotation.x = mix(openness, -0.95, Math.max(shut, dizzy * 0.35));
-    skin.solid.eye.emissive.lerpColors(glow.calm, glow.final, w.final);
-    skin.solid.eye.color.lerpColors(glow.calm, glow.tint, w.final);
-    skin.solid.eye.emissiveIntensity = mix(0.2, 0.75 + 0.15 * Math.sin(clock * 5), w.final);
+    skin.solid.eye.emissive.lerpColors(glow.calm, glow.final, hot);
+    skin.solid.eye.color.lerpColors(glow.calm, glow.tint, hot);
+    skin.solid.eye.emissiveIntensity = mix(mix(0.2, 0.75 + 0.15 * Math.sin(clock * 5), w.final), 2.6, blaze);
+
+    // ---- slam glow: hot bat, eye flares, gathering dust and the warning on the ground ----
+    const gather = slamming ? S * smooth(0.02, 0.2, beat) * (1 - smooth(0.85, 1, beat)) : 0;
+    const heat = Math.max(w.ult * (0.75 + 0.25 * Math.sin(clock * 3.2)), S * 1.6 * smooth(0.1, 0.8, beat) * (1 - smooth(1.05, 1.7, beat)));
+    skin.solid.bat.emissiveIntensity = 0.45 * heat;
+    const u = glowMat.uniforms;
+    u.uTime.value = warnMat.uniforms.uTime.value = clock;
+    u.uUlt.value = alpha * heat; u.uBlaze.value = alpha * blaze * (covered ? 0 : 1); u.uGather.value = alpha * gather;
+    u.uEye.value.forEach((v, i) => { rigSpace(v.set((i ? 1 : -1) * EYE.x, EYE.y - HIP_Y, EYE.z)).y += hop; });
+    warnMat.uniforms.uBeat.value = beat;
+    // both are drawn once, empty, when he appears, so their shaders are ready before the first slam
+    const warming = frames++ < 2;
+    aura.visible = warming || (rig.visible && (heat > 0.01 || blaze > 0.01));
+    warn.visible = warming || (rig.visible && beat < 1.12);
 
     // ---- swing trail (rebuilt from the swing curve, so it is smooth at any frame rate) ----
-    trail.visible = swingT > SWING.windupMs - 10 && swingT < SWING.windupMs + SWING.activeMs + 160;
-    if (trail.visible) {
+    const swept = swingT > SWING.windupMs - 10 && swingT < SWING.windupMs + SWING.activeMs + 160, chop = S > 0.5 && beat > 0.8 && beat < 1.22;
+    trail.visible = swept || chop;
+    trailMat.color.set(chop ? '#ff8a3a' : '#ffffff');
+    if (chop) {                                                               // a broad ribbon down the middle, so it shows from behind and in front
+      trail.position.set(0, -hop, 0); trail.quaternion.identity(); trail.scale.set(1, 1, 1);
+      trailMat.opacity = alpha * (1 - smooth(1.04, 1.22, beat));
+      for (let i = 0; i < TRAIL; i++) {
+        slamAt(clamp(beat - i * 0.016, 0.8, 1), sl);
+        for (let k = 0; k < 2; k++) {
+          const s = k ? BAT_TIP + 0.03 : 0.42;
+          trailPos.set([k ? 0.17 : -0.17, Math.max(0.03, sl.y + Math.cos(sl.bat) * s), sl.z - Math.sin(sl.bat) * s], (i * 2 + k) * 3);
+        }
+      }
+      trailGeo.attributes.position.needsUpdate = true;
+    } else if (swept) {
+      trail.position.copy(torso.position); trail.quaternion.copy(torso.quaternion); trail.scale.copy(torso.scale);
       const twistNow = sw.twist, fade = 1 - smooth(SWING.windupMs + SWING.activeMs, SWING.windupMs + SWING.activeMs + 160, swingT);
       trailMat.opacity = fade * alpha;
       for (let i = 0; i < TRAIL; i++) {
@@ -718,7 +885,8 @@ export function createSeeker(THREE, opts = {}) {
   return finishCharacter(THREE, group, opts, 2.3, () => '#ffb27a', {
     update,
     dispose() {
-      skin.dispose(); trailGeo.dispose(); trailMat.dispose();
+      skin.dispose(); quad.dispose();
+      for (const item of [trailGeo, trailMat, glowGeo, glowMat, warnMat]) item.dispose();
       release('seeker-parts', set => { for (const key in set) set[key].dispose(); });
     },
   });

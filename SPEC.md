@@ -203,3 +203,23 @@ per piece with `brk` = piece id or -1), `breakDistance(piece, x, z)`, `encodeDam
 - **Rendering**: `world.setDamage(damage, { x, z } | null)` on the object returned by buildWorld: idempotent, diffed inside; the first call after build applies silently, later changes spawn debris flying away from the given origin and leave low, purely visual rubble. Holes must look like
   real holes: broken brick/plaster edges, studs, no see-through hollow walls, roof squares gone so moonlight and sky show, no floating curtains, pictures, wall lamps or window glass. Cracked walls show cracks. fx: `slam(x,z,t0)` expanding ground wave with dust wall, flying clods, cracks/crater decal; camera shake by the client.
 - **Quick to learn**: first-run help of at most three short lines per role; every ability is an on-screen button with its key and charge ring; contextual prompts do the teaching ("Jump!" as the wave approaches, "Slam ready: R").
+
+---
+
+# Addendum 2: boarding up doors and windows (user request; takes precedence)
+
+"Hiders can board up doorways and windows that Tung Tung will have to smack with his bat to get through." Constants: BOARD.
+
+- **Opening** = a breakable piece of kind `door` or `window`. `getOpenings(level)` in shared/breakables.js returns those pieces in piece order; opening index = position in that list (`{ index, piece, kind, x, z, box, axis }`).
+- **State**: `World.boards` / `Snapshot.boards`: Uint8Array, hits left per opening (0 = none, BOARD.hp = fresh). Wire: one digit per opening. Like damage it is absolute state, so late joiners, packet loss and migration need nothing extra. Cleared every round.
+- **Building** (hiders only, hiding + seeking phase, alive, not in a spot, not stunned, on the ground): hold **B** (touch: hold the context button) within BOARD.reach of an opening. Works on open, closed and already smashed doors and on whole and smashed windows; a door leaf is shut first.
+  Refused if any body stands in the opening or no barricades are left. Player fields: `planks` (left this round), `boardOp` (opening index or -1), `boardAt` (start ms). Action `board <opening>` starts, `boardStop` cancels; the client sends boardStop when the key is released or a move key is pressed.
+  The builder is rooted while building (moveMods). It completes on the host after buildMs, costs 1 plank set, and hammering makes `noise` kind `hammer` (radius noiseRadius, every knockEveryMs). Being caught, stunned or launched cancels it at no cost.
+  On an opening that already has boards the same action pries them off in pryMs (any hider, no refund), so nobody can be walled in for good.
+- **Effect**: a boarded opening is solid from floor to WALL_H for everybody: bodies, rays, line of sight, checkMove (with the usual short grace), door toggling refused ("Boarded up"). Hiders cannot vault a boarded window.
+- **Sahur**: boards are the front-most target of the opening from either side. Each swing takes 1; the hit that takes the last one also smashes the door / window piece behind it (damage = BROKEN), so the way is free. The slam wave removes boards and piece at once. Sahur cannot pry.
+- **Events**: `boardUp {op,by}`, `boardHit {op,by,left}`, `boardOff {op,by}`; hits still make Sahur's usual noise.
+- **Bots**: hider bots board up a door or window near their hiding place in the hiding phase now and then (nerve based), and behind them while fleeing if Sahur is far enough; never sealing themselves in a room without using their remaining exits sensibly. Paths treat boards as walls for hiders (or pry if walled in) and as a time cost for Sahur, who smashes through when the way round is longer.
+- **Rendering**: `world.setBoards(boards, origin|null)`, same contract as setDamage: 3 to 4 crooked, mismatched planks with nails on both faces of the opening, appearing plank by plank; at 1 hit left one plank is split and hangs; breaking throws plank debris. Must sit right on open, closed and smashed doors and windows.
+  Character pose field `board` (ms since start or -1): hammering with a small mallet, plank in the other hand.
+- **Client**: prompt "Hold B: Board up the door (3 left)" / "Hold B: Pull the boards off", progress ring, barricade count on its on-screen button, hammer + plank-crack sounds, noise ping for Sahur; Sahur's prompt near boards: "Smack the boards".

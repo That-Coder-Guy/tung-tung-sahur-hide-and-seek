@@ -262,6 +262,19 @@ test('bots use the slam when it is worth it, and most hiders jump the wave', () 
   assert.ok(SLAM.radius > 9);
 });
 
+test('the seeker goes straight for whoever its slam knocks down nearby', () => {
+  let caught = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const { sim, s, h, hider } = duel(mini, seed, { x: 20, z: 34 }, { x: 24, z: 31 });
+    hider.jumpWave = hider.flee = hider.lurk = hider.goHide = () => {};
+    s.ult = 1;
+    sim.act(s, [0, 'slam']);
+    while (s.slamAt) sim.step(DT);
+    caught += h.status === 'caught';
+  }
+  assert.ok(caught >= 14, `${caught} of 20`);
+});
+
 test('the seeker smashes a window that separates it from its prey', () => {
   const win = mini.windows[5];
   let broken = 0;
@@ -285,6 +298,19 @@ test('nobody hides in, or searches, a smashed spot', () => {
   s.brain.checks.push({ id: 0, since: 0 });
   hunt.run(0.2);
   assert.equal(s.brain.checks.length, 0);
+});
+
+test('a hider startled on the doorstep of a hiding spot tries again later', () => {
+  const s = mini.spots.find(q => q.type === 'bush'), p = withBrain(player('h', 'hider', s.exit.x, s.exit.z), 4), stage = new Stage(mini, [p]), { brain } = p;
+  let tries = 0;
+  stage.act = (q, type) => { tries += type === 'enter'; };             // the host is slow to answer
+  const attempt = () => { brain.startT = 1; brain.fleeUntil = 0; brain.plan = { spot: s.id }; stage.run(0.3); };
+  stage.step();
+  attempt();
+  brain.startFleeing();
+  stage.t += 5000;
+  attempt();
+  assert.equal(tries, 2);
 });
 
 test('full bot rounds in the real Sim: balanced, never stuck, never inside geometry', () => {

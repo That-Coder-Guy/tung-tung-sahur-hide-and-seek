@@ -14,12 +14,16 @@ import { createFx } from './render/fx.js';
 import { CameraRig } from './camera.js';
 import { History } from './ui/history.js';
 import { findStage, lineUp } from './ui/stage.js';
-import { SPOT_NAMES } from './ui/copy.js';
+import { Governor, SCALES, guessQuality } from './ui/quality.js';
+import { Coach } from './ui/coach.js';
+import { SPOT_NAMES, TIPS } from './ui/copy.js';
 
 const STEP = 1 / 60;
 const CORAL = '#ff7d5c', HONEY = '#ffc777', TEAL = '#7cc4b4';
 const CAUGHT_SHOW_MS = 2600;                 // how long a caught kid stays visible, and how long their own camera lingers
-const JUMP_CUE_MS = 600;                     // the jump prompt opens this long before the shock wave arrives
+const JUMP_CUE_MS = 650;                     // the jump prompt opens this long before the shock wave arrives (a jump clears it for 680 ms)
+const WAVE_MS = SLAM.radius / SLAM.speed * 1000;
+const MARKERS = { [PHASE.HIDING]: [3, 14], [PHASE.SEEKING]: [2, 8] };        // how many free hiding places are pointed out, how far away
 const RESULTS_DELAY_MS = 1800;
 const PING_SHOW_MS = 2600;
 const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, taunt: CORAL, decoy: CORAL, ping: CORAL };
@@ -27,8 +31,8 @@ const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, taunt:
 const nextPaint = () => new Promise(done => { requestAnimationFrame(() => setTimeout(done, 0)); setTimeout(done, 400); });
 
 export class Game {
-  /** settings is the live preferences object; onLoading(text | null) shows or hides the loading screen; onMode(name) follows the phase. */
-  constructor({ canvas, hud, audio, input, settings, reducedMotion, onLoading, onMode, onMenu }) {
+  /** settings is the live preferences object, saveSettings() stores it; gpu names the graphics chip; onLoading(text | null) shows or hides the loading screen; onMode(name) follows the phase. */
+  constructor({ canvas, hud, audio, input, settings, saveSettings, gpu, reducedMotion, onLoading, onMode, onMenu }) {
     Object.assign(this, { canvas, hud, audio, input, settings, onLoading, onMode, onMenu });
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !input.touch, powerPreference: 'high-performance' });
     this.scene = new THREE.Scene();
@@ -40,8 +44,12 @@ export class Game {
     this.session = null;
     this.level = this.world = this.view = this.fx = this.stage = null;
     this.busy = false;                       // a level is being built
-    this.scale = 1;                          // dynamic resolution
-    this.slowFor = 0; this.frameMs = 16;
+    const guess = guessQuality({ touch: input.touch, gpu, memory: navigator.deviceMemory, cores: navigator.hardwareConcurrency });
+    this.autoLow = guess.low;                // what 'automatic' graphics currently means
+    this.governor = new Governor(guess.step);
+    this.rebuild = false;                    // the scene no longer fits the quality setting
+    this.coach = new Coach(settings.tips, saveSettings);
+    this.point = new THREE.Vector3();
     this.clock = 0;                          // ms of rendering time, drives idle animation
     this.resetPlay();
     audio.occluded = (a, b) => !!this.world && !lineOfSight(this.world, a, b);
@@ -61,6 +69,9 @@ export class Game {
     this.lastEvent = -1;
     this.swing = { at: 0, readyAt: 0 };
     this.slamAt = 0;                         // when this player pressed slam, until the host confirms it
+    this.knocked = null;                     // how many kids this player's current slam has knocked down
+    this.hasMoved = false;
+    this.lingers = false;                    // the camera has found its place for the moment after being caught
     this.stunUntil = 0; this.charged = false;
     this.offset = { x: 0, y: 0, z: 0 };      // smooths host corrections out
     this.jumpQueued = false;
@@ -115,54 +126,60 @@ export class Game {
       this.stage = findStage(level, this.world);
       this.loadedSeed = seed;
       this.loadedQuality = this.quality;
+      this.rebuild = false;
       this.renderer.compile(this.scene, this.camera);
       await nextPaint();
     } finally {
       this.busy = false;
+      this.governor.settle();
       this.onLoading(null);
     }
   }
 
-  get quality() { return this.settings.quality === 'auto' ? (this.input.touch || this.autoLow ? 'low' : 'high') : this.settings.quality; }
+  get quality() { return this.settings.quality === 'auto' ? (this.autoLow ? 'low' : 'high') : this.settings.quality; }
+  /** The player picked another graphics setting. */
+  applyQuality() { this.rebuild = this.loadedQuality !== this.quality; this.resize(); }
 
   // ---- frame ------------------------------------------------------------------------------
 
   frame(now) {
     requestAnimationFrame(this.frame);
-    const raw = now - this.lastFrame, dt = clamp(raw / 1000, 0.001, 0.1);
+    const raw = now - this.lastFrame, dt = clamp(raw / 1000, 0.001, 0.15);
     this.lastFrame = now;
     if (this.busy) return;
     this.clock += dt * 1000;
     this.input.pollGamepad(dt);
     const S = this.session?.snapshot ?? null;
     const wantSeed = S ? S.seed : this.loadedSeed;
-    if (this.loadedSeed !== undefined && (wantSeed !== this.loadedSeed || this.loadedQuality !== this.quality)) {
-      this.loadLevel(wantSeed).catch(err => this.onLoading(`This house could not be built (${err.message}). Please reload the page.`, true));
+    if (this.loadedSeed !== undefined && (wantSeed !== this.loadedSeed || (this.rebuild && this.loadedQuality !== this.quality))) {
+      this.loadLevel(wantSeed, wantSeed === this.loadedSeed ? 'Adjusting the graphics' : undefined).catch(err => this.onLoading(`This house could not be built (${err.message}). Please reload the page.`, true));
       return;
     }
     if (!this.view) return;
     if (S) this.trackPhase(S);
     if (S && S.phase !== PHASE.LOBBY) this.play(S, dt); else this.idle(S, dt);
-    this.adapt(raw, dt);                      // before drawing: resizing clears the canvas
+    this.adapt(raw);                          // before drawing: resizing clears the canvas
     this.renderer.render(this.scene, this.camera);
   }
 
   resize() {
     const w = innerWidth || 1, h = innerHeight || 1, cap = this.quality === 'high' ? 1.75 : 1.25;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, cap) * this.scale);
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, cap) * SCALES[this.governor.step]);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
-  /** Lowers the resolution when frames stay slow, and in auto mode finally the quality level. */
-  adapt(raw, dt) {
+  /** Lowers the resolution while frames stay slow. When that is not enough, automatic graphics go to low: with the next
+      house, or right away if the game is hardly playable. */
+  adapt(raw) {
+    const gov = this.governor;
     if (raw > 400) return;                                       // tab switch or level load
-    this.frameMs += (raw - this.frameMs) * 0.05;
-    this.slowFor = this.frameMs > 25 ? this.slowFor + dt : 0;
-    if (this.slowFor < 2.5) return;
-    this.slowFor = 0;
-    if (this.scale > 0.55) { this.scale *= 0.82; this.resize(); } else if (this.settings.quality === 'auto') this.autoLow = true;
+    if (gov.frame(raw)) this.resize();
+    if (!gov.exhausted || this.autoLow || this.settings.quality !== 'auto') return;
+    this.autoLow = true;
+    this.rebuild = gov.avg > 45;
+    gov.exhausted = gov.frozen = false;
   }
 
   // ---- title + lobby ------------------------------------------------------------------------
@@ -211,12 +228,13 @@ export class Game {
       Object.assign(this, { pings: [], watch: null, finalShown: false, callShown: null, spawnYaw: true, lastTick: 0 });
       this.doorGuess.clear(); this.tauntAt.clear();
       this.swing = { at: 0, readyAt: 0 };
-      this.slamAt = this.stunUntil = 0; this.charged = false;
+      this.slamAt = this.stunUntil = 0; this.charged = false; this.knocked = null; this.hasMoved = false;
       if (role === 'hider') hud.roleCard(role, me.color); else if (role === 'none') hud.banner('A round is running', 'You are watching. You join in when the next one starts.', { ms: 4500 });
     }
     if (S.phase === PHASE.SEEKING && !first) {
-      if (role === 'seeker') hud.banner('Go and find them', 'Look for moving bushes, listen for coughs.');
-      else if (role === 'hider') hud.banner('Sahur is coming', 'Stay quiet. Answer when he knocks three times.', { alarm: true });
+      hud.hideCard();
+      if (role === 'seeker') hud.banner('Go and find them', this.input.touch ? 'Left thumb walks, right thumb looks.' : 'W A S D to move, Shift to run.');
+      else if (role === 'hider') hud.banner('Sahur is coming', 'Stay quiet. Answer when he knocks.', { alarm: true });
       audio.play('tung', { gain: 0.9 }); audio.play('tung', { gain: 0.9, delay: 0.22 }); audio.play('tung', { gain: 1, delay: 0.44, pitch: 0.84 });
     }
     if (S.phase === PHASE.RESULTS) {
@@ -251,9 +269,9 @@ export class Game {
     this.fx.update(dt, this.clock, this.camera);
     this.hearAt({ x: focus.x, y: focus.y + 1, z: focus.z });
     const danger = role === 'hider' && alive && S.phase === PHASE.SEEKING && seekerPos ? clamp(1 - (Math.hypot(seekerPos.x - me.x, seekerPos.z - me.z) - 2) / 12, 0, 1) : 0;
-    this.audio.update({ outdoors: this.outdoors(focus) ? 1 : 0.15, danger, final });
+    this.audio.update({ outdoors: this.outdoors(focus) ? 1 : 0.15, danger, final, charge: role === 'seeker' && this.input.enabled ? me.ult : 0 });
     this.callBeats(S, t);
-    this.showHud(S, me, alive, t, danger, final, blind);
+    this.showHud(S, me, alive, t, danger, final, blind, seekerPos && me ? Math.hypot(seekerPos.x - me.x, seekerPos.z - me.z) : 99);
   }
 
   syncDoors(S, t) {
@@ -302,10 +320,11 @@ export class Game {
     }
     const a = this.actor, input = this.input.read(), mods = moveMods(S, { ...me, swingAt: Math.max(me.swingAt, this.swing.at), slamAt: me.slamAt || this.slamAt }, t);
     if (me.slamAt || t - this.slamAt > 1000) this.slamAt = 0;
+    this.hasMoved ||= Math.hypot(input.mx, input.mz) > 0.1;
     this.knockDown(S, me, a);
     if (S.phase === PHASE.RESULTS && this.clock - this.resultsAt > RESULTS_DELAY_MS) mods.frozen = true;
     if (this.jumpQueued) input.jump = true;
-    this.acc = Math.min(this.acc + dt, 0.12);
+    this.acc = Math.min(this.acc + dt, 0.17);
     while (this.acc >= STEP) {
       Object.assign(this.prev, { x: a.x, y: a.y, z: a.z });
       stepActor(this.world, a, input, STEP, mods);
@@ -348,7 +367,7 @@ export class Game {
   pruneChars(keep) { for (const id of [...this.chars.keys()]) if (!keep.has(id)) this.dropChar(id); }
 
   pose(p, extra) {
-    return { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed, crouch: false, air: false, sprint: false, swingT: -1, slamT: -1, caughtT: -1, stun: false, taunt: -1, final: false, blindfold: false, call: -1, alpha: 1, t: this.clock, ...extra };
+    return { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed, crouch: false, air: false, sprint: false, swingT: -1, slamT: -1, caughtT: -1, ult: 0, stun: false, taunt: -1, final: false, blindfold: false, call: -1, alpha: 1, t: this.clock, ...extra };
   }
 
   /** Poses everyone who may be seen from here. Returns where Sahur is, for the danger meter. */
@@ -364,7 +383,7 @@ export class Game {
       // Sahur's screen never contains hidden kids, nor anybody at all while he is counting.
       const show = p.status !== 'spectating' && at.spot < 0 && p.spot < 0 && caughtT < CAUGHT_SHOW_MS && !(blind && !mine);
       rec.char.group.visible = show;
-      if (rec.char.nameTag) rec.char.nameTag.visible = !mine && me?.role !== 'seeker';
+      if (rec.char.nameTag) rec.char.nameTag.visible = !mine && me?.role !== 'seeker' && p.id !== this.watch && Math.hypot(at.x - this.camera.position.x, at.z - this.camera.position.z) > 1.8;
       const dx = at.x - rec.x, dz = at.z - rec.z, moved = Math.hypot(dx, dz), jumped = moved > 1.5;
       Object.assign(rec, { x: at.x, y: at.y, z: at.z });
       if (!show) { rec.speed = rec.stride = 0; continue; }
@@ -375,7 +394,7 @@ export class Game {
       rec.char.update(dt, this.pose({ x: at.x, y: at.y, z: at.z, yaw: rec.bodyYaw, pitch: at.pitch, speed: rec.speed }, {
         crouch: at.crouch, air: at.air, sprint: at.sprint, caughtT, t: this.clock + rec.phase,
         swingT: swingAt > 0 && swingT >= 0 && swingT < 1000 ? swingT : -1,
-        slamT: p.role === 'seeker' && (p.slamAt || (mine && this.slamAt)) ? Math.max(0, (mine ? t : rt) - (p.slamAt || this.slamAt)) : -1, stun: t < p.stunUntil,
+        slamT: p.role === 'seeker' && (p.slamAt || (mine && this.slamAt)) ? Math.max(0, (mine ? t : rt) - (p.slamAt || this.slamAt)) : -1, stun: t < p.stunUntil, ult: p.ult,
         taunt: this.tauntAt.has(p.id) ? t - this.tauntAt.get(p.id) : -1, final: this.final, blindfold: p.role === 'seeker' && S.phase === PHASE.HIDING,
         call: S.call?.by === p.id && t - S.call.at < 2400 ? Math.max(0, t - S.call.at) : -1,
         alpha: caughtT > 0 ? clamp((CAUGHT_SHOW_MS - caughtT) / 700, 0, 1) : 1,
@@ -426,7 +445,8 @@ export class Game {
       this.watching = null;
       if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: 0, z: spot.z }; }
       const at = alive ? this.shown : { ...(this.history.sample(me.id, rt) ?? me), crouch: false };
-      const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson });
+      if (alive) this.lingers = false; else if (!this.lingers) { this.lingers = true; input.yaw = rig.roomiest(this.world, at, input.yaw, S.players.find(p => p.role === 'seeker')); input.pitch = -0.25; rig.dist = 9; }
+      const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson, pull: this.windup(me, t), down: t < me.stunUntil });
       const own = this.chars.get(me.id);
       if (own && inside) own.char.group.visible = false;
       return at;
@@ -440,6 +460,14 @@ export class Game {
     const from = at ?? { ...this.level.seekerSpawn, y: 0 };
     rig.follow(this.world, from, target?.role ?? 'hider', input.yaw, input.pitch, dt, { firstPerson: false });
     return from;
+  }
+
+  /** 0..1 while this player's own slam is winding up. Trembles more and more. */
+  windup(me, t) {
+    const at = me.slamAt || this.slamAt, k = at && me.role === 'seeker' ? (t - at) / SLAM.windupMs : 0;
+    if (k <= 0 || k >= 1) return 0;
+    this.rig.shake(0.16 * k);
+    return k;
   }
 
   watchable(S) { return S.players.filter(p => p.role !== 'none' && p.status === 'alive' && p.id !== this.me?.id); }
@@ -458,6 +486,7 @@ export class Game {
     if (!S || S.phase === PHASE.LOBBY || !this.input.enabled) return;
     if (name === 'scores') { this.showScores = true; return; }
     if (name === 'jump') { this.jumpQueued = true; return; }
+    if (name === 'crouch') return this.coach.learned('crouch');
     if (name === 'skip') { if (S.phase === PHASE.RESULTS && S.leaderId === this.session.selfId) this.session.action('start'); return; }
     if (name === 'view') { this.rig.firstPerson = !this.rig.firstPerson; this.rig.cut(); return; }
     const { me, alive } = this, t = this.now;
@@ -466,10 +495,10 @@ export class Game {
     const seeks = me.role === 'seeker' && S.phase === PHASE.SEEKING, hunted = me.role === 'hider' && S.phase === PHASE.SEEKING;
     if (name === 'primary' && seeks) return this.doSwing(t);
     if (name === 'interact' || name === 'primary') return this.interact(S, me, t);
-    if (name === 'ability' && seeks && t >= me.callReadyAt && !S.call) this.session.action('call');
-    if (name === 'ability' && hunted && t >= me.tauntReadyAt) this.session.action('taunt');
+    if (name === 'ability' && seeks && t >= me.callReadyAt && !S.call) { this.session.action('call'); this.coach.learned('call'); }
+    if (name === 'ability' && hunted && t >= me.tauntReadyAt) { this.session.action('taunt'); this.coach.learned('taunt'); }
     if (name === 'slam' && seeks && me.ult >= 1 && !me.slamAt && !S.slam && t - this.swing.at > SWING.windupMs + SWING.activeMs && (!S.call || S.call.done)) { this.slamAt = t; this.session.action('slam'); }
-    if (name === 'decoy' && hunted && me.decoys > 0 && me.spot < 0) this.session.action('decoy');
+    if (name === 'decoy' && hunted && me.decoys > 0 && me.spot < 0) { this.session.action('decoy'); this.coach.learned('decoy'); }
   }
 
   doSwing(t) {
@@ -477,6 +506,7 @@ export class Game {
     this.swing = { at: t, readyAt: t + SWING.cooldownMs };
     this.session.action('swing', this.input.yaw, t - INTERP_MS);
     this.audio.play('whoosh', { gain: 0.8 });
+    this.coach.learned('swing');
   }
 
   /** E: answer the call, leave a spot, or use whatever is nearest in view. */
@@ -486,7 +516,7 @@ export class Game {
     if (me.spot >= 0) return this.session.action('leave');
     const target = this.target;
     if (!target) return;
-    if (target.kind === 'spot') return this.session.action('enter', target.id);
+    if (target.kind === 'spot') { this.hud.hideCard(); return this.session.action('enter', target.id); }
     const open = !this.world.doors[target.id];
     this.session.action('door', target.id);
     this.doorGuess.set(target.id, { open, until: t + 700 });
@@ -536,17 +566,24 @@ export class Game {
     return left < 0 ? null : { beat: clamp(Math.floor((t - c.at) / CALL.beatMs) + 1, 1, CALL.beats), open: t >= opens, left: t >= opens ? left / CALL.answerWindowMs : 1 };
   }
 
-  /** The big timed prompt: answer the call, or jump the shock wave. */
-  callout(S, me, call, t) {
-    const { touch } = this.input;
-    if (call) return { title: call.open ? 'Answer him!' : 'He is calling', button: !call.open ? 'Wait for the third knock' : touch ? 'Tap to answer' : 'Press E to answer', press: 'interact', ...call };
+  /** The shock wave as this player will meet it: { from, arrives (ms from now), total } or null once it has passed or cannot reach. */
+  waveFor(S, me, t) {
     const seeker = S.players.find(p => p.role === 'seeker');
-    if (me?.role !== 'hider' || !this.alive || me.spot >= 0 || !seeker?.slamAt || t < me.stunUntil) return null;
-    const at = seeker.slamAt + SLAM.windupMs, x = S.slam?.x ?? seeker.x, z = S.slam?.z ?? seeker.z, d = Math.hypot(this.actor.x - x, this.actor.z - z);
-    const arrives = at + d / SLAM.speed * 1000 - t;
-    if (d > SLAM.radius + 0.5 || arrives < -120) return null;
-    const open = arrives <= JUMP_CUE_MS;
-    return { title: open ? 'Jump!' : 'Shock wave', button: !open ? 'Get ready to jump' : touch ? 'Tap to jump' : 'Press Space', press: 'jump', open, left: open ? arrives / JUMP_CUE_MS : 1, beat: null };
+    if (me?.role !== 'hider' || !this.alive || !seeker?.slamAt) return null;
+    const from = S.slam ?? seeker, d = Math.hypot(this.actor.x - from.x, this.actor.z - from.z), travel = d / SLAM.speed * 1000;
+    const arrives = seeker.slamAt + SLAM.windupMs + travel - t;
+    return d > SLAM.radius + 0.5 || arrives < -120 ? null : { from, arrives, total: SLAM.windupMs + travel };
+  }
+
+  /** The big timed prompt: answer the call, jump the shock wave, or get up again. */
+  callout(me, call, wave, t) {
+    const { touch } = this.input;
+    if (call) return { kind: 'answer', title: call.open ? 'Answer now!' : 'He is knocking', button: !call.open ? 'Wait for knock three' : touch ? 'Tap to answer' : 'Press E', press: 'interact', ...call };
+    if (this.alive && t < me?.stunUntil) return { kind: 'down', title: 'Knocked down', button: 'Getting up', press: null, open: false, left: (me.stunUntil - t) / SLAM.stunMs, beat: null };
+    if (!wave) return null;
+    if (me.spot >= 0) return { kind: 'wave', title: 'Shock wave!', button: touch ? 'Get out and jump' : 'E to get out, then jump', press: 'interact', open: true, left: wave.arrives / wave.total, beat: null };
+    const open = wave.arrives <= JUMP_CUE_MS;
+    return { kind: 'wave', title: open ? 'Jump!' : 'Shock wave!', button: !open ? 'Get ready to jump' : touch ? 'Tap to jump' : 'Press Space', press: 'jump', open, left: wave.arrives / (open ? JUMP_CUE_MS : wave.total), beat: null };
   }
 
   /** Sound wave rings on each knock, and the verdict for both sides once the window has closed. */
@@ -605,12 +642,13 @@ export class Game {
       }
       case 'slam':
         audio.play('leap', { at: own ? null : { x: e.x, y: 1.5, z: e.z }, range: 34, ref: 5, gain: 1.1 });
+        if (own) this.knocked = { n: 0, until: e.t + SLAM.windupMs + WAVE_MS + 350 };
         break;
       case 'impact': {
         const d = Math.hypot(e.x - this.audio.ear.x, e.z - this.audio.ear.z);
-        audio.play('boom', { at: own ? null : { x: e.x, y: 0.5, z: e.z }, range: 60, ref: 9, gain: 1.4 });
+        audio.play('boom', { at: own ? null : { x: e.x, y: 0.5, z: e.z }, range: 60, ref: 9, gain: 1.15 });
         if (fx.slam) fx.slam(e.x, e.z, this.clock - Math.max(0, t - e.t)); else { fx.callWave(e.x, e.z, SLAM.radius); fx.dust(e.x, 0, e.z); }
-        this.rig.shake(clamp(1.5 - d / 24, 0.25, 1.4));
+        this.rig.shake(clamp(1.3 - d / 24, 0.2, 1.3), clamp(0.75 - d / 30, 0.1, 0.7));
         break;
       }
       case 'break': case 'crack': {
@@ -624,10 +662,10 @@ export class Game {
         const hit = S.players.find(p => p.id === e.target), self = e.target === me?.id;
         if (!hit) break;
         audio.play('oof', { at: self ? null : { x: hit.x, y: 0.8, z: hit.z }, range: 22 });
-        if (self) { hud.banner('Knocked down', 'Get up and run!', { alarm: true, ms: 1500 }); this.rig.shake(0.6); }
+        if (self) { hud.flash('dizzy'); this.rig.shake(0.7); } else if (S.slam?.by === me?.id) { if (this.knocked) this.knocked.n++; fx.reveal(e.target, hit.x, 0.8, hit.z, SLAM.stunMs); }
         break;
       }
-      case 'dodge': if (own) { hud.banner('Dodged!', '', { ms: 1200 }); audio.play('bell', { f: 784, gain: 0.8 }); } break;
+      case 'dodge': if (own) { hud.banner('Dodged!', 'Now run!', { ms: 1300 }); audio.play('bell', { f: 784, gain: 0.8 }); } break;
       case 'door': {
         const d = this.level.doors[e.door];
         if (!d || (own && this.ownDoor?.id === e.door && t < this.ownDoor.until)) break;
@@ -671,7 +709,7 @@ export class Game {
     audio.play('crack', { at: mine ? null : { x: e.x, y: 1, z: e.z }, range: 40, ref: 4, gain: 1.2 });
     if (target) hud.feed(mine ? 'Sahur caught you' : `Sahur caught ${target.name}`, PLAYER_COLORS[target.color]);
     if (mine) {
-      hud.flash(); this.rig.shake(1); audio.play('lose', { gain: 0.45, delay: 0.35 });
+      hud.flash('caught'); this.rig.shake(1); audio.play('lose', { gain: 0.45, delay: 0.35 });
       hud.banner('Sahur found you', 'You can watch the others now.', { alarm: true, ms: 2600, delay: 900 });   // after the comic burst
     } else if (e.by === me?.id) { this.rig.shake(0.5); hud.banner(`Got ${target?.name ?? 'one'}!`, `+${SCORE.catch} points`, { ms: 1700, delay: 650 }); }
   }
@@ -699,33 +737,42 @@ export class Game {
 
   // ---- hud ------------------------------------------------------------------------------------------------
 
-  showHud(S, me, alive, t, danger, final, blind) {
+  showHud(S, me, alive, t, danger, final, blind, seekerDist) {
     const { hud } = this, role = me?.role ?? 'none', seeking = S.phase === PHASE.SEEKING, left = Math.max(0, S.phaseEnd - t);
     const active = alive && S.phase !== PHASE.RESULTS, hiding = active && role === 'hider', spot = hiding ? this.level.spots[me.spot] : null;
-    if (final && !this.finalShown && left > FINAL.lastMs - 4000) hud.banner('Last 30 seconds', role === 'seeker' ? 'You are faster now. Finish it!' : 'Sahur is faster and can sense you.', { alarm: true, ms: 3000 });
+    if (final && !this.finalShown && left > FINAL.lastMs - 4000) hud.banner('Last 30 seconds', role === 'seeker' ? 'You are faster now. Finish it!' : active ? 'Sahur is faster and can sense you.' : 'Sahur is faster now.', { alarm: true, ms: 3000 });
     this.finalShown ||= final;
-    if (role === 'seeker' && active && me.ult >= 1 && !this.charged) { this.audio.play('charged', { gain: 0.8 }); hud.banner('Slam is ready', this.input.touch ? 'Tap the glowing button.' : 'Press R to smash everything around you.', { ms: 2200 }); }
+    if (role === 'seeker' && active && me.ult >= 1 && !this.charged) { this.audio.play('charged', { gain: 0.8 }); hud.banner('Slam is ready', this.input.touch ? 'Tap the glowing bar near a hiding kid.' : 'Press R near a hiding kid.', { ms: 2600 }); }
     this.charged = role === 'seeker' && me.ult >= 1;
+    if (this.knocked && t > this.knocked.until) {
+      const { n } = this.knocked;
+      this.knocked = null;
+      if (active) hud.banner(n ? `${n === 1 ? 'One kid' : `${n} kids`} knocked down` : 'No one was hit', n ? 'Get them before they are up!' : 'Look through the holes.', { ms: 2000 });
+    }
     // count the last seconds of either phase out loud
     const second = Math.ceil(left / 1000);
     if (S.phase !== PHASE.RESULTS && second <= 5 && second > 0 && second !== this.lastTick) { this.lastTick = second; this.audio.play('tung', { gain: 0.35, pitch: 1.5 }); }
     this.pings = this.pings.filter(p => p.until > t);
-    const eye = this.camera.position, hiders = S.players.filter(p => p.role === 'hider'), kids = hiders.map(p => ({ color: p.color, caught: p.status !== 'alive', name: p.name }));
+    const eye = this.camera.position, bearing = p => angDiff(this.rig.yaw, Math.atan2(-(p.x - eye.x), -(p.z - eye.z))), hiders = S.players.filter(p => p.role === 'hider'), kids = hiders.map(p => ({ color: p.color, caught: p.status !== 'alive', name: p.name }));
     this.target = active && !spot && !blind ? this.findTarget(S, me, t) : null;
     const showBoard = S.phase === PHASE.RESULTS ? this.clock - this.resultsAt > RESULTS_DELAY_MS : this.showScores;
-    const { status } = this.session, call = this.callFor(S, me, t);
+    const { status } = this.session, call = this.callFor(S, me, t), wave = this.waveFor(S, me, t), callout = active ? this.callout(me, call, wave, t) : null;
+    if (hiding && (spot || (this.hasMoved && t - S.phaseStart > 5000))) hud.hideCard();       // read, or already doing it
+    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot) : [], tip = active && !blind && !callout ? this.coach.pick(this.tips(S, me, t, seeking, seekerDist), t) : null;
     hud.update({
       phase: S.phase, timed: true, left, total: Math.max(1, S.phaseEnd - S.phaseStart), final, round: S.round, rounds: S.rounds,
       me: { role, color: me?.color ?? 0 }, score: me?.score ?? 0, caught: me?.status === 'caught', kids,
       net: status === 'reconnecting' ? 'Connection lost, trying again' : this.migratedAt && t - this.migratedAt < 3000 ? 'The host left, the game goes on' : null,
       danger: danger * 0.9, inSpot: !!spot, reticle: active && role === 'seeker' && !blind,
       stamina: active && !spot && !blind ? this.actor.stamina : null, breath: spot ? me.breath : null,
-      hint: active && !blind && !call && t >= me.stunUntil ? this.hint(S, me, spot) : null,
-      abilities: active && !blind ? this.abilities(S, me, t, seeking, spot) : [],
-      callout: this.callout(S, me, call, t), blindfold: blind && active ? second : null,
+      hint: active && !blind && !callout ? this.hint(me, spot, tip, t - S.phaseStart) : null,
+      slam: active && !blind && role === 'seeker' ? { charge: me.ult, ready: me.ult >= 1 && !me.slamAt && !this.slamAt, active: !!(this.slamAt || me.slamAt) && !(S.slam && t - S.slam.at > SLAM.recoverMs) } : null,
+      abilities, tip: tip && abilities.some(a => a.id === tip.id) ? tip : null, markers: hiding && !spot && !callout ? this.markers(S, me, t) : [],
+      callout, blindfold: blind && active ? second : null,
       watching: !active && S.phase !== PHASE.RESULTS && !(me?.status === 'caught' && t - me.caughtAt < CAUGHT_SHOW_MS) ? this.watching : null,
       // what is in view already has its ring in the world
-      pointers: this.pings.map(p => ({ id: p.id, kind: p.kind, color: p.color, alpha: clamp((p.until - t) / 500, 0, 1), angle: angDiff(this.rig.yaw, Math.atan2(-(p.x - eye.x), -(p.z - eye.z))) })).filter(p => Math.abs(p.angle) > 0.5),
+      pointers: this.pings.map(p => ({ id: p.id, kind: p.kind, color: p.color, alpha: clamp((p.until - t) / 500, 0, 1), angle: bearing(p) })).filter(p => Math.abs(p.angle) > 0.5)
+        .concat(wave && active ? { id: 'slam', kind: 'slam', color: CORAL, alpha: 1, angle: bearing(wave.from) } : []),
     });
     const leader = S.leaderId === this.session.selfId;
     hud.board(showBoard ? {
@@ -736,16 +783,49 @@ export class Game {
     } : null);
   }
 
-  /** The one-line context hint above the stamina bar. */
-  hint(S, me, spot) {
-    const { touch } = this.input, key = touch ? null : 'E';
-    if (spot) return { key, text: 'Climb out' };
-    if (this.target?.kind === 'spot') return { key, text: `Hide ${SPOT_NAMES[this.level.spots[this.target.id].type]}` };
-    if (this.target?.kind === 'door') return { key, text: this.world.doors[this.target.id] ? 'Close the door' : 'Open the door' };
-    if (me.role !== 'hider') return me.ult >= 1 && !me.slamAt ? { key: touch ? null : 'R', text: 'Slam is ready', soft: true } : null;
-    const a = this.actor, [fx, fz] = fwd(this.input.yaw);
+  /** The one-line context hint above the stamina bar. press = what a tap on it does. */
+  hint(me, spot, tip, sincePhase) {
+    const { input, target } = this, key = k => (input.touch ? null : k);
+    if (input.wantsClick) return { key: 'Click', text: 'to look around', press: null };
+    if (spot) return { key: key('E'), text: 'Climb out', press: 'interact' };
+    if (target?.kind === 'spot') return { key: key('E'), text: `Hide ${SPOT_NAMES[this.level.spots[target.id].type]}`, press: 'interact' };
+    if (target?.kind === 'door') return { key: key('E'), text: this.world.doors[target.id] ? 'Close the door' : 'Open the door', press: 'interact' };
+    if (tip?.id === 'look') return { key: null, text: tip.text, press: null };
+    if (!this.hasMoved && sincePhase > 4000) return { key: key('W A S D'), text: input.touch ? 'Left thumb moves you' : 'Move', press: null };
+    if (me.role !== 'hider') return null;
+    const a = this.actor, [fx, fz] = fwd(input.yaw);
     const near = this.level.windows.some(w => { const dx = w.x - a.x, dz = w.z - a.z, d = Math.hypot(dx, dz); return d < 1.5 && (dx * fx + dz * fz) / (d || 1) > 0.6; });
-    return near ? { key: touch ? null : 'Space', text: 'Jump through the window', soft: true } : null;
+    return near ? { key: key('Space'), text: 'Jump through the window', press: 'jump' } : null;
+  }
+
+  /** What could be explained right now, most important first. dist = metres to Sahur. */
+  tips(S, me, t, seeking, dist) {
+    const list = [], add = (id, when) => { if (when) list.push({ id, text: TIPS[id] }); };
+    add('look', this.input.lockRefused && !this.input.touch && !this.input.dragged);
+    if (me.role === 'seeker') {
+      add('swing', true);
+      add('call', t - S.phaseStart > 9000 && t >= me.callReadyAt);
+    } else if (seeking && me.spot < 0) {
+      add('taunt', dist > 5 && dist < TAUNT.radius && t >= me.tauntReadyAt);
+      add('crouch', dist < 16 && !this.actor.crouch);
+      add('decoy', me.decoys > 0);
+    }
+    return list;
+  }
+
+  /** Screen positions of the nearest free hiding places. */
+  markers(S, me, t) {
+    const [count, reach] = MARKERS[S.phase] ?? [0, 0], a = this.actor, taken = new Set(S.players.map(p => p.spot)), v = this.point;
+    if (t < me.noSpotUntil) return [];
+    return this.level.spots.map(s => ({ s, d: Math.hypot(s.x - a.x, s.z - a.z) }))
+      .filter(({ s, d }) => d < reach && !taken.has(s.id) && !this.isBroken(this.spotPiece.get(s.id))).sort((p, q) => p.d - q.d).slice(0, count)
+      .flatMap(({ s, d }) => {
+        v.set(s.x, s.box.y1 + 0.35, s.z).project(this.camera);
+        if (v.z > 1 || Math.abs(v.x) > 0.96 || Math.abs(v.y) > 0.9) return [];
+        const x = (v.x + 1) / 2 * innerWidth, y = (1 - v.y) / 2 * innerHeight;
+        if (y < 170 && Math.abs(x - innerWidth / 2) < 140) return [];                // that is where the clock is
+        return { x, y, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
+      });
   }
 
   abilities(S, me, t, seeking, spot) {
@@ -759,10 +839,10 @@ export class Game {
     const useIcon = spot ? 'exit' : this.target?.kind === 'door' ? 'door' : 'hide';
     return [
       { id: 'use', slot: 'primary', icon: useIcon, label: 'Use', press: 'interact', touchOnly: true, idle: !spot && !this.target, ...always },
+      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', key: 'Space', press: 'jump', used: !!spot, ...always },
+      { id: 'crouch', slot: 's4', icon: 'crouch', label: 'Sneak', key: 'C', press: 'crouch', used: !!spot, on: !spot && this.actor.crouch, ...always },
       { id: 'taunt', slot: 's1', icon: 'taunt', label: 'Taunt', key: 'Q', press: 'ability', used: !seeking, ...cool(me.tauntReadyAt, TAUNT.cooldownMs) },
       { id: 'decoy', slot: 's2', icon: 'clock', label: 'Alarm', key: 'F', press: 'decoy', used: !seeking || me.decoys < 1 || !!spot, ...always },
-      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', press: 'jump', touchOnly: true, ...always },
-      { id: 'crouch', slot: 's4', icon: 'crouch', label: 'Crouch', hold: 'crouch', touchOnly: true, ...always },
     ];
   }
 }

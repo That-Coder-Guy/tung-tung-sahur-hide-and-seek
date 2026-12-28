@@ -66,14 +66,17 @@
     </div>
   </div>
   <div class="lobby-col">
-    <div class="lobby-settings mat">
-      <h2>House rules</h2>
-      <div id="lobby-settings"></div>
-    </div>
     <div class="lobby-go">
       <button type="button" id="btn-start" class="plank coral big">Start the night</button>
       <p id="lobby-wait" class="waiting" role="status"></p>
-      <button type="button" id="btn-lobby-leave" class="linkish">Leave game</button>
+      <div class="lobby-links">
+        <button type="button" id="btn-rules" class="linkish" aria-expanded="false" aria-controls="lobby-rules">Change the rules</button>
+        <button type="button" id="btn-lobby-leave" class="linkish">Leave game</button>
+      </div>
+    </div>
+    <div id="lobby-rules" class="lobby-settings mat" hidden>
+      <h2>House rules</h2>
+      <div id="lobby-settings"></div>
     </div>
   </div>
 </section>
@@ -89,7 +92,7 @@
   <h2 id="pause-title">Settings</h2>
   <div id="pause-body"></div>
   <div class="sheet-actions">
-    <button type="button" id="btn-resume" class="plank coral">Back to the game</button>
+    <button type="button" id="btn-resume" class="plank coral" autofocus>Back to the game</button>
     <button type="button" id="btn-to-lobby" class="plank" hidden>End match for everyone</button>
     <button type="button" id="btn-leave" class="plank">Leave game</button>
   </div>

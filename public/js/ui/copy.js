@@ -2,14 +2,24 @@
 export const ROLE_TEXT = {
   seeker: {
     title: 'You are Sahur', goal: 'Find every kid before the night is over.',
+    brief: [
+      ['Click', 'primary', 'Swing. Whatever you hit breaks.'],
+      ['Q', 'ability', 'Knock. Silent kids give themselves away.'],
+      ['R', 'slam', 'Slam the ground when the bar is full.'],
+    ],
     keys: [
       ['Click', 'primary', 'Swing the bat. It catches kids, and anything else you hit breaks.'],
       ['Q', 'ability', 'Knock three times. Kids nearby who stay silent give themselves away.'],
-      ['R', 'slam', 'Slam the ground once the ring is full. The wave smashes the whole house around you.'],
+      ['R', 'slam', 'Slam the ground once the bar is full. The wave smashes everything around you.'],
     ],
   },
   hider: {
-    title: 'You are hiding', goal: 'Stay out of sight until dawn.',
+    title: 'Hide!', goal: 'Stay free until dawn.',
+    brief: [
+      ['W A S D', 'move', 'Move. Hold Shift to run.', 'Move. Push further to run.'],
+      ['Mouse', 'look', 'Look around.'],
+      ['E', 'interact', 'Hide in furniture and bushes.'],
+    ],
     keys: [
       ['E', 'interact', 'Hide in furniture and bushes, and open doors.'],
       ['E', 'answer', 'When Sahur knocks three times, answer after the third knock.'],
@@ -20,9 +30,19 @@ export const ROLE_TEXT = {
     ],
   },
 };
-const TOUCH_KEYS = { primary: 'Bat', ability: 'Knock', slam: 'Slam', interact: 'Big button', answer: 'Tap', jump: 'Jump', crouch: 'Crouch', decoy: 'Clock' };
+const TOUCH_KEYS = { move: 'Left thumb', look: 'Right thumb', primary: 'Bat', ability: 'Knock', slam: 'Slam', interact: 'Big button', answer: 'Tap', jump: 'Jump', crouch: 'Sneak', decoy: 'Alarm' };
 /** What to call a control on this device, e.g. "E" or "Big button". */
 export const keyName = (key, control, touch, role) => (touch ? (control === 'ability' && role === 'hider' ? 'Taunt' : TOUCH_KEYS[control]) : key);
+
+/** Shown once each, the first time they matter. */
+export const TIPS = {
+  look: 'Drag to look around',
+  crouch: 'Sneaking makes no sound',
+  decoy: 'Leave an alarm here to lure Sahur away',
+  taunt: 'He is close. Taunt him for points!',
+  swing: 'Catches kids and smashes everything else',
+  call: 'Kids nearby must answer, or you see them',
+};
 
 export const SPOT_NAMES = { bed: 'under the bed', wardrobe: 'in the wardrobe', bathtub: 'in the bathtub', laundry: 'in the laundry basket', bush: 'in the bush', bin: 'in the bin', doghouse: 'in the doghouse' };
 export const REASON_TEXT = {

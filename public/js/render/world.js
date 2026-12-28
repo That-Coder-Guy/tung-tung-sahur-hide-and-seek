@@ -1,9 +1,9 @@
 // The visible environment of one level: assembles house, yard, props, lamps, sky and lights into a few draw calls.
-//   buildWorld(THREE, level, quality) -> { group, update, setDamage, doorPulse, spotShake, spotOpen, dispose, lightGrid, sky }
+//   buildWorld(THREE, level, quality) -> { group, update, setDamage, doorPulse, spotShake, spotOpen, warmUp, detail, dispose, lightGrid, sky }
 import * as THREE from '../../vendor/three.module.min.js';
 import { CELL, WALL_H, DOOR_H, WORLD, rng } from '../shared/constants.js';
 import { LAYER as L } from './world-textures.js';
-import { Geo } from './world-geo.js';
+import { Geo, STRIDE } from './world-geo.js';
 import { createMaterials, buildHalos } from './world-materials.js';
 import { bakeLightGrid, createNightLights } from './lighting.js';
 import { surveyLevel, buildFloors, buildWalls, buildWindows, buildDoorFrames, buildCeilings, buildRoof, buildWallArt, outerSide } from './world-house.js';
@@ -16,6 +16,8 @@ import { buildProps } from './props.js';
 import { createSky } from './world-sky.js';
 
 const DOOR_OPEN = 1.6;         // radians
+const CHUNK = 10;              // metres per culled piece of the static world
+const BUDGET_MS = 2;           // per frame for debris that waits to be thrown, and for rebuilding broken edges
 
 export function buildWorld(_THREE, level, quality = 'high') {
   const high = quality !== 'low', group = new THREE.Group(), time = { value: 0 }, rnd = rng(level.seed ^ 0x7a3f), owned = [];
@@ -30,36 +32,55 @@ export function buildWorld(_THREE, level, quality = 'high') {
     return m;
   };
 
-  const house = new Geo(65536), things = new Geo(131072, !high), glow = new Geo(8192, !high), glass = new Geo(1024);
-  damage.track(things, glow, glass, haloTag);
-  buildFloors(house, level, survey);
-  buildWalls(house, level, survey, damage);
-  buildCeilings(house, level, damage);
-  buildWindows(things, glass, level, survey, damage, rnd);
-  buildDoorFrames(things, level, survey, damage);
-  buildWallArt(things, level, damage, rnd);
-  buildLamps(things, glow, halo, level, survey, damage, lamps);
-  buildFence(things, level, rnd);
-  buildHedges(things, level, damage, rnd);
-  const props = buildProps(level, { g: things, glow, halo, damage, material: mats.surface, castShadow: high });
+  const solid = new Geo(131072, !high), glow = new Geo(8192, !high), glass = new Geo(1024), still = fn => { solid.cast = false; fn(); solid.cast = true; };
+  damage.track(solid, glow, glass, haloTag);
+  buildWalls(solid, level, survey, damage);
+  buildCeilings(solid, level, damage);             // the shadow map holds faces that look away from the moon, so it is these that keep it out
+  buildFence(solid, level, rnd);
+  buildHedges(solid, level, damage, rnd);
+  let water = null;
+  still(() => {                                   // lies flat, stands indoors or is too small for its shadow to matter
+    buildFloors(solid, level, survey);
+    buildWindows(solid, glass, level, survey, damage, rnd);
+    buildDoorFrames(solid, level, survey, damage);
+    buildWallArt(solid, level, damage, rnd);
+    buildLamps(solid, glow, halo, level, survey, damage, lamps);
+    water = buildPond(solid, level, rnd);
+  });
+  const props = buildProps(level, { g: solid, glow, halo, damage, material: mats.surface, leafy: mats.leafy, shadows: high });
   group.add(props.group);
 
-  const water = buildPond(things, level, rnd);
   if (water) mesh(water, mats.water, false).renderOrder = 1;
   const ruinMesh = material => { const m = mesh(new Geo(1).build(), material); owned.pop(); m.visible = false; return m; };
   const roofs = survey.buildings.map(b => {
-    const g = new Geo(16384);
-    buildRoof(house, g, b, survey, damage, rnd);
+    const g = new Geo(16384, !high);
+    buildRoof(solid, g, b, survey, damage, rnd);
     const material = b.shed ? mats.shedRoof : mats.roof;
     return { building: b, material, mesh: mesh(g.build(), material), ruin: ruinMesh(material) };
   });
-  mesh(buildGround(level, survey).build(), mats.ground, false);
-  mesh(house.build(), mats.surface);
-  mesh(things.build(), mats.surface);
+  const chunks = solid.chunks(CHUNK).map(c => {
+    const m = mesh(c.geometry, c.twoSided ? mats.leafy : mats.surface, c.casters > 0), chunk = { ...c, all: c.geometry.index.array.slice(), alive: Infinity, cast: c.casters };
+    m.onBeforeShadow = () => c.geometry.setDrawRange(0, chunk.cast);
+    m.onAfterShadow = () => c.geometry.setDrawRange(0, chunk.alive);
+    return chunk;
+  });
+  /** Broken pieces are collapsed by the vertex shader at once; later this also takes their triangles out of the index buffer. */
+  function trim(c) {
+    const { index } = c.geometry, tags = c.geometry.attributes.aTag.data.array, out = index.array;
+    let n = 0, cast = 0;
+    for (let t = 0; t < c.all.length; t += 3) {
+      const tag = tags[c.all[t] * STRIDE + STRIDE - 1];
+      if (tag && damage.tagBroken(tag)) continue;
+      out[n++] = c.all[t]; out[n++] = c.all[t + 1]; out[n++] = c.all[t + 2];
+      if (t < c.casters) cast = n;
+    }
+    c.alive = n; c.cast = cast; c.geometry.setDrawRange(0, n); index.needsUpdate = true;
+  }
+  mesh(buildGround(level, survey).build(), mats.ground, false).renderOrder = 2;       // after what stands on it, before the sky
   if (glow.n) mesh(glow.build(), mats.glow, false);
   if (glass.n) mesh(glass.build(), mats.glass, false).renderOrder = 2;
   const grass = buildGrass(level, survey, mats.grass, quality, rnd);
-  if (grass) { grass.receiveShadow = high; group.add(grass); owned.push(grass.geometry, grass); }
+  for (const m of grass.meshes) { m.receiveShadow = high; group.add(m); owned.push(m.geometry, m); }
 
   for (let i = 0; i < (high ? 34 : 14); i++) {    // fireflies over the lawn
     const x = 1.5 + rnd() * (WORLD - 3), z = 1.5 + rnd() * (WORLD - 3);
@@ -87,13 +108,14 @@ export function buildWorld(_THREE, level, quality = 'high') {
   } });
   group.add(debris.group);
   const ruin = ruinMesh(mats.surface);
-  let started = false, stale = false, ruinAge = 1, relight = 0;
+  const spend = (ms, work) => { const end = performance.now() + ms; do if (work()) return true; while (performance.now() < end); return false; };      // true = finished
+  let started = false, stale = false, ruinJob = null, relight = 0, waiting = [], untrimmed = [], odd = false;
   const swap = (m, g) => { m.geometry.dispose(); m.geometry = g.build(); m.visible = g.n > 0; };
-  function rebuildRuins() {
-    const g = new Geo(4096);
-    buildRuins(g, level, survey, damage); swap(ruin, g);
-    for (const r of roofs) { const q = new Geo(1024); buildRoofRuins(q, r.building, damage); swap(r.ruin, q); }
-    stale = false; ruinAge = 0;
+  function* rebuildRuins() {
+    const g = new Geo(4096, !high), tops = roofs.map(() => new Geo(1024, !high));
+    yield* buildRuins(g, level, survey, damage);
+    for (const [i, r] of roofs.entries()) yield* buildRoofRuins(tops[i], r.building, damage);
+    swap(ruin, g); roofs.forEach((r, i) => swap(r.ruin, tops[i]));
   }
   const rebake = now => lightGrid.rebake(lamps.filter(l => !damage.tagBroken(l.tag)), { gone: damage.gone, roofGone: damage.roofGone, propGone: id => damage.isBroken(damage.prop[id]) }, now);
   function setDamage(next, origin = null) {
@@ -101,34 +123,55 @@ export function buildWorld(_THREE, level, quality = 'high') {
     const change = damage.apply(next), silent = !started;
     started = true;
     if (!change) return;
-    if (change.healed) debris.clear();
+    if (change.healed) { debris.clear(); waiting = []; }
     for (const p of damage.pieces) {
       const broken = damage.isBroken(p.id);
       if (p.kind === 'prop') props.setBroken(p.prop, broken);
       if (p.kind === 'door') doors.setBroken(p.door, broken);
       if (change.healed && broken) debris.burst(p, null, { silent: true });
     }
-    if (!change.healed) for (const id of change.broken) debris.burst(damage.pieces[id], origin, { silent });
-    if (!silent) for (const id of change.cracked) debris.burst(damage.pieces[id], origin, { chips: true });
-    if (silent || change.healed) { rebuildRuins(); rebake(true); } else if (change.broken.length) { stale = true; relight = 0.5; }
+    if (silent) for (const id of change.broken) debris.burst(damage.pieces[id], null, { silent });
+    else if (!change.healed) for (const [ids, chips] of [[change.broken, false], [change.cracked, true]]) for (const id of ids) waiting.push([damage.pieces[id], origin, { chips }]);
+    if (silent || change.healed) { for (const _ of rebuildRuins()); ruinJob = null; stale = false; chunks.forEach(trim); untrimmed = []; rebake(true); } else if (change.broken.length) { stale = true; relight = 0.5; }
   }
 
   const roofOf = v => v && survey.comp[Math.floor(v.x / CELL) + Math.floor(v.z / CELL) * level.size];
   return {
     group, lightGrid, sky: sky.group, moon: lights.moon,
+    /** 0..1, may change at any time without a rebuild: less than 1 thins out the grass and redraws the shadow map every other frame. */
+    detail: 1,
     /** dt in seconds. The clock argument is unused: animation time is accumulated from dt. */
     update(dt, _t, { doors: open = [], camera, focus } = {}) {
       time.value += dt;
-      props.update(dt); doors.update(dt, open); debris.update(dt); lightGrid.update(dt);
-      ruinAge += dt;
-      if (stale && ruinAge > 0.12) rebuildRuins();             // a shock wave breaks something every tick
-      if (relight > 0 && (relight -= dt) <= 0) rebake(false);  // once things have settled
+      // a shock wave breaks something every tick, so all of its follow-up work is spread over frames
+      if (waiting.length) spend(BUDGET_MS, () => { debris.burst(...waiting.shift()); return !waiting.length; });
+      if (stale && !ruinJob) { ruinJob = rebuildRuins(); stale = false; }
+      if (ruinJob && spend(BUDGET_MS, () => ruinJob.next().done)) ruinJob = null;
+      props.update(dt); doors.update(dt, open); debris.update(dt); lightGrid.update();
+      if (relight > 0 && (relight -= dt) <= 0) { rebake(false); untrimmed = [...chunks]; }       // once things have settled
+      if (untrimmed.length) trim(untrimmed.pop());
       // A roof is lifted off only while someone looks down into its building. It keeps casting its shadow.
       const cam = camera?.position, inCam = cam ? roofOf(cam) : -1, inFocus = focus ? roofOf(focus) : -1;
       for (const r of roofs) {
         const above = cam && cam.y > WALL_H - 0.05, hide = !!above && (r.building.id === inFocus || r.building.id === inCam && cam.y < (r.building.peak?.[1] ?? 0) + 0.5);
         r.material.colorWrite = r.material.depthWrite = !hide;
       }
+      if (cam) grass.update(cam, this.detail);
+      const { shadow } = lights.moon;
+      shadow.autoUpdate = this.detail >= 1; odd = !odd;
+      if (odd) shadow.needsUpdate = true;
+    },
+    /**
+     * Uploads every buffer and texture and links every shader, hidden and off-screen things included, by drawing one frame
+     * into a single pixel of the canvas. Call it behind the loading screen, after the group was added to the scene.
+     */
+    warmUp(renderer, scene, camera) {
+      const seen = [], view = renderer.getViewport(new THREE.Vector4());
+      group.traverse(o => { if (o.isMesh) { seen.push([o, o.visible, o.frustumCulled]); o.visible = true; o.frustumCulled = false; } });
+      renderer.setViewport(0, 0, 1, 1); renderer.render(scene, camera); renderer.setViewport(view);
+      const gl = renderer.getContext();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));       // waits here instead of in the first real frame
+      for (const [o, visible, culled] of seen) { o.visible = visible; o.frustumCulled = culled; }
     },
     /**
      * damage = Uint8Array of DAMAGE per piece (shared/breakables.js), origin = { x, z } the pieces fly away from.
@@ -146,7 +189,7 @@ export function buildWorld(_THREE, level, quality = 'high') {
 }
 
 /** Swinging door leaves: two instanced meshes (panelled inner doors, painted outer doors). */
-function createDoors(level, survey, material, castShadow) {
+function createDoors(level, survey, material, high) {
   const group = new THREE.Group(), meshes = [], H = DOOR_H - 0.02;
   const leafs = level.doors.map(d => {
     const { yaw, dir } = hinge(level, survey, d), half = d.w / 2;
@@ -157,7 +200,7 @@ function createDoors(level, survey, material, castShadow) {
   for (const exterior of [false, true]) {
     const items = leafs.filter(l => l.door.exterior === exterior);
     if (!items.length) continue;
-    const g = new Geo(1024), w = 0.98, c = 0.5;
+    const g = new Geo(1024, !high), w = 0.98, c = 0.5;
     g.paint('#ffffff', exterior ? L.PLANKS : L.GRAIN); g.box(c, 0, 0, w, H, 0.055, 0.012);
     g.paint([0.82, 0.8, 0.78], L.GRAIN);
     for (const s of [-1, 1]) {
@@ -172,7 +215,7 @@ function createDoors(level, survey, material, castShadow) {
     for (const y of [0.25, 1.9]) g.cyl(0.0, y, 0, 0.022, 0.022, 0.12, 6);
     const mesh = new THREE.InstancedMesh(g.build(), material, items.length), paint = new THREE.Color();
     items.forEach((l, i) => { l.mesh = mesh; l.index = i; mesh.setColorAt(i, paint.set(exterior ? survey.paint.door : i % 3 === 1 ? '#f2dfbf' : '#cf925a')); });
-    mesh.castShadow = castShadow; mesh.receiveShadow = castShadow; mesh.frustumCulled = false;
+    mesh.castShadow = high && exterior; mesh.receiveShadow = high; mesh.frustumCulled = false;
     group.add(mesh); meshes.push(mesh);
   }
   const turn = new THREE.Matrix4();
