@@ -9,8 +9,8 @@ Tuning and catalogues: `public/js/shared/constants.js` (READ IT FIRST; change on
 
 ## Game
 
-- 2-10 players (humans + AI bots). One is the SEEKER: Tung Tung Tung Sahur, a tall wooden log creature with a
-  baseball bat. The rest are HIDERS: small, chunky, colourful night-shirt kids. Setting: pre-dawn (sahur time), moonlit
+- 2-10 players (humans + AI bots). One is the SEEKER: Tung Tung Tung Sahur, a tall, slim, polished log with a big
+  smooth human face (wide staring eyes, long nose, knowing smile), thin arms and legs, human hands, big bare feet and a plain wooden bat. The rest are HIDERS: small, chunky, colourful night-shirt kids. Setting: pre-dawn (sahur time), moonlit
   yard, warm lamp-lit house. Spooky-funny, never gory.
 - Phases: `lobby -> hiding -> seeking -> results -> (hiding ... next round) -> lobby` after the last round.
   - hiding (default 25 s): seeker is frozen at `level.seekerSpawn` with a blindfold overlay; hiders run and hide.
@@ -163,7 +163,7 @@ Session (EventTarget-like .on(type, fn) -> off):
   (`h.resign`). First peer in an empty room waits ~1.2 s to hear others before founding a game. Peer data is untrusted. In the lobby room, presence `{ code, n, max, phase }` advertises open games for listRooms.
 - Hidden tabs: run loops off a Worker timer (blob URL, fall back to setInterval).
 
-## Rendering, `render/world.js`, `render/lighting.js`, `render/characters.js`, `render/fx.js`
+## Rendering, `render/world.js`, `render/lighting.js`, `render/characters.js`, `render/sahur-model.js`, `render/fx.js`
 
 ```
 buildWorld(THREE, level, quality) -> { group, update(dt, t, { doors: bool[], camera, focus }), doorPulse(id), spotShake(id, strong), spotOpen(id, bool), dispose(), lightGrid, sky }
@@ -173,6 +173,8 @@ createSeeker(THREE, { lightGrid }) / createHider(THREE, { color, name, lightGrid
   pose = { x,y,z,yaw,pitch, speed, crouch, air, sprint, swingT (ms since swing start or -1), caughtT (ms since caught or -1), stun, taunt, blindfold, call (ms since call or -1), alpha, t }
 createFx(THREE, scene, { lightGrid }) -> { hit(x,y,z), dust(x,y,z), ping(x,z,color,radius), callWave(x,z,radius), leaves(x,y,z), splash(x,z), reveal(id, x,y,z, ms), clock(id,x,z,ringing), removeClock(id), update(dt,t,camera), dispose() }
 ```
+Sahur's body (`sahur-model.js`) is sculpted and painted in code: one function gives the shape of log and face, and both the mesh and the painted shading come from it. About 24000 triangles, 8900 on 'low'.
+He appears as a quick sketch; `update()` then works out the fine version within a fifth of each frame's time. Movement, poses and arm reach are in `characters.js`.
 Quality levels 'high'|'low'. Target 60 fps on an integrated GPU: < 150 draw calls (merge/instance), <= 1 shadow-casting light, light from a baked light grid.
 
 ## Client, `index.html`, `css/style.css`, `main.js`, `game.js`, `input.js`, `camera.js`, `hud.js`, `audio.js`

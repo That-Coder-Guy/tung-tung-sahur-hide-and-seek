@@ -33,13 +33,15 @@ export const ICONS = {
   home: line('<path d="M4 11.500 12 4.500l8 7M6.500 10v9.500h11V10" /><path d="M10.500 19.500V14h3v5.500"/>'),
 };
 
-/** Sahur: a log with a face. */
+/** Sahur: a slim log with a big smooth face, wide eyes and a knowing smile. */
 export const SAHUR_FACE = `<svg viewBox="0 0 48 64" aria-hidden="true">
-<rect x="7" y="5" width="34" height="56" rx="13" fill="#b9793f"/><path d="M12 14v36M36 18v34M24 52v7" stroke="#8d5727" stroke-width="1.600" stroke-linecap="round" fill="none"/>
-<ellipse cx="24" cy="9" rx="16" ry="5.500" fill="#e6b67c"/><ellipse cx="24" cy="9" rx="9.500" ry="3" fill="none" stroke="#b9793f" stroke-width="1.400"/>
-<circle cx="16.500" cy="27" r="6.300" fill="#fff6e4"/><circle cx="31.500" cy="27" r="6.300" fill="#fff6e4"/><circle cx="17.300" cy="27.500" r="2.900" fill="#2a1608"/><circle cx="30.700" cy="27.500" r="2.900" fill="#2a1608"/>
-<path d="M10 19.500l10 2M38 19.500l-10 2" stroke="#4a2a14" stroke-width="2.600" stroke-linecap="round"/><path d="M24 29v7.500l-3.200.6" stroke="#8d5727" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M14 42q10 7 20 0" stroke="#4a2a14" stroke-width="2.800" fill="none" stroke-linecap="round"/></svg>`;
+<rect x="10" y="4" width="28" height="58" rx="3.500" fill="#9c4c27"/><path d="M10 7q14-4 28 0v26q-14 9-28 0z" fill="#e3a352"/><path d="M10 6h28v8q-14 4-28 0z" fill="#f0cb7c"/><ellipse cx="24" cy="5.500" rx="14" ry="3.300" fill="#fbebb8"/>
+<path d="M13 36q-2 14 11 15 13-1 11-15z" fill="#6f2f18"/><path d="M14 35q-1 13 10 13.500 11-.5 10-13.500z" fill="#d88f4e"/><ellipse cx="13.200" cy="33" rx="6.200" ry="4.800" fill="#f3c67c"/><ellipse cx="34.800" cy="33" rx="6.200" ry="4.800" fill="#f3c67c"/>
+<ellipse cx="16.300" cy="24" rx="6.700" ry="7" fill="#5e2a1b"/><ellipse cx="31.700" cy="24" rx="6.700" ry="7" fill="#5e2a1b"/><circle cx="16.300" cy="24.500" r="5" fill="#fffaf2"/><circle cx="31.700" cy="24.500" r="5" fill="#fffaf2"/>
+<circle cx="16.800" cy="24.500" r="3.100" fill="#150c09"/><circle cx="31.200" cy="24.500" r="3.100" fill="#150c09"/><circle cx="17.900" cy="23.100" r=".9" fill="#fff"/><circle cx="32.300" cy="23.100" r=".9" fill="#fff"/>
+<path d="M9.500 17.500q5-5.500 11.500-1M38.500 17.500q-5-5.500-11.500-1" stroke="#40302b" stroke-width="2.200" stroke-linecap="round" fill="none"/>
+<path d="M20.500 38q3.500-1 7 0l-1.500 2.500h-4z" fill="#8a4524"/><path d="M22.600 18h2.800l.6 15q2.500 1 2.500 3-1 1.800-4.500 1.800T19.500 36q0-2 2.500-3z" fill="#ffe6b4"/>
+<path d="M15.500 41q8.500 6 17 0" stroke="#30110a" stroke-width="1.800" fill="none" stroke-linecap="round"/></svg>`;
 
 /** A kid in a night cap, tinted with a player colour (one of PLAYER_COLORS, never raw user input). */
 export const kidFace = color => `<svg viewBox="0 0 48 48" aria-hidden="true">

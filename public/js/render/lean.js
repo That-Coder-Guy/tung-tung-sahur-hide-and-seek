@@ -33,7 +33,7 @@ vec3 light(vec4 rad, vec4 shape, vec3 n, vec3 lit) {
 }`;
 
 // SURF = made with Geo (texture array, wind, damage tags); otherwise a character or a thing. OPEN = above the light grid, moon and sky only.
-// PLAIN = colour as it is. GRASS and PLAIN are finished per vertex. BONES = one mesh of rigid parts, each with its own matrix.
+// RIM = a warm line of light along one edge (a character with a map). PLAIN = colour as it is. GRASS and PLAIN are finished per vertex. BONES = one mesh of rigid parts, each with its own matrix.
 const VERT = `
 varying float vFog;
 #ifndef FLAT_COLOR
@@ -121,6 +121,10 @@ void main() {
     vSurf = surf;
   #elif defined(USE_MAP)
     vSurf = vec3(uv, 0.0);
+    #ifdef RIM
+      vec3 edge = (viewMatrix * vec4(normalize(n / vec3(0.95, 0.5225, 0.95)), 0.0)).xyz, look = normalize(-eye.xyz);
+      vSurf.z = 0.3 * pow(1.0 - clamp(dot(edge, look), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.8, -edge.x);
+    #endif
   #endif
 #endif
 }`;
@@ -161,6 +165,9 @@ void main() {
       c = c * diffuse * sum + emissive;
       #ifdef USE_MAP
         c *= texture(map, vSurf.xy).rgb;
+        #ifdef RIM
+          c += vec3(1.0, 0.76, 0.43) * vSurf.z;
+        #endif
       #endif
     #endif
   #endif
@@ -174,7 +181,7 @@ let head = null;
 export const leanHead = () => (head ??= `${constants()}\n${TONE}\n${LIGHT}\n`);
 /**
  * Gives a built-in material the lean shaders; lightGrid.lean() is this function, so applyLightGrid does it by itself.
- * defines: any of SURF, GRASS, GROUND, OPEN, PLAIN, BONES (see above); uniforms: { uSurf, uTime, uDamage, uBones } as far as they are used.
+ * defines: any of SURF, GRASS, GROUND, OPEN, PLAIN, BONES, RIM (see above); uniforms: { uSurf, uTime, uDamage, uBones } as far as they are used.
  */
 export function leanMaterial(material, lightGrid, defines = {}, uniforms = {}) {
   const flat = 'GRASS' in defines || 'PLAIN' in defines, all = { ...defines, ...(flat && { FLAT_COLOR: '' }) };

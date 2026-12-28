@@ -1,6 +1,6 @@
 // Procedural characters: Tung Tung Tung Sahur (seeker) and the pyjama kids (hiders). No assets.
 // Models face -Z at yaw 0. Limbs are solved with IK between joints and drawn as one InstancedMesh, so a
-// whole character is 11-12 draw calls (seeker, 2 more during the slam) or 6-8 (hider, 2 more while
+// whole character is 10-11 draw calls (seeker, 2 more during the slam) or 6-8 (hider, 2 more while
 // boarding up) and limbs can never come apart. With the lean materials of quality 'low' a hider is one mesh whose
 // parts are moved in the vertex shader: 2 draw calls with the name tag.
 import { PLAYER_COLORS, SWING, SLAM, CALL, BOARD, clamp, angDiff } from '../shared/constants.js';
@@ -9,6 +9,7 @@ import {
   TAU, clamp01, mix, smooth, easeOut, damp, gauss, hashString, acquire, release, idOf,
   bake, fuse, lathe, bend, limbPlacer, gait, canvas, canvasTexture,
 } from './anim.js';
+import { EYE, ORIGIN_Y, ANKLE, BAT_TIP, BAT_BUTT, BONES, skew, bendLimb, buildSeekerParts } from './sahur-model.js';
 
 /** Crisp text sprite. Dispose with sprite.userData.dispose(). */
 export function createNameTag(THREE, text, color = '#ffffff') {
@@ -29,6 +30,17 @@ export function createNameTag(THREE, text, color = '#ffffff') {
 
 // ---- shared plumbing ---------------------------------------------------------------------------
 
+/** The lamp behind him: a thin warm line along one edge of the wood, wherever you look from. The lean shaders have the same as RIM. */
+function addRim(material, name) {
+  if (name !== 'log' && name !== 'wood' && name !== 'bat') return;
+  material.userData.rim = true;
+  material.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      totalEmissiveRadiance += vec3(1.0, 0.76, 0.43) * (0.3 * pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.8, -normal.x));`);
+  };
+  material.customProgramCacheKey = () => 'rim';
+}
+
 /**
  * A character's materials. The opaque set is shared through `key`; fading or turning into a ghost swaps every
  * mesh to private transparent clones, so other characters are not affected.
@@ -36,8 +48,10 @@ export function createNameTag(THREE, text, color = '#ffffff') {
  */
 function createSkin(key, define, opts, bones = null) {
   const patch = (material, name) => {
+    if (key.startsWith('seeker')) addRim(material, name);
     if (bones?.name === name) opts.lightGrid.lean(material, opts.lightGrid, { BONES: bones.matrices.length / 16 }, { uBones: { value: bones.matrices } });
     else if (opts.patchMaterial) opts.patchMaterial(material);
+    else if (opts.lightGrid?.lean && material.userData.rim) opts.lightGrid.lean(material, opts.lightGrid, { RIM: '' });
     else if (opts.lightGrid) applyLightGrid(material, opts.lightGrid);
     return material;
   };
@@ -120,13 +134,13 @@ function createHeading() {
   };
 }
 
-/** Random blinks: returns 0 (open) .. 1 (shut). */
-function createBlink() {
+/** Random blinks: returns 0 (open) .. 1 (shut). One takes `length` seconds; between two of them pass wait .. wait + spread, now and then he blinks twice. */
+function createBlink(length = 0.16, least = 1.5, spread = 3.5, twice = 0.2) {
   let wait = 1 + Math.random() * 3, t = -1;
   return dt => {
     if (t < 0) { if ((wait -= dt) <= 0) t = 0; return 0; }
-    t += dt / 0.16;
-    if (t >= 1) { t = -1; wait = Math.random() < 0.2 ? 0.12 : 1.5 + Math.random() * 3.5; return 0; }
+    t += dt / length;
+    if (t >= 1) { t = -1; wait = Math.random() < twice ? 0.12 : least + Math.random() * spread; return 0; }
     return Math.sin(Math.PI * t);
   };
 }
@@ -141,6 +155,16 @@ function shapes(THREE, k) {
     torus: (r, tube, around, along, ...arc) => new THREE.TorusGeometry(r, tube, n(around, 4), n(along), ...arc),
     lathe: (profile, segments, ...arc) => lathe(THREE, profile, n(segments), ...arc),
   };
+}
+
+/** Bone-like limb of unit length and radius: knobbly ends, slimmer middle. capRatio = radius / length of a typical use. */
+function unitLimb(THREE, capRatio, waist, segments, cap) {
+  const profile = [[0.001, -capRatio]];
+  for (let i = 1; i <= cap; i++) profile.push([Math.sin(i / cap * Math.PI / 2), -capRatio * Math.cos(i / cap * Math.PI / 2)]);
+  if (waist < 0.9) profile.push([mix(1, waist, 0.7), 0.16], [waist, 0.4], [waist, 0.65], [mix(1, waist, 0.7), 0.86]);
+  else profile.push([waist, 0.5]);
+  for (let i = 0; i <= cap; i++) profile.push([Math.max(0.001, Math.cos(i / cap * Math.PI / 2)), 1 + capRatio * Math.sin(i / cap * Math.PI / 2)]);
+  return lathe(THREE, profile, segments);
 }
 
 /** Assemble the public Character object around a root group. */
@@ -171,316 +195,20 @@ function finishCharacter(THREE, group, opts, tagHeight, tagColor, parts) {
 // Tung Tung Tung Sahur
 // ================================================================================================
 
-const LOG = { y0: 0.66, y1: 2.0, r: 0.28 };
-const EYE = { x: 0.099, y: 1.625, z: -0.224, r: 0.097 };
-const MOUTH = { y: 1.3, half: 0.142, curve: 2.1 };
-const BODY_TEX = { w: 2048, h: 1536 };
-const HIP_Y = 0.7, THIGH = 0.318, SHIN = 0.318, ANKLE = 0.075, HIP_X = 0.125;
-const SHOULDER = { x: 0.285, y: 0.55 }, UPPER_ARM = 0.36, FOREARM = 0.36;
-const BAT_TIP = 0.82, BAT_BUTT = -0.1;
-
-const smileY = s => MOUTH.y + MOUTH.curve * s * s;
-
-/** Log radius without carving, by height. */
-function logRadius(y) {
-  const base = mix(0.268, 0.285, smooth(0.7, 1.15, y)) - 0.01 * smooth(1.4, 1.8, y);
-  const foot = y < 0.72 ? 1 - 0.22 * ((0.72 - y) / 0.06) ** 2 : 1;
-  const dome = y > 1.8 ? Math.sqrt(Math.max(0, 1 - ((y - 1.8) / 0.2) ** 2)) : 1;
-  return base * foot * dome;
-}
-
-/** Carved relief of the face: outward displacement at arc position s (metres from the front centre line) and height y. */
-function carve(s, y) {
-  const a = Math.abs(s);
-  let d = 0;
-  // nose: a ridge growing from between the eyes, a round tip and two nostril wings
-  const t = clamp01((1.63 - y) / 0.17);
-  d += mix(0.006, 0.044, t * t) * gauss(s, mix(0.02, 0.038, t)) * smooth(1.4, 1.445, y) * (y < 1.7 ? 1 : 0);
-  d += 0.046 * gauss(s, 0.046) * gauss(y - 1.455, 0.045);
-  d += 0.034 * gauss(a - 0.052, 0.022) * gauss(y - 1.437, 0.025);
-  // eye sockets, lower lids, brow ridge, cheeks, chin
-  const eye = Math.hypot(a - EYE.x, (y - EYE.y) * 1.02);
-  d -= 0.016 * smooth(0.125, 0.085, eye);
-  if (y < EYE.y) d += 0.017 * gauss(eye - EYE.r - 0.007, 0.012) * smooth(EYE.y, EYE.y - 0.045, y);
-  d += 0.012 * gauss(a - 0.1, 0.075) * gauss(y - 1.755, 0.03);
-  d += 0.02 * gauss(a - 0.185, 0.05) * gauss(y - 1.39, 0.055);
-  d += 0.014 * gauss(s, 0.07) * gauss(y - 1.215, 0.035);
-  // lips: two ridges following the smile, pinched at the corners
-  const lip = Math.sqrt(Math.max(0, 1 - (a / MOUTH.half) ** 2)), m = y - smileY(s);
-  d += lip * (0.019 * gauss(m - 0.017 + 0.004 * gauss(s, 0.014), 0.0125) + 0.026 * gauss(m + 0.02, 0.0155) - 0.01 * gauss(m, 0.005));
-  d -= 0.012 * gauss(a - MOUTH.half - 0.006, 0.013) * gauss(y - smileY(MOUTH.half), 0.018);
-  return d;
-}
-
-function buildLog(THREE, detailed) {
-  // Denser rows and columns around the face. Below and behind it the log is a plain cylinder.
-  const angles = [], rows = [LOG.y0 - 1e-4];             // the extra first row closes the bottom
-  const [front, back, foot, belly, mouth, eyes, dome] = detailed ? [48, 18, 4, 4, 42, 24, 10] : [26, 10, 2, 2, 21, 12, 6];
-  for (let i = 0; i <= front; i++) angles.push(-0.95 + 1.9 * i / front);
-  for (let i = 1; i <= back; i++) angles.push(0.95 + (TAU - 1.9) * i / back);
-  const span = (a, b, n) => { for (let i = 0; i < n; i++) rows.push(a + (b - a) * i / n); };
-  span(0.66, 0.72, foot); span(0.72, 1.17, belly); span(1.17, 1.5, mouth); span(1.5, 1.8, eyes);
-  for (let i = 0; i <= dome; i++) rows.push(1.8 + 0.2 * Math.sin(Math.PI / 2 * i / dome));
-  const position = [], uv = [], index = [], cols = angles.length;
-  for (const y of rows) for (const a of angles) {
-    const s = (a > Math.PI ? a - TAU : a) * LOG.r;
-    const r = y < LOG.y0 ? 0 : logRadius(y) + (y > 1.17 && y < 1.82 ? carve(s, y) : 0);
-    position.push(Math.sin(a) * r, y - HIP_Y, -Math.cos(a) * r);
-    uv.push(0.5 + a / TAU, (y - LOG.y0) / (LOG.y1 - LOG.y0));
-  }
-  for (let i = 0; i < rows.length - 1; i++) for (let j = 0; j < cols - 1; j++) {
-    const k = i * cols + j;
-    index.push(k, k + cols, k + 1, k + 1, k + cols, k + cols + 1);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setIndex(index);
-  g.computeVertexNormals();
-  // weld the shading across the seam (first and last column) and at the pole
-  const n = g.attributes.normal, a = new THREE.Vector3(), b = new THREE.Vector3();
-  for (let i = 0; i < rows.length; i++) {
-    a.fromBufferAttribute(n, i * cols).add(b.fromBufferAttribute(n, i * cols + cols - 1)).normalize();
-    if (i === rows.length - 1) a.set(0, 1, 0);
-    for (const j of i === rows.length - 1 ? angles.keys() : [0, cols - 1]) n.setXYZ(i * cols + j, a.x, a.y, a.z);
-  }
-  return g;
-}
-
-/** Vertical wood grain: wavy streaks over whatever is on the canvas. `rnd` keeps the look identical on every client. */
-function paintGrain(ctx, w, h, rnd, count, dark, light, wobble) {
-  for (let i = 0; i < count; i++) {
-    const x = rnd() * w, len = h * (0.25 + rnd() * 0.9), y = rnd() * (h + len) - len, sway = (rnd() - 0.5) * wobble;
-    ctx.strokeStyle = rnd() < 0.7 ? dark : light;
-    ctx.globalAlpha = 0.05 + rnd() * 0.22;
-    ctx.lineWidth = 0.6 + rnd() * rnd() * 5;
-    ctx.beginPath(); ctx.moveTo(x, y);
-    ctx.bezierCurveTo(x + sway, y + len * 0.33, x - sway, y + len * 0.66, x + sway * 0.4, y + len);
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-}
-
-function seededRandom(seed) {
-  return () => ((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0) >>> 0) / 4294967296;
-}
-
-/** Paint the log: `bump` false = colour map, true = matching height map. Coordinates are metres: arc from the front, height. */
-function paintLog(bump, detailed) {
-  const scale = (bump ? 0.5 : 1) * (detailed ? 1 : 0.5), W = BODY_TEX.w * scale, H = BODY_TEX.h * scale;
-  const el = canvas(W, H), ctx = el.getContext('2d'), rnd = seededRandom(77);
-  const X = s => W * (0.5 + s / (TAU * LOG.r)), Y = y => H * (1 - (y - LOG.y0) / (LOG.y1 - LOG.y0)), U = W / (TAU * LOG.r);
-  const tone = (color, height) => (bump ? height : color);
-
-  const base = ctx.createLinearGradient(0, 0, 0, H);
-  base.addColorStop(0, tone('#cf8f52', '#909090')); base.addColorStop(0.5, tone('#c17f45', '#909090')); base.addColorStop(1, tone('#a4652f', '#909090'));
-  ctx.fillStyle = base; ctx.fillRect(0, 0, W, H);
-  paintGrain(ctx, W, H, rnd, bump ? 420 : 900, tone('#6f3d17', '#303030'), tone('#eab87c', '#d0d0d0'), 26 * scale);
-
-  // growth rings: grooves with a darker band around them
-  for (const [y, h] of [[0.735, 0.035], [0.82, 0.012], [1.075, 0.022], [1.125, 0.008], [1.862, 0.02], [1.9, 0.008]]) {
-    ctx.globalAlpha = bump ? 0.9 : 0.5; ctx.fillStyle = tone('#6b3814', '#5c5c5c');
-    ctx.fillRect(0, Y(y + h / 2), W, h * H / (LOG.y1 - LOG.y0));
-    ctx.globalAlpha = 0.75; ctx.fillStyle = tone('#43200a', '#101010');
-    for (const edge of [y - h / 2, y + h / 2]) ctx.fillRect(0, Y(edge) - 1.5 * scale, W, 3.2 * scale);
-  }
-  ctx.globalAlpha = 1;
-  // knots on the flanks
-  for (const [s, y, r] of [[0.34, 1.42, 0.026], [-0.41, 0.95, 0.032], [0.6, 1.66, 0.022], [-0.68, 1.3, 0.024], [0.13, 0.95, 0.018]]) {
-    for (let k = 5; k > 0; k--) {
-      ctx.globalAlpha = 0.55; ctx.lineWidth = 2.4 * scale; ctx.strokeStyle = tone('#5a2d0e', '#3a3a3a');
-      ctx.beginPath(); ctx.ellipse(X(s), Y(y), r * U * k / 5 * 0.7, r * U * k / 5 * 1.4, 0, 0, TAU);
-      if (k === 1) { ctx.fillStyle = tone('#3a1a07', '#101010'); ctx.fill(); }
-      ctx.stroke();
-    }
-  }
-  // the kentongan's sound slit, down the back
-  ctx.globalAlpha = 1; ctx.fillStyle = tone('#1d0c03', '#000000'); ctx.strokeStyle = tone('#5e3010', '#505050'); ctx.lineWidth = 7 * scale;
-  for (const s of [Math.PI * LOG.r, -Math.PI * LOG.r]) {
-    ctx.beginPath(); ctx.roundRect(X(s) - 0.026 * U, Y(1.6), 0.052 * U, Y(1.0) - Y(1.6), 0.026 * U); ctx.fill(); ctx.stroke();
-  }
-
-  const stroke = (from, to, fn, width, color, alpha) => {
-    ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width * U; ctx.lineCap = 'round'; ctx.beginPath();
-    for (let i = 0; i <= 30; i++) { const [s, y] = fn(mix(from, to, i / 30)); i ? ctx.lineTo(X(s), Y(y)) : ctx.moveTo(X(s), Y(y)); }
-    ctx.stroke();
-  };
-  if (!bump) {
-    // soft shading that reads as carved depth even in flat light
-    const shade = (s, y, rx, ry, color, alpha) => {
-      ctx.save(); ctx.translate(X(s), Y(y)); ctx.scale(rx * U, ry * H / (LOG.y1 - LOG.y0));
-      const g = ctx.createRadialGradient(0, 0, 0.35, 0, 0, 1);
-      g.addColorStop(0, color); g.addColorStop(1, 'rgba(60,25,5,0)');
-      ctx.globalAlpha = alpha; ctx.fillStyle = g; ctx.fillRect(-1, -1, 2, 2); ctx.restore();
-    };
-    for (const side of [-1, 1]) {
-      shade(side * EYE.x, EYE.y, 0.16, 0.15, '#4a210a', 0.72);
-      shade(side * 0.2, 1.4, 0.075, 0.07, '#e39a63', 0.55);
-      shade(side * 0.024, 1.412, 0.026, 0.017, '#1c0a02', 0.95);
-      stroke(0, 1, k => [side * (0.075 + 0.105 * k), 1.455 - 0.115 * k * k], 0.007, '#6a3513', 0.45);
-    }
-    shade(0, 1.47, 0.05, 0.09, '#e3a468', 0.6);
-    shade(0, 1.39, 0.09, 0.025, '#5b2b0d', 0.5);
-    shade(0, 1.245, 0.12, 0.03, '#5b2b0d', 0.55);
-    // lips
-    const lip = (offset, thick) => {
-      ctx.beginPath();
-      for (let i = 0; i <= 60; i++) {
-        const k = i / 60 * 2, s = (k < 1 ? k * 2 - 1 : 3 - k * 2) * MOUTH.half, w = Math.sqrt(Math.max(0, 1 - (s / MOUTH.half) ** 2));
-        ctx.lineTo(X(s), Y(smileY(s) + (k < 1 ? 0 : offset * w * thick)));
-      }
-      ctx.closePath(); ctx.fill();
-    };
-    ctx.globalAlpha = 0.8; ctx.fillStyle = '#8e4a30'; lip(0.034, 1); ctx.fillStyle = '#a65a3b'; lip(-0.04, 1);
-    stroke(-0.8, 0.8, k => [k * MOUTH.half, smileY(k * MOUTH.half) - 0.022], 0.007, '#d58a66', 0.5);
-  }
-  stroke(-1.06, 1.06, k => [k * MOUTH.half, smileY(k * MOUTH.half)], bump ? 0.007 : 0.0065, tone('#2a0d04', '#000000'), 0.95);
-  for (const side of [-1, 1])
-    stroke(-1, 1, k => [side * (MOUTH.half + 0.012 + 0.008 * (1 - k * k)), smileY(MOUTH.half) + k * 0.03], 0.006, tone('#3a1607', '#101010'), 0.75);
-  ctx.globalAlpha = 1;
-  return el;
-}
-
-/** Pale streaky wood, tinted per part by vertex or instance colour. */
-function paintPlainWood() {
-  const el = canvas(256, 512), ctx = el.getContext('2d');
-  ctx.fillStyle = '#e9dccb'; ctx.fillRect(0, 0, 256, 512);
-  paintGrain(ctx, 256, 512, seededRandom(5), 320, '#7a5230', '#ffffff', 12);
-  return el;
-}
-
-function paintEye(scale) {
-  const el = canvas(1024 * scale, 512 * scale), ctx = el.getContext('2d'), x = 768, y = 256, deg = 1024 / 360;
-  ctx.scale(scale, scale); ctx.fillStyle = '#fffdf6'; ctx.fillRect(0, 0, 1024, 512);
-  const disc = (r, fill, dx = 0, dy = 0) => { ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x + dx * deg, y + dy * deg, r * deg, 0, TAU); ctx.fill(); };
-  const rim = ctx.createRadialGradient(x, y, 45 * deg, x, y, 88 * deg);
-  rim.addColorStop(0, 'rgba(226,170,140,0)'); rim.addColorStop(1, 'rgba(205,130,100,.75)');
-  disc(90, rim);
-  const iris = ctx.createRadialGradient(x, y, 18 * deg, x, y, 39 * deg);
-  iris.addColorStop(0, '#7a3f16'); iris.addColorStop(0.75, '#4a220a'); iris.addColorStop(1, '#180903');
-  disc(39, iris); disc(28, '#080302');
-  disc(9.5, '#ffffff', -13, -14); disc(4.5, 'rgba(255,255,255,.85)', 14, 13);
-  return el;
-}
-
-/** Bone-like limb of unit length and radius: knobbly ends, slimmer middle. capRatio = radius / length of a typical use. */
-function unitLimb(THREE, capRatio, waist, segments, cap) {
-  const profile = [[0.001, -capRatio]];
-  for (let i = 1; i <= cap; i++) profile.push([Math.sin(i / cap * Math.PI / 2), -capRatio * Math.cos(i / cap * Math.PI / 2)]);
-  if (waist < 0.9) profile.push([mix(1, waist, 0.7), 0.16], [waist, 0.4], [waist, 0.65], [mix(1, waist, 0.7), 0.86]);
-  else profile.push([waist, 0.5]);
-  for (let i = 0; i <= cap; i++) profile.push([Math.max(0.001, Math.cos(i / cap * Math.PI / 2)), 1 + capRatio * Math.sin(i / cap * Math.PI / 2)]);
-  return lathe(THREE, profile, segments);
-}
-
-const LIMB_WOOD = '#9d6a3d', HAND_WOOD = '#ab7443', NAIL = '#e0b283';
-
-function buildFist(THREE, { ball, capsule, torus }) {
-  const parts = [{ g: ball(12, 9), scale: [0.036, 0.055, 0.032], at: [0.004, 0, 0.032], color: HAND_WOOD }];
-  for (let i = 0; i < 4; i++) {              // fingers curl from the palm (+Z) around the front of the grip
-    const y = -0.039 + i * 0.026, start = 2.5, arc = 4.3, r = 0.0325, tube = 0.0148;
-    parts.push({ g: torus(r, tube, 7, 14, arc), rot: [Math.PI / 2, 0, start], at: [0, y, 0], color: HAND_WOOD, uv: [1, 0.2] });
-    parts.push({ g: ball(8, 6), scale: tube, at: [Math.cos(start + arc) * r, y, Math.sin(start + arc) * r], color: HAND_WOOD });
-  }
-  parts.push({ g: capsule(0.0145, 0.05), rot: [0.5, 0, 1.2], at: [0.012, 0.06, -0.022], color: HAND_WOOD });
-  return bake(THREE, parts);
-}
-
-/** Left hand hanging from the wrist: fingers along -Y, palm towards +X, thumb towards -Z. */
-function buildOpenHand(THREE, { ball, capsule }) {
-  const parts = [{ g: ball(12, 9), scale: [0.021, 0.056, 0.045], at: [0, -0.05, 0], color: HAND_WOOD }];
-  const finger = (y, z, len, spread) => {
-    const x2 = 0.016, y2 = y - len * 0.86;
-    parts.push({ g: capsule(0.0125, len * 0.5), at: [0.004, y - len * 0.33, z + spread * 0.33], rot: [-spread * 8, 0, 0.12], color: HAND_WOOD });
-    parts.push({ g: capsule(0.0115, len * 0.42), at: [x2, y2, z + spread], rot: [-spread * 8, 0, 0.42], color: HAND_WOOD });
-    parts.push({ g: ball(6, 5), scale: [0.006, 0.012, 0.008], at: [x2 + 0.003, y2 - len * 0.17, z + spread], rot: [0, 0, 0.42], color: NAIL });
-  };
-  finger(-0.088, -0.033, 0.085, -0.008); finger(-0.096, -0.011, 0.097, -0.002);
-  finger(-0.094, 0.012, 0.09, 0.003); finger(-0.084, 0.032, 0.07, 0.009);
-  parts.push({ g: capsule(0.0145, 0.05), at: [0.006, -0.055, -0.052], rot: [0.75, 0, 0.15], color: HAND_WOOD });
-  return bake(THREE, parts);
-}
-
-/** Big humanlike foot. Origin at the ankle (ANKLE above the sole), toes towards -Z; side 1 = right foot. */
-function buildFoot(THREE, { ball }, side) {
-  const wood = HAND_WOOD, sole = y => y - ANKLE;
-  const parts = [
-    { g: ball(14, 10), scale: [0.046, 0.05, 0.058], at: [0, sole(0.05), 0.022], color: wood },
-    { g: ball(16, 10), scale: [0.05, 0.047, 0.125], at: [0, sole(0.05), -0.06], rot: [-0.13, 0, 0], color: wood },
-    { g: ball(16, 10), scale: [0.064, 0.032, 0.062], at: [0, sole(0.033), -0.135], color: wood },
-  ];
-  [[-0.043, 0.024, 0.037, -0.2], [-0.012, 0.018, 0.03, -0.207], [0.012, 0.0165, 0.027, -0.2], [0.034, 0.0155, 0.025, -0.189], [0.053, 0.0145, 0.022, -0.173]]
-    .forEach(([x, r, len, z]) => {
-      parts.push({ g: ball(10, 8), scale: [r, r, len], at: [x * side, sole(r), z], color: wood });
-      parts.push({ g: ball(8, 6), scale: [r * 0.62, r * 0.35, r * 0.62], at: [x * side, sole(r * 1.75), z - len * 0.6], rot: [-0.5, 0, 0], color: NAIL });
-    });
-  return bake(THREE, parts);
-}
-
-function buildBat(THREE, { lathe, n }) {
-  const outline = [[0.001, -0.115], [0.026, -0.113], [0.034, -0.102], [0.034, -0.092], [0.02, -0.08], [0.0175, -0.06], [0.0175, 0.02], [0.018, 0.1],
-    [0.02, 0.19], [0.0245, 0.28], [0.032, 0.38], [0.041, 0.5], [0.0465, 0.61], [0.048, 0.7], [0.0465, 0.76], [0.041, 0.795], [0.028, 0.815], [0.001, BAT_TIP]];
-  // painted bands [from, to, colour]; their edges become rings of the lathe so they stay crisp
-  const bands = [[0.165, 0.18, '#4a2710'], [0.545, 0.565, '#4a2710'], [0.58, 0.588, '#4a2710']];
-  for (let i = 0; i < 6; i++) bands.push([-0.06 + i * 0.037, -0.052 + i * 0.037, '#7f241d']);
-  const heights = [...new Set([...outline.map(p => p[1]), ...bands.flatMap(b => b.slice(0, 2))])].sort((a, b) => a - b);
-  const radius = y => {
-    const i = Math.max(1, outline.findIndex(p => p[1] >= y)), [r0, y0] = outline[i - 1], [r1, y1] = outline[i];
-    return mix(r0, r1, (y - y0) / (y1 - y0));
-  };
-  return bake(THREE, [{
-    g: lathe(heights.map(y => [radius(y), y]), 18),
-    color: (x, y) => bands.find(([from, to]) => y > from && y < to)?.[2] ?? (y < -0.08 ? '#c98d4c' : y < 0.165 ? '#c4443a' : '#f0c07a'),
-  }]);
-}
-
-/** The eyeball without the part that never leaves the log. The iris looks along -Z, at u = 0.75 of a full sphere. */
-function buildEye(THREE, n) {
-  const g = new THREE.SphereGeometry(EYE.r, n(26), n(22), Math.PI * 0.8, Math.PI * 1.4), uv = g.attributes.uv;
-  for (let i = 0; i < uv.count; i++) uv.setX(i, 0.4 + 0.7 * uv.getX(i));
-  return g;
-}
-
-function buildSeekerParts(THREE, detailed) {
-  const to = shapes(THREE, detailed ? 0.85 : 0.5), { ball, torus, lathe, n } = to;
-  const lidR = EYE.r * 1.055, lids = [], tie = '#b3262b', tieDark = '#7f171d';
-  for (const side of [-1, 1]) {
-    lids.push({ g: ball(24, 9, 0, TAU, 0, Math.PI / 2), scale: lidR, at: [side * EYE.x, 0, 0], color: '#bb8350', uv: [1, 0.5] });
-    lids.push({ g: torus(lidR - 0.003, 0.0065, 6, 30), at: [side * EYE.x, 0, 0], rot: [Math.PI / 2, 0, 0], color: '#6e3a18', uv: [2, 0.1] });
-  }
-  const brow = ball(16, 10), P = brow.attributes.position;
-  for (let i = 0; i < P.count; i++) {          // arched, tapering bean
-    const x = P.getX(i), taper = 1 - 0.35 * x * x;
-    P.setXYZ(i, x * 0.058, P.getY(i) * 0.0155 * taper - 0.016 * x * x, P.getZ(i) * 0.017 * taper + 0.014 * x * x);
-  }
-  brow.computeVertexNormals();
-  const band = [[0.293, -0.062], [0.304, -0.05], [0.308, 0], [0.304, 0.05], [0.29, 0.062]];
-  const cloth = [
-    { g: lathe(band, 40), scale: [1, 1, 1.09], color: (x, y) => (Math.abs(y) > 0.045 ? tieDark : tie) },
-    { g: ball(10, 8), scale: [0.05, 0.042, 0.035], at: [0, 0, 0.345], color: tieDark },
-    { g: ball(10, 8), scale: [0.075, 0.036, 0.022], at: [-0.075, 0.03, 0.345], rot: [0, 0.2, -0.45], color: tie },
-    { g: ball(10, 8), scale: [0.075, 0.036, 0.022], at: [0.075, 0.03, 0.345], rot: [0, -0.2, 0.45], color: tie },
-    { g: new THREE.BoxGeometry(0.06, 0.3, 0.012), at: [-0.05, -0.16, 0.345], rot: [0.1, 0, -0.22], color: tie },
-    { g: new THREE.BoxGeometry(0.055, 0.24, 0.012), at: [0.055, -0.13, 0.35], rot: [0.15, 0, 0.28], color: tieDark },
-  ];
-  const maps = { logMap: canvasTexture(THREE, paintLog(false, detailed), true, detailed ? 4 : 1), ...(detailed && { logBump: canvasTexture(THREE, paintLog(true, detailed), false, 4) }) };
-  for (const name in maps) maps[name].wrapS = THREE.RepeatWrapping;
-  return {
-    log: buildLog(THREE, detailed), eye: buildEye(THREE, n), lids: bake(THREE, lids), brow, blindfold: bake(THREE, cloth),
-    limb: unitLimb(THREE, 0.1, 0.78, n(14), n(4)), fist: buildFist(THREE, to), hand: buildOpenHand(THREE, to),
-    footL: buildFoot(THREE, to, -1), footR: buildFoot(THREE, to, 1), bat: buildBat(THREE, to),
-    ...maps, wood: canvasTexture(THREE, paintPlainWood()), eyeMap: canvasTexture(THREE, paintEye(detailed ? 1 : 0.5)),
-  };
-}
+const HIP_Y = ORIGIN_Y, HIP = { x: 0.088, y: 0.1, z: -0.035 }, [THIGH, SHIN] = BONES.leg;       // the torso turns about HIP_Y; the legs start inside the log
+const SHOULDER = { x: 0.19, y: 0.543, z: -0.074 }, [UPPER_ARM, FOREARM] = BONES.arm, WRIST = 0.076;
+/** How far from the middle of the log things have to stay, by height in torso space: the face is broader than the rest. */
+const girth = y => mix(0.173, 0.29, smooth(0.52, 0.85, y));
 
 /** The bat swing at `ms` since it started: angles are from straight ahead, positive to his left. */
 function swingAt(ms, out) {
   const { windupMs: W, activeMs: A } = SWING, hit = W + A;
   const wind = easeOut(clamp01(ms / (W * 0.9))), strike = smooth(W - 25, hit + 10, ms), through = easeOut(clamp01((ms - hit) / 170)), back = smooth(hit + 230, 900, ms);
-  out.hand = mix(mix(mix(-0.7, -2.15, wind), 1.05, strike) + 0.4 * through, -0.75, back);
+  out.hand = mix(mix(mix(-0.7, -2.15, wind), 0.8, strike) + 0.3 * through, -0.75, back);
   const lag = 0.55 * smooth(W - 40, W + 30, ms) * (1 - smooth(W + 40, hit + 40, ms));
   out.bat = out.hand - lag + 0.55 * through * (1 - back);
-  out.twist = mix(mix(-0.55 * wind, 0.6, strike) + 0.15 * through, 0, back);
+  out.twist = mix(mix(-0.55 * wind, 0.85, strike) + 0.25 * through, 0, back);
+  out.across = 0.6 * strike * (1 - back);
   out.lean = mix(0.1 * wind, -0.26, strike) * (1 - back);
   out.y = mix(mix(mix(0.4, 0.62, wind), 0.4, strike), 0.36, back);
   out.up = mix(mix(1.1, 1.0, wind), -0.08, strike) + 1.0 * back;
@@ -497,8 +225,8 @@ const SLAM_KEYS = [
   [0, 0, 0, -0.05, 0.42, 0.46, 0.3, 0, 0, 0, 'soft'],
   [0.26, 0, 0.29, -0.52, 0.12, 0.5, 1.25, 0, 1, 0, 'soft'],          // gather: down on his haunches, bat low
   [0.36, 0, 0.27, -0.46, 0.2, 0.53, 1.05, 0, 1, 0, 'soft'],
-  [0.6, 0.78, 0, 0.26, 1.1, 0.44, -0.55, 0.8, 1, 0, 'out'],          // leap: everything swings up and back
-  [0.82, 0.86, 0, 0.4, 1.17, 0.36, -1.0, 1, 1, 0, 'soft'],           // hang time
+  [0.6, 0.78, 0, 0.26, 1.13, 0.46, -0.5, 0.8, 1, 0, 'out'],          // leap: everything swings up and back
+  [0.82, 0.86, 0, 0.4, 1.2, 0.43, -0.78, 1, 1, 0, 'soft'],           // hang time
   [1, 0, 0.26, -0.82, 0.74, 0.66, 1.5, 0, 1, 1, 'fall'],             // impact
   [1.13, 0, 0.35, -0.98, 0.74, 0.66, 1.5, 0, 1, 1, 'out'],           // the body sinks in after the bat
   [1.4, 0, 0.24, -0.72, 0.74, 0.66, 1.5, 0, 1, 1, 'soft'],
@@ -583,8 +311,8 @@ void main() {
 }`;
 
 /**
- * opts: { lightGrid, name, quality, detailed }. detailed (default: unless quality is 'low') = fine carving and large textures,
- * about 22000 triangles; otherwise about 8000, which looks the same from three metres away.
+ * opts: { lightGrid, name, quality, detailed }. detailed (default: unless quality is 'low') = a finer mesh and large textures,
+ * about 24000 triangles; otherwise about 8900, which looks the same from three metres away.
  */
 export function createSeeker(THREE, opts = {}) {
   const detailed = opts.detailed ?? opts.quality !== 'low', partsKey = `seeker-parts:${detailed}`, geo = acquire(partsKey, () => buildSeekerParts(THREE, detailed));
@@ -592,27 +320,29 @@ export function createSeeker(THREE, opts = {}) {
   group.add(rig); rig.add(torso);
   torso.rotation.order = 'YXZ';
 
+  const ember = { emissive: '#ffa050', emissiveIntensity: 0.3 };              // his varnish keeps a little warmth, so his face stays readable by moonlight
   // The eye glow is animated on the material, so every seeker owns its set (unique key).
   const skin = createSkin(`seeker${idOf(group)}`, () => ({
-    log: new THREE.MeshStandardMaterial({ map: geo.logMap, bumpMap: geo.logBump ?? null, bumpScale: 2.2, roughness: 0.58 }),
-    wood: new THREE.MeshStandardMaterial({ map: geo.wood, vertexColors: true, roughness: 0.62 }),
-    limb: new THREE.MeshStandardMaterial({ map: geo.wood, color: LIMB_WOOD, roughness: 0.62 }),
-    brow: new THREE.MeshStandardMaterial({ map: geo.wood, color: '#4a2811', roughness: 0.7 }),
-    bat: new THREE.MeshStandardMaterial({ map: geo.wood, vertexColors: true, emissiveMap: geo.wood, emissive: '#ff4a10', emissiveIntensity: 0, roughness: 0.62 }),
+    log: new THREE.MeshStandardMaterial({ map: geo.logMap, emissiveMap: geo.logMap, ...ember, bumpMap: geo.logBump ?? null, bumpScale: 0.3, roughnessMap: geo.logBump ?? null, roughness: detailed ? 1 : 0.8 }),
+    wood: new THREE.MeshStandardMaterial({ map: geo.wood, emissiveMap: geo.wood, emissive: '#ff8f4c', emissiveIntensity: 0.12, vertexColors: true, roughness: 0.62 }),
+    lid: new THREE.MeshStandardMaterial({ vertexColors: true, emissive: '#5a2a1c', emissiveIntensity: 0.12, roughness: 0.85 }),
+    bat: new THREE.MeshStandardMaterial({ map: geo.wood, vertexColors: true, emissiveMap: geo.wood, emissive: '#ff4a10', emissiveIntensity: 0, roughness: 0.56 }),
     cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }),
-    eye: new THREE.MeshStandardMaterial({ map: geo.eyeMap, emissiveMap: geo.eyeMap, emissive: '#ffffff', emissiveIntensity: 0.2, roughness: 0.12 }),
+    eye: new THREE.MeshStandardMaterial({ map: geo.eyeMap, emissiveMap: geo.eyeMap, emissive: '#ffffff', emissiveIntensity: 0.24, roughness: 0.8 }),
   }), opts);
   const make = partFactory(THREE, skin, 2.2);
   make.mesh(geo.log, 'log', torso);
-  const eyes = make.instanced(geo.eye, 'eye', 2, torso, false), brows = make.instanced(geo.brow, 'brow', 2, torso, false);
-  const lids = make.mesh(geo.lids, 'wood', torso, false), blindfold = make.mesh(geo.blindfold, 'cloth', torso);
-  const limbs = make.instanced(geo.limb, 'limb', 8, rig);
+  const eyes = make.instanced(geo.eye, 'eye', 2, torso, false);
+  const lids = make.instanced(geo.lid, 'lid', 2, torso, false), blindfold = make.mesh(geo.blindfold, 'cloth', torso);
+  const skinned = geo.limbs.clone(), limbs = make.mesh(skinned, 'wood', rig);           // arms and legs, bent on the CPU: every seeker has his own
+  skinned.userData = geo.limbs.userData;
+  for (const name of ['position', 'normal']) skinned.attributes[name].setUsage(THREE.DynamicDrawUsage);
+  skinned.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.1, 0), 2.2);
   const fist = make.mesh(geo.fist, 'wood', rig), hand = make.mesh(geo.hand, 'wood', rig);
   const feet = [make.mesh(geo.footL, 'wood', rig), make.mesh(geo.footR, 'wood', rig)];
   const fistL = make.mesh(geo.fist, 'wood', rig);              // replaces the open hand while both hands hold the bat
-  make.mesh(geo.bat, 'bat', fist);
+  const bat = make.mesh(geo.bat, 'bat', fist);
   fistL.visible = false;
-  lids.position.set(0, EYE.y - HIP_Y, EYE.z);
   blindfold.position.y = EYE.y - HIP_Y;
 
   const glowGeo = new THREE.InstancedBufferGeometry(), quad = new THREE.PlaneGeometry(1, 1), glowMax = 7 + GLOW_EMBERS + GLOW_DUST;
@@ -658,18 +388,38 @@ export function createSeeker(THREE, opts = {}) {
     const f = arm.fist, d = arm.bat;
     for (let i = 0; i < 3; i++) {
       const flat = d.x * d.x + d.z * d.z;
-      const s = flat < 1e-4 ? 0 : clamp(-(f.x * d.x + f.z * d.z) / flat, BAT_BUTT, BAT_TIP);
-      if (f.y + s * d.y > 1.32) return;
-      const x = f.x + s * d.x, z = f.z + s * d.z, dist = Math.hypot(x, z) || 1e-4, need = LOG.r + 0.055;
+      const s = flat < 1e-4 ? 0 : clamp(-(f.x * d.x + f.z * d.z) / flat, mix(BAT_BUTT, -0.05, smooth(-0.55, -0.8, d.y)), BAT_TIP);
+      if (f.y + s * d.y > 1.34) return;
+      const x = f.x + s * d.x, z = f.z + s * d.z, dist = Math.hypot(x, z) || 1e-4, need = girth(f.y + s * d.y) + mix(0.055, 0.027, smooth(-0.7, -0.79, d.y));
       if (dist >= need) return;
       f.x += x / dist * (need - dist); f.z += z / dist * (need - dist);
     }
   };
 
-  const heading = createHeading(), blink = createBlink(), place = limbPlacer(THREE);
+  const heading = createHeading(), blink = createBlink(0.11, 6, 3, 0);              // he stares, and hardly ever blinks
   const sw = {}, sl = {}, step = {}, hip = V(), foot = V(), knee = V(), shoulder = V(), wrist = V(), elbow = V(), target = V();
   const ax = V(), ay = V(), az = V(), basis = new THREE.Matrix4(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), one = V(1, 1, 1);
-  const poleR = V(0.75, -0.7, 0.55), poleL = V(-0.75, -0.7, 0.55), poleOut = [V(-1, 0.1, 0.5), V(1, 0.1, 0.5)], poleKnee = [V(-0.16, 0, -1), V(0.16, 0, -1)];
+  const reach = V(), trunk = V(), AROUND = [[0, 0.4, 0.6], [0, 0, 1], [1, 0.35, 0.65], [1, 0.65, 0.5]];          // [upper arm or forearm, how far from the elbow, how much that point follows the elbow]
+  /** How much closer than `gap` a point is to the log; the point itself becomes the direction straight away from it. */
+  const lackAt = (p, gap) => {
+    const y = p.sub(torso.position).dot(trunk), out = p.addScaledVector(trunk, -y).length() || 1e-4;
+    p.divideScalar(out);
+    return y < 1.33 ? girth(y) + gap - out : 0;
+  };
+  /** One arm from joint to joint. His arms are short; for a long reach both halves stretch alike, so the elbow never locks. */
+  const drawArm = (first, pole) => {
+    const k = Math.max(1, shoulder.distanceTo(wrist) * 1.025 / (UPPER_ARM + FOREARM));
+    bend(elbow, shoulder, wrist, UPPER_ARM * k, FOREARM * k, pole);
+    // where an arm would run through the log or the face, the elbow moves outwards until it runs around it
+    let pushed = false;
+    for (let n = 0; n < 4; n++) for (const [from, t, weight] of AROUND) {
+      const lack = lackAt(reach.copy(elbow).lerp(from ? wrist : shoulder, t), 0.022);
+      if (lack > 0) { elbow.addScaledVector(reach, Math.min(0.12, lack / weight)); pushed = true; }
+    }
+    if (pushed) pole.copy(elbow).sub(shoulder).addScaledVector(reach.copy(wrist).sub(shoulder), -0.5);
+    bendLimb(skinned, first, shoulder, elbow, wrist, pole);
+  };
+  const poleR = V(0.4, -0.7, 0.7), poleL = V(-0.4, -0.7, 0.7), poleHang = V(-0.55, -0.1, 0.6), poleOut = [V(-1, 0.1, 0.5), V(1, 0.1, 0.5)], poleKnee = [V(-0.16, 0, -1), V(0.16, 0, -1)];
   const glow = { calm: new THREE.Color('#ffffff'), final: new THREE.Color('#ff7a14'), tint: new THREE.Color('#ff9d3c') };
   const w = { move: 0, run: 0, air: 0, blind: 0, stun: 0, final: 0, slam: 0, ult: 0 };
   let frames = 0, clock = 0, phase = 0, lastYaw = null, turn = 0, vy = 0, lastY = null, gazeX = 0, gazeY = 0, glance = 0, glanceIn = 2;
@@ -677,6 +427,7 @@ export function createSeeker(THREE, opts = {}) {
   function update(dt, pose) {
     dt = Math.min(dt, 0.1);
     clock += dt;
+    geo.refine.step(200 * dt);                                                 // a fifth of the time until the fine portrait is done
     const speed = pose.speed || 0, swingT = pose.swingT ?? -1, call = pose.call ?? -1;
     group.position.set(pose.x, pose.y, pose.z);
     group.rotation.y = pose.yaw;
@@ -720,13 +471,13 @@ export function createSeeker(THREE, opts = {}) {
     const stompPulse = Math.cos(phase * 2 * TAU), calm = 1 - w.move, idle = calm * (1 - swinging) * (1 - calling) * (1 - w.blind);
     const breathe = Math.sin(clock * 1.7), sway = Math.sin(clock * 0.85);
     const count = Math.abs(Math.sin(clock * Math.PI * 1.25));               // nodding along while he counts
-    const tilt = Math.sin(clock * 0.45) > 0.55 ? 1 : 0;                      // every now and then: the menacing head tilt
+    const tilt = Math.sin(clock * 0.37 - 2.2) > 0.8 ? 1 : 0;                      // every now and then: the menacing head tilt
     glance = damp(glance, tilt * idle, 3.5, dt);
     const stagger = clock * 7;
     let pitch = -0.02 * breathe * calm - 0.07 * w.move - 0.24 * w.run + sw.lean * swinging + 0.05 * thump + (pose.pitch || 0) * 0.18
       + 0.05 * w.blind * count + 0.1 * Math.sin(stagger * 0.7) * w.stun + 0.1 * w.air;
     let yaw = 0.05 * sway * calm + Math.sin(phase * TAU) * mix(0.1, 0.17, w.run) * w.move + sw.twist * swinging - 0.12 * calling * (1 - listen);
-    let roll = 0.035 * sway * calm - 0.2 * glance + Math.sin(phase * TAU) * 0.055 * w.move + 0.16 * Math.sin(stagger) * w.stun + 0.2 * listen;
+    let roll = (0.035 * sway - 0.01) * calm - 0.2 * glance + Math.sin(phase * TAU) * 0.055 * w.move + 0.16 * Math.sin(stagger) * w.stun + 0.2 * listen;
     let drop = 0.012 * (breathe + 1) * calm + w.move * mix(0.035 + 0.022 * stompPulse, 0.075 + 0.035 * stompPulse, w.run)
       + 0.05 * thump + 0.05 * swinging * smooth(150, 330, swingT) + 0.03 * w.blind * count + 0.07 * w.stun;
     if (S) { pitch = mix(pitch, sl.pitch, S); yaw *= rest; roll = roll * rest + S * 0.05 * Math.sin(clock * 70) * smooth(0.05, 0.3, beat) * (1 - smooth(0.3, 0.42, beat)); drop = mix(drop, sl.crouch, S); }
@@ -739,62 +490,69 @@ export function createSeeker(THREE, opts = {}) {
 
     // ---- arms ----
     const pump = Math.sin(phase * TAU);
-    // idle A: bat held up beside him, bouncing lightly on his shoulder; idle B: slapping it into his palm
-    arm.fist.set(0.41, 0.3, -0.2); arm.bat.set(0.3, 0.92, 0.12).normalize();
-    arm.hand.set(-0.4, -0.08, -0.05); arm.fingers.set(-0.05, -1, -0.12); arm.palm.set(1, 0, 0);
-    const show = (clock * 0.115) % 1, slapW = idle * smooth(0.56, 0.6, show) * (1 - smooth(0.95, 0.99, show));
-    const bounce = Math.max(0, Math.sin(clock * 4.4)) ** 2;
-    setArms(idle * 0.8, [0.42, 0.34 + 0.03 * bounce, -0.22], [0.28 - 0.1 * bounce, 0.85, 0.34 - 0.5 * bounce]);
+    // standing: arms hanging, the knob of the bat in his fist by the hip, its barrel on the ground beside his feet;
+    // now and then he slaps it into his palm
+    arm.fist.set(0.194, 0.096, 0.03); arm.bat.set(0.355, -0.775, -0.48).normalize();
+    arm.hand.set(-0.186, 0.203, -0.114); arm.fingers.set(0.14, -0.86, -0.4); arm.palm.set(0.95, 0.25, -0.1);
+    const show = (clock * 0.055) % 1, slapW = idle * smooth(0.72, 0.75, show) * (1 - smooth(0.95, 0.98, show));
     const slap = Math.max(0, Math.sin(clock * 5.2)) ** 1.5;
-    setArms(slapW, [0.3, 0.17 + 0.03 * slap, -0.37], [-0.88, 0.1 + 0.75 * slap, -0.12 - 0.3 * slap],
-      [-0.24, 0.12 - 0.02 * (1 - slap), -0.4], [0.75, 0.12, -0.6], [0.1, 1, 0.1]);
+    setArms(slapW, [0.27, 0.19 + 0.03 * slap, -0.3], [-0.88, 0.1 + 0.75 * slap, -0.12 - 0.3 * slap],
+      [-0.17, 0.15 - 0.02 * (1 - slap), -0.33], [0.75, 0.12, -0.6], [0.1, 1, 0.1]);
     // walk: bat over the shoulder, left arm swinging; run: bat cocked high, left hand clawing ahead
-    setArms(w.move, [0.4, 0.38 + 0.03 * stompPulse, -0.24 + 0.04 * pump], [0.12, 0.72, 0.62 + 0.06 * stompPulse],
-      [-0.4, -0.02 + 0.08 * Math.abs(pump), -0.3 * pump], [-0.05, -0.9, -0.35 * pump - 0.15], [1, 0, 0]);
-    setArms(w.run, [0.45, 0.72 + 0.05 * stompPulse, 0.02 - 0.05 * pump], [0.18, 0.8, 0.5 + 0.1 * stompPulse],
-      [-0.27, 0.64 + 0.04 * stompPulse, -0.62 + 0.07 * pump], [0.15, 0.25, -1], [0.25, -1, -0.15]);
-    setArms(w.air, [0.5, 0.75, -0.05], [0.4, 0.85, 0.2], [-0.52, 0.72, -0.12], [-0.6, 0.8, -0.2], [0.5, 0, -0.85]);
+    setArms(w.move, [0.31, 0.38 + 0.03 * stompPulse, -0.21 + 0.04 * pump], [0.2, 0.72, 0.6 + 0.06 * stompPulse],
+      [-0.265, 0.17 + 0.06 * Math.abs(pump), -0.24 * pump - 0.02], [0.02, -0.9, -0.35 * pump - 0.15], [1, 0, 0]);
+    setArms(w.run, [0.37, 0.68 + 0.05 * stompPulse, -0.02 - 0.05 * pump], [0.2, 0.8, 0.5 + 0.1 * stompPulse],
+      [-0.23, 0.6 + 0.04 * stompPulse, -0.5 + 0.06 * pump], [0.12, 0.25, -1], [0.25, -1, -0.15]);
+    setArms(w.air, [0.42, 0.72, -0.05], [0.4, 0.85, 0.2], [-0.43, 0.72, -0.12], [-0.6, 0.8, -0.2], [0.5, 0, -0.85]);
     // stunned: leaning on the bat, left hand to the head
-    setArms(w.stun, [0.47, 0.3, -0.26], [0.36, -0.9, -0.2], [-0.3, 0.86, -0.24], [0.45, 0.85, -0.05], [0.6, -0.1, 0.8]);
+    setArms(w.stun, [0.36, 0.26, -0.24], [0.36, -0.9, -0.2], [-0.33, 0.8, -0.2], [0.35, 0.9, -0.05], [0.7, -0.1, 0.7]);
     // hide-phase counting: palms over the blindfolded eyes, bat sticking up from the right fist
-    setArms(w.blind, [0.13, 0.9, -0.42], [0.24, 0.97, -0.06], [-0.25, 0.83, -0.37], [0.93, 0.36, 0.06], [0.05, 0, 1]);
-    setArms(calling, [mix(0.5, 0.36, knock), mix(0.5, 0.16, knock), mix(-0.4, -0.39, knock)], [mix(0.15, -0.93, knock), mix(0.95, 0.3, knock), mix(-0.2, 0.1, knock)],
-      [-0.22, 0.6, -0.4], [0.42, 0.9, 0.05], [0.45, 0, 0.9]);
-    setArms(listen, null, null, [-0.4, 0.74, -0.12], [0.12, 0.95, -0.2], [0.75, 0, -0.65]);
+    setArms(w.blind, [0.13, 0.95, -0.4], [0.24, 0.97, -0.06], [-0.25, 0.92, -0.345], [0.93, 0.36, 0.02], [0.05, 0, 1]);
+    setArms(calling, [mix(0.42, 0.3, knock), mix(0.45, 0.16, knock), mix(-0.32, -0.27, knock)], [mix(0.15, -0.93, knock), mix(0.95, 0.3, knock), mix(-0.2, 0.06, knock)],
+      [-0.21, 0.56, -0.35], [0.42, 0.9, 0.05], [0.45, 0, 0.9]);
+    setArms(listen, null, null, [-0.345, 0.74, -0.09], [0.12, 0.95, -0.2], [0.75, 0, -0.65]);
     if (swinging > 0) {
       const r = 0.48;
       setArms(swinging, [-Math.sin(sw.hand) * r, sw.y, -Math.cos(sw.hand) * r], [-Math.sin(sw.bat), sw.up, -Math.cos(sw.bat)],
-        [mix(-0.5, -0.46, swinging), 0.35, 0.2 - 0.25 * sw.twist], [-0.6, -0.6, 0.1], [0.6, -0.6, -0.3]);
+        [-0.38, 0.38, 0.16 - 0.22 * sw.twist], [-0.6, -0.6, 0.1], [0.6, -0.6, -0.3]);
     }
-    if (S) setArms(S, [0.03, sl.up, -sl.ahead], [0, Math.cos(sl.angle), -Math.sin(sl.angle)], [-0.34, 0.25, -0.3], [0, -0.6, -0.8], [1, 0, 0]);
+    if (S) setArms(S, [0.03, sl.up, -sl.ahead], [0, Math.cos(sl.angle), -Math.sin(sl.angle)], [-0.27, 0.25, -0.25], [0, -0.6, -0.8], [1, 0, 0]);
     clearLog();
     const hl = Math.hypot(arm.hand.x, arm.hand.z);
-    if (hl < LOG.r + 0.035) { arm.hand.x *= (LOG.r + 0.035) / (hl || 1); arm.hand.z *= (LOG.r + 0.035) / (hl || 1); }
+    const room = girth(arm.hand.y) + 0.03;
+    if (hl < room) { arm.hand.x *= room / (hl || 1); arm.hand.z *= room / (hl || 1); }
 
     // right arm: the fist frame follows the bat (+Y) with the wrist towards the shoulder (+Z)
     const rigSpace = v => v.applyMatrix4(torso.matrix);
     const turnOnly = v => v.applyQuaternion(torso.quaternion);
+    trunk.set(0, 1, 0).applyQuaternion(torso.quaternion);
     rigSpace(target.copy(arm.fist));
-    rigSpace(shoulder.set(SHOULDER.x, SHOULDER.y, 0));
+    const slide = swinging * sw.across;                                       // his shoulder slides forward along the log, so the arm need not pass through it
+    rigSpace(shoulder.set(SHOULDER.x * Math.cos(slide) + SHOULDER.z * Math.sin(slide), SHOULDER.y, SHOULDER.z * Math.cos(slide) - SHOULDER.x * Math.sin(slide)));
     turnOnly(ay.copy(arm.bat));
-    target.y += Math.max(0, 0.05 - target.y - ay.y * BAT_TIP) * (1 - S);      // a lowered bat rests on the floor, not in it
+    const low = smooth(-0.55, -0.8, ay.y) * (1 - S);                          // pointing down he holds it by the very end
+    const dangle = 0.75 * low, slip = 0.09 * low;
+    target.y += Math.max(0, 0.028 - target.y - ay.y * (BAT_TIP + slip)) * (1 - S);      // a lowered bat rests on the floor, not in it
     if (S && sl.stuck) {
       target.lerp(az.set(0.03, sl.y - hop, sl.z), S * sl.stuck);
       ay.lerp(az.set(0, Math.cos(sl.bat), -Math.sin(sl.bat)), S * sl.stuck).normalize();
     }
     az.subVectors(shoulder, target).add(ax.set(0, -0.25, 0));
     az.addScaledVector(ay, -az.dot(ay)).normalize();
+    const palm = lackAt(reach.copy(target).addScaledVector(az, WRIST * Math.cos(dangle)).addScaledVector(ay, -WRIST * Math.sin(dangle)), 0.012);
+    if (palm > 0) target.addScaledVector(reach, palm);
     ax.crossVectors(ay, az);
     fist.position.copy(target);
     fist.quaternion.setFromRotationMatrix(basis.makeBasis(ax, ay, az));
+    if (dangle) az.applyAxisAngle(ax, dangle);                                  // and the hand hangs from the wrist instead of standing across the grip
+    fist.quaternion.multiply(q.setFromEuler(e.set(dangle, 0, 0, 'XYZ')));
+    bat.rotation.x = -dangle; bat.position.set(0, slip, 0).applyEuler(bat.rotation);
     glowMat.uniforms.uBat.value.forEach((v, i) => { v.copy(target).addScaledVector(ay, i ? BAT_TIP : 0.2).y += hop; });
-    wrist.copy(target).addScaledVector(az, 0.055);
-    bend(elbow, shoulder, wrist, UPPER_ARM, FOREARM, turnOnly(target.copy(poleR).lerp(poleOut[1], S)));
-    place(limbs, 0, shoulder, elbow, 0.04);
-    place(limbs, 1, elbow, wrist, 0.034);
+    wrist.copy(target).addScaledVector(az, WRIST);
+    drawArm(0, turnOnly(target.copy(poleR).lerp(poleOut[1], S)));
 
     // left arm
-    rigSpace(shoulder.set(-SHOULDER.x, SHOULDER.y, 0));
+    rigSpace(shoulder.set(-SHOULDER.x, SHOULDER.y, SHOULDER.z));
     const grip = S * sl.grip, holds = grip > 0.5;
     rigSpace(wrist.copy(arm.hand));
     if (grip) {                                                               // the left fist sits above the right one on the handle
@@ -802,12 +560,10 @@ export function createSeeker(THREE, opts = {}) {
       az.subVectors(shoulder, target).addScaledVector(ay, -az.dot(ay)).normalize();
       fistL.position.copy(target);
       fistL.quaternion.setFromRotationMatrix(basis.makeBasis(ax.crossVectors(ay, az), ay, az));
-      wrist.lerp(target.addScaledVector(az, 0.055), smooth(0, 0.5, grip));
+      wrist.lerp(target.addScaledVector(az, WRIST), smooth(0, 0.5, grip));
     }
     fistL.visible = holds; hand.visible = !holds;
-    bend(elbow, shoulder, wrist, UPPER_ARM, FOREARM, turnOnly(target.copy(poleL).lerp(poleOut[0], S)));
-    place(limbs, 2, shoulder, elbow, 0.04);
-    place(limbs, 3, elbow, wrist, 0.034);
+    drawArm(1, turnOnly(target.copy(poleL).lerp(poleHang, 0.45 * idle * (1 - slapW)).lerp(poleOut[0], S)));
     turnOnly(ay.copy(arm.fingers)).normalize().negate();
     turnOnly(ax.copy(arm.palm));
     ax.addScaledVector(ay, -ax.dot(ay)).normalize();
@@ -821,7 +577,7 @@ export function createSeeker(THREE, opts = {}) {
       const side = i ? 1 : -1;
       gait(step, phase + i * 0.5, half, duty);
       let along = step.along * w.move, lift = step.lift * mix(0.15, 0.2, w.run) * w.move, tilt = step.tilt * w.move * (dir.z < 0.2 ? 1 : -0.4);
-      let fx = side * mix(0.135, 0.12, w.move) + dir.x * along, fz = dir.z * along + 0.03;
+      let fx = side * mix(0.086, 0.105, w.move) + dir.x * along, fz = dir.z * along + mix(0.03, -0.008, calm * (1 - w.air));
       // braced stance while swinging, tiptoe dangle in the air
       fz += swinging * calm * (i ? 0.16 : -0.12); fx += side * 0.05 * swinging * calm + side * 0.05 * w.stun;
       fz = mix(fz, i ? 0.14 : -0.16, w.air); lift = mix(lift, i ? 0.16 : 0.24, w.air); tilt = mix(tilt, vy > 0 ? -0.5 : 0.15, w.air);
@@ -831,16 +587,17 @@ export function createSeeker(THREE, opts = {}) {
         lift = mix(lift, sl.tuck * (i ? 0.2 : 0.27), S); tilt = mix(tilt, -0.85 * smooth(0, 0.4, sl.tuck) - (i ? 0.35 : 0) * lunge, S);
       }
       // the foot pivots on its toes (heel up) or its heel (toes up), so it never dips under the floor
-      const lever = tilt < 0 ? 0.2 : -0.078, a = Math.abs(tilt), cos = Math.cos(a), sin = Math.sin(a);
-      foot.set(fx, lift + ANKLE * cos + Math.abs(lever) * sin, fz - lever + lever * cos + (tilt < 0 ? -1 : 1) * ANKLE * sin);
-      rigSpace(hip.set(side * HIP_X, 0.0, 0));
-      bend(knee, hip, foot, THIGH, SHIN, target.copy(poleKnee[i]).setX(poleKnee[i].x + side * 0.9 * S * sl.crouch / 0.3));
-      place(limbs, 4 + i * 2, hip, knee, 0.052);
-      place(limbs, 5 + i * 2, knee, foot, 0.043);
+      const lever = tilt < 0 ? 0.235 : -0.065, a = Math.abs(tilt), cos = Math.cos(a), sin = Math.sin(a);
+      foot.set(fx, lift + ANKLE * cos + (tilt < 0 ? 0.325 : 0.065) * sin, fz - lever + lever * cos + (tilt < 0 ? -1 : 1) * ANKLE * sin);
+      rigSpace(hip.set(side * HIP.x, HIP.y, HIP.z));
+      const stand = mix(1, hip.distanceTo(foot) * 1.0014 / (THIGH + SHIN), calm * rest * (1 - swinging) * (1 - w.air) * (1 - w.stun));        // standing still his legs are straight, whatever the breath does
+      target.copy(poleKnee[i]).setX(poleKnee[i].x + side * 0.9 * S * sl.crouch / 0.3);
+      bend(knee, hip, foot, THIGH * stand, SHIN * stand, target);
       feet[i].position.copy(foot);
-      feet[i].rotation.set(tilt, -side * 0.16, 0);
+      feet[i].rotation.set(tilt, -side * mix(0.2, i ? 0.74 : 0.17, calm * rest * (1 - w.air)), 0, 'YXZ');
+      bendLimb(skinned, 2 + i, hip, knee, foot, target, ax.set(0, 1, 0).applyQuaternion(feet[i].quaternion));
     }
-    limbs.instanceMatrix.needsUpdate = true;
+    skinned.attributes.position.needsUpdate = skinned.attributes.normal.needsUpdate = true;
 
     // ---- face ----
     if ((glanceIn -= dt) < 0) { glanceIn = 0.6 + Math.random() * 2.2; gazeX = (Math.random() - 0.5) * 0.7; gazeY = (Math.random() - 0.5) * 0.2; }
@@ -854,18 +611,17 @@ export function createSeeker(THREE, opts = {}) {
     const angry = Math.max(w.final, swinging * 0.8, w.run * 0.7, S), shut = Math.max(blink(dt), 0);
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1, spin = clock * 11 + i * 2;
-      q.setFromEuler(e.set(mix(lookY, 0.4 * Math.sin(spin), dizzy), mix(lookX - side * 0.05, 0.4 * Math.cos(spin), dizzy), 0, 'YXZ'));
-      eyes.setMatrixAt(i, m.compose(target.set(side * EYE.x, EYE.y - HIP_Y, EYE.z), q, one));
-      const raise = 0.02 * Math.max(thump, listen, glance * (i ? 1 : 0.2)) - 0.013 * angry + 0.004 * breathe;
-      q.setFromEuler(e.set(-0.12, -side * 0.36, side * mix(-0.1, 0.38, angry)));
-      brows.setMatrixAt(i, m.compose(target.set(side * 0.105, 1.752 - HIP_Y + raise, -0.268), q, one));
+      q.setFromEuler(e.set(mix(lookY, 0.4 * Math.sin(spin), dizzy), mix(lookX - side * 0.14, 0.4 * Math.cos(spin), dizzy), 0, 'YXZ'));
+      eyes.setMatrixAt(i, m.compose(target.set(side * EYE.x, EYE.y - HIP_Y + skew(side), EYE.z), q, one));
     }
-    eyes.instanceMatrix.needsUpdate = brows.instanceMatrix.needsUpdate = true;
-    const openness = 0.36 + lookY * 0.35 + 0.3 * S - 0.16 * angry - 0.1 * glance + 0.35 * Math.max(thump, listen) + 0.3 * w.air;
-    lids.rotation.x = mix(openness, -0.95, Math.max(shut, dizzy * 0.35));
+    eyes.instanceMatrix.needsUpdate = true;
+    const openness = 1.12 + lookY * 0.2 + 0.3 * S - 0.5 * angry - 0.35 * glance + 0.35 * Math.max(thump, listen) + 0.3 * w.air;
+    q.setFromEuler(e.set(mix(openness, -0.66, Math.max(shut, dizzy * 0.35)), 0, 0));
+    for (let i = 0; i < 2; i++) lids.setMatrixAt(i, m.compose(target.set(i ? EYE.x : -EYE.x, EYE.y - HIP_Y + skew(i ? 1 : -1), EYE.z), q, one));
+    lids.instanceMatrix.needsUpdate = true;
     skin.solid.eye.emissive.lerpColors(glow.calm, glow.final, hot);
     skin.solid.eye.color.lerpColors(glow.calm, glow.tint, hot);
-    skin.solid.eye.emissiveIntensity = mix(mix(0.2, 0.75 + 0.15 * Math.sin(clock * 5), w.final), 2.6, blaze);
+    skin.solid.eye.emissiveIntensity = mix(mix(0.24, 0.75 + 0.15 * Math.sin(clock * 5), w.final), 2.6, blaze);
 
     // ---- slam glow: hot bat, eye flares, gathering dust and the warning on the ground ----
     const gather = slamming ? S * smooth(0.02, 0.2, beat) * (1 - smooth(0.85, 1, beat)) : 0;
@@ -916,7 +672,7 @@ export function createSeeker(THREE, opts = {}) {
     update,
     dispose() {
       skin.dispose(); quad.dispose();
-      for (const item of [trailGeo, trailMat, glowGeo, glowMat, warnMat]) item.dispose();
+      for (const item of [skinned, trailGeo, trailMat, glowGeo, glowMat, warnMat]) item.dispose();
       release(partsKey, set => { for (const key in set) set[key].dispose(); });
     },
   });
