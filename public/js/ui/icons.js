@@ -1,13 +1,14 @@
-// Small hand-drawn SVG icons and faces. Static, trusted markup only: never put user text in here.
-const line = (body, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${body}</svg>`;
+// Small hand-drawn SVG icons (faces: portraits.js). Static, trusted markup only: never put user text in here.
+const line = (body, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${body}</svg>`;
 
 export const ICONS = {
   bat: line('<path d="M4 20l5.2-5.6"/><path d="M8 13.200 16.300 4.200c1.200-1.300 3-1.100 3.900-.1s.9 2.700-.5 3.800L10.700 16z" fill="currentColor" fill-opacity=".35"/><path d="M3 18.800 5.200 21"/>'),
   slam: line('<path d="M12 3v7M8.500 7 12 10.500 15.500 7"/><path d="M4 14h4l1.500 2.500L12 13l2.500 4L16 14h4"/><path d="M3 19c2.500 2 5.500 2.500 9 2.500s6.500-.5 9-2.500"/>'),
-  call: line('<rect x="4" y="8" width="16" height="8" rx="4" fill="currentColor" fill-opacity=".25"/><path d="M8.500 12h7"/><path d="M7 4.500 8.500 6M12 3v2M17 4.500 15.500 6M7 19.500 8.500 18M12 21v-2M17 19.500 15.500 18"/>'),
+  call: line('<path d="M9 21v-3.500C6.500 16 5.500 14 5.500 11.500V9a1.700 1.700 0 0 1 3.300 0V8a1.700 1.700 0 0 1 3.400 0 1.700 1.700 0 0 1 3.400 0v1a1.600 1.600 0 0 1 3 .6V14c0 2-1 3-2 4v3z" fill="currentColor" fill-opacity=".3"/><path d="M8.800 9v3M12.200 8v4M15.600 9v3M4 4 5.500 5.500M12 1.800V3.500M20 4l-1.500 1.500"/>'),
   taunt: line('<circle cx="12" cy="12" r="8.500" fill="currentColor" fill-opacity=".2"/><path d="M7.500 9.200 9.500 10l-2 .9M16.500 9.200l-2 .8 2 .9"/><path d="M8 14h8c-.4 2.300-2 3.500-4 3.500S8.400 16.300 8 14z" fill="currentColor"/>'),
   clock: line('<circle cx="12" cy="13.500" r="6.500" fill="currentColor" fill-opacity=".2"/><path d="M12 10v3.500l2.300 1.500M4 7.500 7 4.800M20 7.500l-3-2.700M7.700 18.600 6.300 20.500M16.300 18.600l1.400 1.900"/>'),
   hide: line('<rect x="5" y="3" width="14" height="17" rx="1.500" fill="currentColor" fill-opacity=".2"/><path d="M12 3v17M9.500 11v2M14.500 11v2M7 20v1.500M17 20v1.500"/>'),
+  eyes: line('<circle cx="6.800" cy="12" r="5.200" fill="#fff"/><circle cx="17.200" cy="12" r="5.200" fill="#fff"/><circle cx="7.800" cy="13" r="1.200" fill="currentColor"/><circle cx="16.200" cy="13" r="1.200" fill="currentColor"/>'),
   door: line('<path d="M5 21V4.500A1.500 1.500 0 0 1 6.500 3H15l3 2v16z" fill="currentColor" fill-opacity=".2"/><path d="M3 21h18M14.500 12v1.500"/>'),
   exit: line('<path d="M10 4H6.500A1.500 1.500 0 0 0 5 5.500v13A1.500 1.500 0 0 0 6.500 20H10M11 12h9M16.500 8.500 20 12l-3.500 3.500"/>'),
   planks: line('<path d="M3 6.500 20.500 4.500l.4 3.800L3.400 10.300z" fill="currentColor" fill-opacity=".35"/><path d="M3.300 12.200l17.500 1.300-.3 3.800L3 16z" fill="currentColor" fill-opacity=".35"/><path d="M7 3v1M7 20v1M17 3v1M17 20v1M6.500 8v.01M17.500 6.500v.01M6.500 14.200v.01M17.500 15.300v.01"/>'),
@@ -32,22 +33,6 @@ export const ICONS = {
   window: line('<rect x="4" y="4" width="16" height="16" rx="1.500" fill="currentColor" fill-opacity=".15"/><path d="M12 4v16M4 12h16"/>'),
   home: line('<path d="M4 11.500 12 4.500l8 7M6.500 10v9.500h11V10" /><path d="M10.500 19.500V14h3v5.500"/>'),
 };
-
-/** Sahur: a slim log with a big smooth face, wide eyes and a knowing smile. */
-export const SAHUR_FACE = `<svg viewBox="0 0 48 64" aria-hidden="true">
-<rect x="10" y="4" width="28" height="58" rx="3.500" fill="#9c4c27"/><path d="M10 7q14-4 28 0v26q-14 9-28 0z" fill="#e3a352"/><path d="M10 6h28v8q-14 4-28 0z" fill="#f0cb7c"/><ellipse cx="24" cy="5.500" rx="14" ry="3.300" fill="#fbebb8"/>
-<path d="M13 36q-2 14 11 15 13-1 11-15z" fill="#6f2f18"/><path d="M14 35q-1 13 10 13.500 11-.5 10-13.500z" fill="#d88f4e"/><ellipse cx="13.200" cy="33" rx="6.200" ry="4.800" fill="#f3c67c"/><ellipse cx="34.800" cy="33" rx="6.200" ry="4.800" fill="#f3c67c"/>
-<ellipse cx="16.300" cy="24" rx="6.700" ry="7" fill="#5e2a1b"/><ellipse cx="31.700" cy="24" rx="6.700" ry="7" fill="#5e2a1b"/><circle cx="16.300" cy="24.500" r="5" fill="#fffaf2"/><circle cx="31.700" cy="24.500" r="5" fill="#fffaf2"/>
-<circle cx="16.800" cy="24.500" r="3.100" fill="#150c09"/><circle cx="31.200" cy="24.500" r="3.100" fill="#150c09"/><circle cx="17.900" cy="23.100" r=".9" fill="#fff"/><circle cx="32.300" cy="23.100" r=".9" fill="#fff"/>
-<path d="M9.500 17.500q5-5.500 11.500-1M38.500 17.500q-5-5.500-11.500-1" stroke="#40302b" stroke-width="2.200" stroke-linecap="round" fill="none"/>
-<path d="M20.500 38q3.500-1 7 0l-1.500 2.500h-4z" fill="#8a4524"/><path d="M22.600 18h2.800l.6 15q2.500 1 2.500 3-1 1.800-4.500 1.800T19.500 36q0-2 2.500-3z" fill="#ffe6b4"/>
-<path d="M15.500 41q8.500 6 17 0" stroke="#30110a" stroke-width="1.800" fill="none" stroke-linecap="round"/></svg>`;
-
-/** A kid in a night cap, tinted with a player colour (one of PLAYER_COLORS, never raw user input). */
-export const kidFace = color => `<svg viewBox="0 0 48 48" aria-hidden="true">
-<circle cx="24" cy="29" r="15" fill="#f0bf92"/><path d="M8.500 25C9 12 17 7.500 26 8c7 .4 12.500 3 15.500 9.500l-3.200.8C39 20.500 39.500 22.500 39.500 25z" fill="${color}"/>
-<circle cx="42" cy="18.500" r="4" fill="#fff1d6"/><rect x="7" y="22.500" width="34" height="6" rx="3" fill="#fff1d6"/>
-<circle cx="18.500" cy="33" r="2.200" fill="#3b2211"/><circle cx="29.500" cy="33" r="2.200" fill="#3b2211"/><path d="M20.500 38q3.500 2.500 7 0" stroke="#3b2211" stroke-width="1.900" fill="none" stroke-linecap="round"/></svg>`;
 
 /** Tiny DOM builder: h('div.cls', {attrs}, ...children). Strings become text nodes. */
 export function h(sel, props = {}, ...kids) {

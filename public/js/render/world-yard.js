@@ -4,6 +4,8 @@ import { CELL, GRID, WORLD, FLOOR, STRUCT, FENCE_H, HEDGE_H, PROPS } from '../sh
 import { LAYER } from './world-textures.js';
 import { rgb, Geo, STRIDE } from './world-geo.js';
 import { slab, greedy } from './world-house.js';
+import { BULBS, LOUD, WHITE } from './world-look.js';
+import { rubberDuck } from './props-kit.js';
 
 const N = GRID, S = STRUCT;
 export const WATER_Y = 0.13;
@@ -13,7 +15,7 @@ export const WATER_Y = 0.13;
  * where there is a path. The sway channel of the path carries that blend (see the GROUND shader branch).
  */
 export function buildGround(level, survey) {
-  const g = new Geo(16384), { floor } = level, A = [], grass = rgb('#6f9f55'), dry = rgb('#98a657'), mud = rgb('#4a5a48');
+  const g = new Geo(16384), { floor } = level, A = [], grass = rgb('#63c653'), dry = rgb('#a6d24a'), mud = rgb('#3a7a78');
   const isAt = (x, z, kind) => x >= 0 && z >= 0 && x < N && z < N && floor[x + z * N] === kind;
   for (let z = 0; z <= N; z++) for (let x = 0; x <= N; x++) {
     let path = 0, wet = 0;
@@ -81,7 +83,7 @@ export function buildGrass(level, survey, material, quality, rnd) {
     if (high) g.tri(foot[0], foot[1], bend[0]);
     g.tri(foot.at(-1), bend[1], bend[0]); g.tri(bend[0], bend[1], tip);
   }
-  const tuft = g.build(), green = rgb('#7fb35c'), straw = rgb('#b9b45e');
+  const tuft = g.build(), green = rgb('#74d65a'), straw = rgb('#c3e05a');
   const patches = [...plots.entries()].filter(([, spots]) => spots.length).map(([key, spots]) => {
     const count = spots.length, geometry = tuft.clone(), mesh = new THREE.InstancedMesh(geometry, material, count), m = mesh.instanceMatrix.array, col = new Float32Array(count * 3), far = new Float32Array(count);
     spots.forEach(([x, z, s], i) => {
@@ -111,10 +113,10 @@ export function buildGrass(level, survey, material, quality, rnd) {
 /** Water sheet geometry (or null) plus the stones, reeds and lilies around it. */
 export function buildPond(g, level, rnd) {
   const { floor } = level, water = new Geo(256), wet = (x, z) => x >= 0 && z >= 0 && x < N && z < N && floor[x + z * N] === FLOOR.WATER;
-  water.paint('#ffffff');
+  water.paint('#ffffff'); let duck = null;
   greedy(i => (floor[i] === FLOOR.WATER ? 1 : null), (x0, z0, x1, z1) => slab(water, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, WATER_Y));
   if (!water.n) return null;
-  const stone = (x, z, r) => { g.paint(['#8f94a3', '#a39c98', '#7d8794', '#b3aba0'][Math.floor(rnd() * 4)], LAYER.CONCRETE); g.at(x, 0.03, z, { ry: rnd() * 6 }, () => g.ball(0, 0, 0, r * (1 + rnd() * 0.4), r * (0.7 + rnd() * 0.35), r, 7)); };
+  const stone = (x, z, r) => { g.paint(['#9a92c4', '#b3a6cc', '#837cae', '#c4b4d9'][Math.floor(rnd() * 4)], LAYER.CONCRETE); g.at(x, 0.03, z, { ry: rnd() * 6 }, () => g.ball(0, 0, 0, r * (1 + rnd() * 0.4), r * (0.7 + rnd() * 0.35), r, 7)); };
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!wet(x, z)) continue;
     const X = x * CELL, Z = z * CELL;
@@ -122,16 +124,17 @@ export function buildPond(g, level, rnd) {
       stone(X + (dx ? (dx > 0 ? CELL : 0) : t) + (rnd() - 0.5) * 0.08, Z + (dz ? (dz > 0 ? CELL : 0) : t) + (rnd() - 0.5) * 0.08, 0.17 + rnd() * 0.07);
     }
     const deep = wet(x + 1, z) && wet(x - 1, z) && wet(x, z + 1) && wet(x, z - 1), r = rnd();
+    if (deep && !duck && r > 0.5) { duck = [X + 0.25, WATER_Y - 0.03, Z + 0.25]; g.at(...duck, { s: 2.6 }, () => rubberDuck(g, 0, 0, 0, rnd() * 6)); continue; }
     if (deep && r < 0.3) {
       const px = X + 0.25, pz = Z + 0.25, a = rnd() * 6;
-      g.paint('#5fa860'); const c = g.vert(px, WATER_Y + 0.012, pz, 0, 1, 0, 0, 0), v = [];
+      g.paint('#3fc46a'); const c = g.vert(px, WATER_Y + 0.012, pz, 0, 1, 0, 0, 0), v = [];
       for (let k = 0; k <= 9; k++) { const q = a + 0.35 + k / 9 * 5.6; v.push(g.vert(px + Math.cos(q) * 0.2, WATER_Y + 0.02, pz + Math.sin(q) * 0.2, 0, 1, 0, 0, 0)); }
       for (let k = 0; k < 9; k++) g.tri(c, v[k + 1], v[k]);
-      if (r < 0.12) { g.paint('#ffb3cf'); for (let k = 0; k < 6; k++) g.leaf(px, WATER_Y + 0.02, pz, Math.cos(k) * 0.4, 1, Math.sin(k) * 0.4, 0.13, () => k / 6); g.paint('#ffd86b'); g.ball(px, WATER_Y + 0.05, pz, 0.03, 0.03, 0.03, 6); }
+      if (r < 0.12) { g.paint('#ff7fc0'); for (let k = 0; k < 6; k++) g.leaf(px, WATER_Y + 0.02, pz, Math.cos(k) * 0.4, 1, Math.sin(k) * 0.4, 0.13, () => k / 6); g.paint('#ffd86b'); g.ball(px, WATER_Y + 0.05, pz, 0.03, 0.03, 0.03, 6); }
     } else if (!deep && r < 0.35) for (let k = 0; k < 5; k++) {
       const px = X + 0.1 + rnd() * 0.3, pz = Z + 0.1 + rnd() * 0.3, h = 0.6 + rnd() * 0.5;
-      g.paint('#6fa85a', LAYER.FLAT, 0.04); g.tube([[px, 0, pz], [px + 0.03, h * 0.6, pz], [px + 0.08, h, pz + 0.03]], [0.016, 0.012, 0.004], 4);
-      if (k < 2) { g.paint('#8a5a3a', LAYER.FLAT, 0.04); g.tube([[px, h * 0.8, pz + 0.02], [px + 0.02, h * 1.05, pz + 0.02]], 0.03, 6); }
+      g.paint('#4fc46a', LAYER.FLAT, 0.04); g.tube([[px, 0, pz], [px + 0.03, h * 0.6, pz], [px + 0.08, h, pz + 0.03]], [0.016, 0.012, 0.004], 4);
+      if (k < 2) { g.paint(LOUD.orange, LAYER.FLAT, 0.04); g.tube([[px, h * 0.8, pz + 0.02], [px + 0.02, h * 1.05, pz + 0.02]], 0.03, 6); }
     }
   }
   return water.build();
@@ -143,7 +146,7 @@ export function buildPond(g, level, rnd) {
  */
 export function buildFence(g, level, rnd) {
   const { struct } = level, is = (x, z) => x >= 0 && z >= 0 && x < N && z < N && struct[x + z * N] === S.FENCE;
-  const wood = ['#94735b', '#8a6a55', '#9c7a60', '#8f7159'], gate = gatePlace(level), gone = (x, z) => gate && Math.hypot((x + 0.5) * CELL - gate.x, (z + 0.5) * CELL - gate.z) < 1.3;
+  const wood = ['#d9cdf5', '#cdbff0', '#e2d8f8', '#d3c6f2'], gate = gatePlace(level), gone = (x, z) => gate && Math.hypot((x + 0.5) * CELL - gate.x, (z + 0.5) * CELL - gate.z) < 1.3;
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!is(x, z)) continue;
     const alongX = is(x - 1, z) || is(x + 1, z), alongZ = is(x, z - 1) || is(x, z + 1), X = (x + 0.5) * CELL, Z = (z + 0.5) * CELL;
@@ -151,8 +154,8 @@ export function buildFence(g, level, rnd) {
     if (gone(x, z)) continue;
     const corner = alongX && alongZ || !(alongX || alongZ);
     if (corner || (x + z) % 5 === 0) {
-      g.paint('#765844', LAYER.GRAIN); g.box(X + ox, 0, Z + oz, 0.17, FENCE_H + 0.12, 0.17, 0, 'bt');
-      g.paint('#e0b080'); g.box(X + ox, FENCE_H + 0.1, Z + oz, 0.23, 0.06, 0.23, 0); g.ball(X + ox, FENCE_H + 0.2, Z + oz, 0.07, 0.07, 0.07, 8);
+      g.paint('#a48fe0'); g.box(X + ox, 0, Z + oz, 0.17, FENCE_H + 0.12, 0.17, 0, 'bt');
+      g.paint(LOUD.pink); g.box(X + ox, FENCE_H + 0.1, Z + oz, 0.23, 0.06, 0.23, 0); g.ball(X + ox, FENCE_H + 0.2, Z + oz, 0.07, 0.07, 0.07, 8);
     }
     for (const dir of [alongX && 'x', alongZ && 'z']) if (dir) {
       const inner = dir === 'x' ? oz || 0.01 : ox || 0.01, s = Math.sign(inner), open = Math.abs(inner) < 0.1, along = dir === 'x' ? x : z;
@@ -172,7 +175,7 @@ export function buildFence(g, level, rnd) {
         let len = 1;
         while ((along + len) % run && next(along + len)) len++;
         const flip = (dir === 'x') === (s > 0) ? 1 : -1;
-        g.paint('#765844', LAYER.GRAIN); if (first) for (const y of [0.42, 1.45]) g.box(flip * (len - 1) * CELL / 2, y, 0.06, len * CELL, 0.1, 0.045, 0, open ? '' : 'f');
+        g.paint('#a48fe0'); if (first) for (const y of [0.42, 1.45]) g.box(flip * (len - 1) * CELL / 2, y, 0.06, len * CELL, 0.1, 0.045, 0, open ? '' : 'f');
       });
     }
   }
@@ -187,31 +190,20 @@ function gatePlace(level) {
 }
 function buildGate(g, p) {
   g.at(p.x + p.nx * 0.05, 0, p.z + p.nz * 0.05, { ry: Math.atan2(p.nx, p.nz) }, () => {       // local +z = into the yard
-    g.paint('#8f8797', LAYER.BRICK);
     for (const s of [-1, 1]) {
-      g.paint('#a98f86', LAYER.BRICK); g.box(s * 1.35, 0, 0, 0.42, 2.45, 0.42, 0.03, 'bt');
-      g.paint('#e6cfae'); g.box(s * 1.35, 2.43, 0, 0.54, 0.1, 0.54, 0.02); g.ball(s * 1.35, 2.66, 0, 0.16, 0.16, 0.16, 12);
+      g.paint(LOUD.violet); g.box(s * 1.35, 0, -0.2, 0.42, 2.45, 0.42, 0.03, 'bt');          // set back, or it would fill the picture when Tung Tung starts with his back to it
+      g.paint(WHITE); g.box(s * 1.35, 2.43, -0.2, 0.54, 0.1, 0.54, 0.02);
+      for (let i = 0; i < 5; i++) { const x = s * (0.12 + i * 0.235), h = 1.9 + Math.cos((0.12 + i * 0.235) * 1.2) * 0.32; g.paint(i % 2 ? '#ff5a9e' : LOUD.pink); g.box(x, 0.08, 0, 0.225, h, 0.05, 0.012); }
+      g.paint(WHITE); for (const y of [0.4, 1.5]) g.box(s * 0.59, y, 0.04, 1.12, 0.12, 0.04, 0.01); g.paint(LOUD.yellow); g.ball(s * 0.12, 1.05, 0.07, 0.06, 0.06, 0.06, 8);
     }
-    for (const s of [-1, 1]) for (let i = 0; i < 5; i++) {
-      const x = s * (0.12 + i * 0.235), h = 1.9 + Math.cos((0.12 + i * 0.235) * 1.2) * 0.32;
-      g.paint(i % 2 ? '#2f7d78' : '#37908a', LAYER.GRAIN); g.box(x, 0.08, 0, 0.225, h, 0.05, 0.012);
+    for (let i = 0; i <= 12; i++) {               // balloons, left over from a party for whoever comes through here
+      const a = i / 12 * Math.PI, k = i % 3 - 1, r = 0.19 + (i * 7 % 4) * 0.018; g.paint(BULBS[(i * 2) % BULBS.length]); g.ball(Math.cos(a) * (1.34 + k * 0.05), 2.72 + Math.sin(a) * 0.72, k * 0.09 - 0.2, r, r * 1.12, r, 12);
     }
-    g.paint('#235e5c', LAYER.GRAIN); for (const s of [-1, 1]) for (const y of [0.4, 1.5]) g.box(s * 0.59, y, 0.04, 1.12, 0.12, 0.04, 0.01);
-    g.paint('#e8a93a'); for (const s of [-1, 1]) g.ball(s * 0.12, 1.05, 0.07, 0.045, 0.045, 0.045, 8);
-    const arch = []; for (let i = 0; i <= 12; i++) { const a = i / 12 * Math.PI; arch.push([Math.cos(a) * 1.35, 2.55 + Math.sin(a) * 0.62, 0]); }
-    g.paint('#c9923a'); g.tube(arch, 0.045, 7);
-    crescent(g, 0, 3.42, 0, 0.24);
   });
-}
-/** Gold crescent with a star, facing +-z. */
-export function crescent(g, x, y, z, r) {
-  const pts = [], rad = [];
-  for (let i = 0; i <= 14; i++) { const a = -2.4 + i / 14 * 4.8 + Math.PI; pts.push([x + Math.cos(a) * r * 0.8, y + Math.sin(a) * r * 0.8, z]); rad.push(0.012 + 0.2 * r * Math.sin(i / 14 * Math.PI)); }
-  g.paint('#f0b840'); g.tube(pts, rad, 6); g.ball(x + r * 0.35, y, z, r * 0.2, r * 0.2, r * 0.12, 5);
 }
 
 /** Clipped hedges: displaced leafy faces that share their corner positions, so there are no gaps. */
-const LO = rgb('#2f6b3f'), HI = rgb('#74b556'), shade = f => LO.map((c, k) => c + (HI[k] - c) * f);
+const LO = rgb('#1a6e5c'), HI = rgb('#74dc55'), shade = f => LO.map((c, k) => c + (HI[k] - c) * f);
 const bump = (x, y, z) => Math.sin(x * 5.1 + y * 3.3) * 0.5 + Math.sin(z * 4.7 - y * 4.1 + x) * 0.5;
 function place(x, y, z, nx, ny, nz) {             // soften the rim, wobble the faces
   const k = bump(x, y, z) * 0.05 - (y > HEDGE_H - 0.01 && !ny ? 0.07 : 0) + 0.02;

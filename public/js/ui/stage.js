@@ -3,12 +3,14 @@ import { WORLD, fwd, rng } from '../shared/constants.js';
 import { overlaps, raycast } from '../shared/physics.js';
 
 const CAM_DIST = 4.7, CLEAR = [0.8, 1.4, 2, 2.6, 3.2, 3.8];      // metres from the camera towards Sahur that are checked for things in the way
+export const FRONT_ROW = 5;                // creatures in the first row of the lobby
 
 /** Samples yard positions and scores the view: house front and lit windows behind Sahur, nothing in the way. Deterministic. */
 export function findStage(level, world) {
   const rnd = rng(level.seed + 17), house = level.rooms.filter(r => r.kind !== 'shed');
   const hx = house.reduce((s, r) => s + r.x, 0) / house.length, hz = house.reduce((s, r) => s + r.z, 0) / house.length;
   const lights = [...level.windows, ...level.doors.filter(d => d.exterior)];
+  const posts = level.props.filter(p => p.type === 'lamp' || p.type === 'tree');
   let best = null;
   for (let i = 0; i < 700; i++) {
     const x = 3 + rnd() * (WORLD - 6), z = 3 + rnd() * (WORLD - 6), yaw = Math.atan2(-(hx - x), -(hz - z)) + (rnd() - 0.5) * 1.3;
@@ -27,15 +29,26 @@ export function findStage(level, world) {
       if (!raycast(world, cx, 1.5, cz, dx / Math.hypot(dx, dz), 0, dz / Math.hypot(dx, dz), Math.hypot(dx, dz) - 0.6)) score += 1.4;
     }
     for (const [sx, reach] of [[-0.25, CAM_DIST], [0.25, CAM_DIST]]) if (raycast(world, cx, 1.2, cz, (fx - fz * sx) / 1.031, 0, (fz + fx * sx) / 1.031, reach)) score -= 3;
+    for (const p of posts) {                                         // no lamp post in front of the stars
+      const dx = p.x - cx, dz = p.z - cz, ahead = dx * fx + dz * fz;
+      if (ahead > 0 && ahead < CAM_DIST + 0.4 && Math.abs(dx * fz - dz * fx) < 0.3 + ahead * 0.35) score -= 4;
+    }
     if (!best || score > best.score) best = { score, x, z, yaw, cx, cz };
   }
   best ??= { x: level.seekerSpawn.x, z: level.seekerSpawn.z, yaw: level.seekerSpawn.yaw, cx: level.seekerSpawn.x - fwd(level.seekerSpawn.yaw)[0] * 4, cz: level.seekerSpawn.z - fwd(level.seekerSpawn.yaw)[1] * 4 };
   return { sahur: { x: best.x, z: best.z, yaw: best.yaw + Math.PI }, view: best.yaw, camera: { x: best.cx, y: 1.45, z: best.cz } };
 }
 
-/** Where kid i of n stands: a shallow arc in front of Sahur, facing the camera. */
+/** Where creature i of n stands, facing the camera: up to five in a row in front of Sahur, number 0 in the middle, the others in the gaps behind them. */
 export function lineUp(stage, i, n) {
-  const [fx, fz] = fwd(stage.view), rx = -fz, rz = fx, side = (i - (n - 1) / 2) * Math.min(0.7, 3.2 / n), ahead = 1.15 - side * side * 0.12;
+  const front = Math.min(n, FRONT_ROW), j = i - front, turn = k => (k % 2 ? 1 : -1) * Math.ceil(k / 2);
+  return place(stage, j < 0 ? turn(i) * 0.72 + (front % 2 ? 0 : -0.36) : [1.08, -1.08, 1.8, -1.8, 0.36][j % 5], j < 0 ? 1.3 : 0.6);
+}
+/** Where the creature picked on the title stands: at Sahur's side, away from the menu, or, on small upright phones, under the logo. */
+export const beside = (stage, narrow, small = false) => (small ? place(stage, -1.3, 0.7) : place(stage, narrow ? 0.62 : 0.95, narrow ? 0.75 : 0.7));
+
+function place(stage, side, forward) {
+  const [fx, fz] = fwd(stage.view), rx = -fz, rz = fx, ahead = forward - side * side * 0.08;
   const x = stage.sahur.x + rx * side - fx * ahead, z = stage.sahur.z + rz * side - fz * ahead;
   return { x, z, yaw: Math.atan2(-(stage.camera.x - x), -(stage.camera.z - z)) };
 }

@@ -10,8 +10,11 @@ Tuning and catalogues: `public/js/shared/constants.js` (READ IT FIRST; change on
 ## Game
 
 - 2-10 players (humans + AI bots). One is the SEEKER: Tung Tung Tung Sahur, a tall, slim, polished log with a big
-  smooth human face (wide staring eyes, long nose, knowing smile), thin arms and legs, human hands, big bare feet and a plain wooden bat. The rest are HIDERS: small, chunky, colourful night-shirt kids. Setting: pre-dawn (sahur time), moonlit
-  yard, warm lamp-lit house. Spooky-funny, never gory.
+  smooth human face (wide staring eyes, long nose, knowing smile), thin arms and legs, human hands, big bare feet and a plain wooden bat.
+  The rest are HIDERS: ten original "brainrot" creatures, half animal, half household object, one per
+  colour index (`shared/critters-data.js`). Setting: an ordinary suburban house having a fever dream: loud colours, magenta-to-turquoise night
+  sky, hiding places with googly eyes. Dead serious about nonsense, never gory. No folklore, religion or national costume; no known brainrot
+  character besides Tung Tung.
 - Phases: `lobby -> hiding -> seeking -> results -> (hiding ... next round) -> lobby` after the last round.
   - hiding (default 25 s): seeker is frozen at `level.seekerSpawn` with a blindfold overlay; hiders run and hide.
   - seeking (default 180 s): seeker hunts. Last 30 s = FINAL: seeker 12% faster, all free hiders pinged every 10 s.
@@ -168,7 +171,7 @@ Session (EventTarget-like .on(type, fn) -> off):
 ```
 buildWorld(THREE, level, quality) -> { group, update(dt, t, { doors: bool[], camera, focus }), doorPulse(id), spotShake(id, strong), spotOpen(id, bool), dispose(), lightGrid, sky }
 applyLightGrid(material, lightGrid)      // lighting.js: injects baked light into any Lambert/Standard material via onBeforeCompile
-createSeeker(THREE, { lightGrid }) / createHider(THREE, { color, name, lightGrid }) -> Character {
+createSeeker(THREE, { lightGrid }) in characters.js / createHider(THREE, { color, name, lightGrid }) in critters.js -> Character {
   group, update(dt, pose), dispose() }
   pose = { x,y,z,yaw,pitch, speed, crouch, air, sprint, swingT (ms since swing start or -1), caughtT (ms since caught or -1), stun, taunt, blindfold, call (ms since call or -1), alpha, t }
 createFx(THREE, scene, { lightGrid }) -> { hit(x,y,z), dust(x,y,z), ping(x,z,color,radius), callWave(x,z,radius), leaves(x,y,z), splash(x,z), reveal(id, x,y,z, ms), clock(id,x,z,ringing), removeClock(id), update(dt,t,camera), dispose() }

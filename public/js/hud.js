@@ -1,10 +1,12 @@
 // In-game overlay. The game hands over a plain view model once per frame; the DOM is only touched when a value changes.
-import { h, ICONS, SAHUR_FACE, kidFace } from './ui/icons.js';
+import { h, ICONS } from './ui/icons.js';
+import { TUNG_FACE, TUNG_PEEK } from './ui/portraits.js';
+import { creatureFace, creatureName, loud } from './ui/faces.js';
 import { ROLE_TEXT, REASON_TEXT, keyName } from './ui/copy.js';
-import { PLAYER_COLORS, clamp } from './shared/constants.js';
+import { clamp } from './shared/constants.js';
 
 const clockText = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-const PHASE_LABEL = { hiding: { hider: 'Find a hiding place', seeker: 'No peeking', none: 'The kids are hiding' }, seeking: { hider: 'Sahur is hunting', seeker: 'Hunt them down', none: 'Sahur is hunting' }, results: { hider: 'The night is over', seeker: 'The night is over', none: 'The night is over' } };
+const PHASE_LABEL = { hiding: { hider: 'Find a *hiding place*', seeker: 'No peeking', none: 'Everybody is hiding' }, seeking: { hider: 'Tung Tung is *hunting*', seeker: '*Hunt* them down', none: 'Tung Tung is *hunting*' }, results: { hider: 'Round over', seeker: 'Round over', none: 'Round over' } };
 const PING_ICON = { slam: 'slam', step: 'foot', land: 'foot', cough: 'ear', taunt: 'taunt', decoy: 'clock', rustle: 'ear', hammer: 'hammer', ping: 'eye', reveal: 'eye', call: 'call' };
 
 export class Hud {
@@ -45,7 +47,7 @@ export class Hud {
       e.markers = h('div.markers'),
       e.abilities = h('div.abilities'),
       e.callout = h('div.callout', { hidden: true },
-        e.callTitle = h('strong'), e.beatRow = h('div.beats', {}, ...(e.beats = [h('i'), h('i'), h('i')])),
+        e.callTitle = h('strong'), e.beatRow = h('div.beats', {}, ...(e.beats = [1, 2, 3].map(() => h('i', {}, 'Tung')))),
         h('div.go', {}, e.callGo = h('button.plank.coral', { type: 'button', tabIndex: -1, onpointerdown: ev => { ev.preventDefault(); this.on.press(this.calloutPress); } }), h('div.fuse', {}, e.fuse = h('i')))),
       e.spectate = h('div.spectate', { hidden: true },
         e.endRound = h('button.plank.small', { type: 'button', tabIndex: -1, hidden: true, onclick: () => this.on.press('skip') }, 'End round', h('kbd', {}, 'Enter')),
@@ -61,6 +63,8 @@ export class Hud {
   /** Run fn only when value differs from the last call with this key. */
   when(key, value, fn) { if (this.last.get(key) !== value) { this.last.set(key, value); fn(value); } }
   text(el, key, value) { this.when(key, value, v => { el.textContent = v; }); }
+  /** Like text, with the word between stars in yellow. */
+  loud(el, key, value) { this.when(key, value, v => { el.replaceChildren(...loud(v)); }); }
   show(el, key, on) { this.when(key, !!on, v => { el.hidden = !v; }); }
   bar(el, key, k) { this.when(key, Math.round(clamp(k, 0, 1) * 200), v => { el.style.transform = `scaleX(${v / 200})`; }); }
 
@@ -82,14 +86,14 @@ export class Hud {
     this.text(e.time, 'time', m.timed ? clockText(m.left) : '');
     this.bar(e.slitbar, 'slit', m.timed ? m.left / m.total : 0);
     this.when('final', m.final, v => e.log.classList.toggle('final', v));
-    this.text(e.label, 'label', m.caught ? 'You were caught' : m.inSpot ? 'Hidden. Stay quiet' : PHASE_LABEL[m.phase]?.[role] ?? '');
+    this.loud(e.label, 'label', m.caught ? 'You got *cooked*' : m.inSpot ? '*Hidden.* Stay quiet' : PHASE_LABEL[m.phase]?.[role] ?? '');
     this.when('role', `${role}${m.me.color}${m.round}/${m.rounds}${m.score}${m.caught}`, () => {
-      const lines = [role === 'seeker' ? 'You are Sahur' : role === 'hider' && !m.caught ? 'You are hiding' : 'You are watching', `Round ${m.round} of ${m.rounds}, ${m.score} ${m.score === 1 ? 'point' : 'points'}`];
-      e.role.replaceChildren(h('b', { svg: role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[m.me.color]) }), h('span', {}, lines[0], h('small', {}, lines[1])));
+      const lines = [role === 'seeker' ? 'Tung Tung' : role === 'hider' ? creatureName(m.me.color) : 'You are watching', `Round ${m.round} of ${m.rounds}, ${m.score} aura`];
+      e.role.replaceChildren(h('b', { svg: role === 'seeker' ? TUNG_FACE : creatureFace(m.me.color) }), h('span', {}, lines[0], h('small', {}, lines[1])));
     });
     this.when('kids', m.kids.map(k => `${k.color}${k.caught}`).join(), () => {
       e.kids.setAttribute('aria-label', `${m.kids.filter(k => !k.caught).length} of ${m.kids.length} hiders left`);
-      e.kids.replaceChildren(...m.kids.map(k => h(k.caught ? 'span.out' : 'span', { svg: kidFace(PLAYER_COLORS[k.color]), title: k.name })));
+      e.kids.replaceChildren(...m.kids.map(k => h(k.caught ? 'span.out' : 'span', { svg: creatureFace(k.color), title: k.name })));
     });
     this.text(e.net, 'netText', m.net ?? ''); this.show(e.net, 'net', m.net);
 
@@ -125,7 +129,7 @@ export class Hud {
     el.addEventListener('pointerdown', ev => { ev.preventDefault(); if (ev.pointerType === 'touch') this.on.finger(ev); if (hold) this.on.hold(ev.pointerId, hold); else if (press) this.on.press(press); });
   }
 
-  /** Sahur's charge meter: null | { charge 0..1, ready, active } */
+  /** Tung Tung's charge meter: null | { charge 0..1, ready, active } */
   updateSlam(s) {
     const e = this.el;
     this.show(e.slam, 'slam', s);
@@ -148,7 +152,7 @@ export class Hud {
   /** Free hiding places close by: [{ x, y (px), size, alpha }]; the elements are reused. size and alpha fall with distance. */
   updateMarkers(list) {
     const box = this.el.markers;
-    while (box.children.length < list.length) box.append(h('div.marker', { svg: ICONS.hide }));
+    while (box.children.length < list.length) box.append(h('div.marker', { svg: ICONS.eyes }));
     [...box.children].forEach((el, i) => {
       const m = list[i];
       el.hidden = !m;
@@ -193,7 +197,7 @@ export class Hud {
     this.calloutPress = c.press;
     this.when('calloutText', `${c.title}|${c.button}|${c.open}`, () => {
       e.callout.className = `callout ${c.kind}${c.open ? '' : ' wait'}`;
-      e.callTitle.textContent = c.title;
+      e.callTitle.replaceChildren(...loud(c.title));
       e.callGo.textContent = c.button;
     });
     this.show(e.beatRow, 'beatRow', c.beat !== null);
@@ -208,8 +212,8 @@ export class Hud {
     if (seconds === null) return;
     this.when('blindBuilt', this.touch, touch => {
       e.count = h('strong');
-      e.blindfold.innerHTML = SAHUR_FACE;
-      e.blindfold.append(h('h2', {}, 'You are Sahur. Count down!'), e.count, h('p', {}, 'No peeking. The kids are hiding.'), keyList('seeker', touch, 'brief'));
+      e.blindfold.innerHTML = TUNG_PEEK;
+      e.blindfold.append(h('h2', {}, ...loud(ROLE_TEXT.seeker.title)), e.count, h('p', {}, 'No peeking! Everybody is hiding.'), keyList('seeker', touch, 'brief'));
       this.last.delete('count');
     });
     this.text(e.count, 'count', String(seconds));
@@ -217,7 +221,7 @@ export class Hud {
 
   /** list: [{ id, angle (0 = ahead, clockwise), kind, color, alpha }] drawn on an ellipse around the screen centre */
   updatePointers(list) {
-    const seen = new Set(), { w: W, h: H } = this, rx = Math.min(W * 0.4, W / 2 - 40), ry = Math.min(H * 0.33, H / 2 - 110);
+    const seen = new Set(), { w: W, h: H } = this, rx = Math.min(W * 0.4, W / 2 - (this.touch && W > H ? 245 : 40)), ry = Math.min(H * 0.33, H / 2 - 110);
     for (const p of list) {
       seen.add(p.id);
       let el = this.pointers.get(p.id);
@@ -233,7 +237,7 @@ export class Hud {
     const e = this.el;
     if (delay) { clearTimeout(this.bannerTimer); e.banner.replaceChildren(); this.bannerTimer = setTimeout(() => this.banner(title, detail, { alarm, ms }), delay); return; }
     e.banner.classList.toggle('alarm', alarm);
-    e.banner.replaceChildren(h('div', {}, title, detail && h('small', {}, detail)));
+    e.banner.replaceChildren(h('div', {}, ...loud(title), detail && h('small', {}, detail)));
     clearTimeout(this.bannerTimer);
     this.bannerTimer = setTimeout(() => e.banner.replaceChildren(), ms);
   }
@@ -249,9 +253,9 @@ export class Hud {
 
   roleCard(role, color) {
     const e = this.el, T = ROLE_TEXT[role];
-    e.card.className = 'rolecard mat';
-    e.card.innerHTML = role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[color]);
-    e.card.append(h('h2', {}, T.title), h('p', {}, T.goal), keyList(role, this.touch, 'brief'));
+    e.card.className = `rolecard mat ${role}`;
+    e.card.innerHTML = role === 'seeker' ? TUNG_FACE : creatureFace(color);
+    e.card.append(h('h2', {}, ...loud(T.title)), h('p', {}, ...loud(T.goal)), keyList(role, this.touch, 'brief'));
     e.card.hidden = false;
     clearTimeout(this.cardTimer);
     this.cardTimer = setTimeout(() => this.hideCard(), 9000);
@@ -276,14 +280,14 @@ export class Hud {
     this.when('boarding', !!m, v => this.root.classList.toggle('boarding', v));
     if (!m) return;
     this.when('boardBody', JSON.stringify([m.results, m.rows, m.selfId, m.caught, m.skip, m.away]), () => {
-      const r = m.results, [title, why] = !r ? ['Tonight so far', ''] : m.away ? [REASON_TEXT[r.reason][0], 'You were away too long, so the round went on without you.'] : REASON_TEXT[r.reason], face = p => (p.role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[p.color]));
+      const r = m.results, [title, why] = !r ? ['Aura *so far*', ''] : m.away ? [REASON_TEXT[r.reason][0], 'You were away too long, so the round went on without you.'] : REASON_TEXT[r.reason], face = p => (p.role === 'seeker' ? TUNG_FACE : creatureFace(p.color));
       if (r) card.hidden = true;
-      const winners = m.rows.slice(0, 3), podium = r?.final && winners.length > 1 && h('div.podium', {}, winners.map((p, i) => h(`div.p${i + 1}`, {}, h('span', { svg: kidFace(PLAYER_COLORS[p.color]) }), h('b', {}, p.name), h('i', {}, String(i + 1)))));
+      const winners = m.rows.slice(0, 3), podium = r?.final && winners.length > 1 && h('div.podium', {}, winners.map((p, i) => h(`div.p${i + 1}`, {}, h('span', { svg: face(p) }), h('b', {}, p.name), h('i', {}, i ? String(i + 1) : 'The W'))));
       board.replaceChildren(...[
-        h('h2', {}, r?.final && m.rows.length ? `${m.rows[0].name} wins the match` : title), h('p', {}, r?.final ? `${title}. ${why}` : why), podium,
-        h('table', {}, h('thead', {}, h('tr', {}, ...['Player', 'Tonight', 'Total'].map(c => h('th', { scope: 'col' }, c)))),
+        h('h2', {}, ...(r?.final && m.rows.length ? [m.rows[0].name, ' takes ', h('b.hot', {}, 'the\u00a0W')] : loud(title))), h('p', {}, ...(r?.final ? loud(`${title}. ${why}`) : [why])), podium,
+        h('table', {}, h('thead', {}, h('tr', {}, ...['Brainrot', 'Round', 'Aura'].map(c => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, m.rows.map(p => h(p.id === m.selfId ? 'tr.me' : 'tr', {},
-            h('td', {}, h('span', {}, h('i', { svg: face(p) }), h('b', {}, p.name), h('small', {}, note(p, m.caught)))), h('td', {}, `+${p.roundScore}`), h('td', {}, String(p.score)))))),
+            h('td', {}, h('span', {}, h('i', { svg: face(p) }), h('b', {}, p.name), h(`small${p.role === 'hider' ? (p.status === 'caught' ? '.cooked' : '.raw') : ''}`, {}, note(p, m.caught)))), h('td', {}, `+${p.roundScore}`), h('td', {}, String(p.score)))))),
         r && h('div.foot', {}, this.el.boardFoot = h('p'), m.skip && h('button.plank.small', { type: 'button', onclick: () => this.on.press('skip') }, m.skip, !this.touch && h('kbd', {}, 'Enter'))),
       ].filter(Boolean));
       this.last.delete('boardFoot');
@@ -292,7 +296,7 @@ export class Hud {
   }
 }
 
-const note = (p, caught) => (p.role === 'seeker' ? `Sahur, caught ${caught}` : p.role === 'none' ? 'Watching' : p.status === 'caught' ? 'Caught' : 'Still free');
+const note = (p, caught) => (p.role === 'seeker' ? `Chef, cooked ${caught}` : p.role === 'none' ? 'Watching' : p.status === 'caught' ? 'Cooked' : 'Still not cooked');
 
 /** set: 'brief' = the three lines of the role screens, 'keys' = everything. A fourth entry is the wording for touch screens. */
 export function keyList(role, touch, set = 'keys') {

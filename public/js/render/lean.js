@@ -32,8 +32,16 @@ vec3 light(vec4 rad, vec4 shape, vec3 n, vec3 lit) {
   return ((AMB0 + AMB1 * 1.9139 * n.y) * (0.26 + 0.74 * rad.a) + rad.rgb * (wrap * 0.31831)) * shade + MOONLIGHT * (lit.x * clamp(rad.a * 3.3333 - 1.5, 0.0, 1.0) * (0.6 + 0.4 * shade));
 }`;
 
+/** Studio reflections for glossy things: a window high up on the left, a small light on the right, and a rim in the colours of the sky. v = normal in view space. */
+export const SHINE = `
+vec3 shine(vec3 v) {
+  float rim = 1.0 - clamp(v.z, 0.0, 1.0);
+  return vec3(0.9 * smoothstep(0.962, 0.982, dot(v, vec3(-0.43, 0.6, 0.675))) + 0.12 * smoothstep(0.5, 1.0, dot(v, vec3(-0.43, 0.6, 0.675))) + 0.28 * smoothstep(0.975, 0.988, dot(v, vec3(0.56, 0.12, 0.82))))
+    + mix(vec3(0.25, 0.95, 1.0), vec3(1.0, 0.35, 0.85), smoothstep(-0.5, 0.5, v.x)) * (rim * rim * rim * 0.75);
+}`;
 // SURF = made with Geo (texture array, wind, damage tags); otherwise a character or a thing. OPEN = above the light grid, moon and sky only.
-// RIM = a warm line of light along one edge (a character with a map). PLAIN = colour as it is. GRASS and PLAIN are finished per vertex. BONES = one mesh of rigid parts, each with its own matrix.
+// RIM = a warm line of light along one edge (a character with a map). GLOSS = shine() on top, as much as the attribute aGloss says.
+// PLAIN = colour as it is. GRASS and PLAIN are finished per vertex. BONES = one mesh of rigid parts, each with its own matrix.
 const VERT = `
 varying float vFog;
 #ifndef FLAT_COLOR
@@ -44,6 +52,9 @@ varying float vFog;
   #endif
 #endif
 varying vec3 vTint;
+#ifdef GLOSS
+  attribute float aGloss; varying vec4 vGloss;
+#endif
 #ifdef SURF
   attribute vec4 aSurf; attribute float aTag;
   uniform float uTime; uniform highp sampler2D uDamage;
@@ -98,6 +109,9 @@ void main() {
   vec4 eye = viewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * eye;
   n = normalize(n);
+#ifdef GLOSS
+  vGloss = vec4(mat3(viewMatrix) * n, aGloss);
+#endif
   vec3 lit = vec3(max(dot(n, TO_MOON), 0.0), p.y * 0.9, 1.0 - 0.75 * smoothstep(3.0, 5.5, p.y));
   vec2 grid = (p.xz + n.xz * ${OFFSET.toFixed(2)}) * ${(1 / WORLD).toFixed(5)};
   #ifdef GROUND
@@ -131,6 +145,9 @@ void main() {
 const FRAG = `
 varying float vFog; varying vec3 vTint;
 uniform float opacity;
+#ifdef GLOSS
+  varying vec4 vGloss;
+#endif
 #ifndef FLAT_COLOR
   uniform vec3 diffuse, emissive;
   uniform mediump sampler2D uLgRadiance, uLgShape;
@@ -163,6 +180,9 @@ void main() {
       c *= sum;
     #else
       c = c * diffuse * sum + emissive;
+      #ifdef GLOSS
+        c += shine(normalize(vGloss.xyz)) * (vGloss.w * min(1.0, 0.85 / max(sum.g, 0.01))) * sum;
+      #endif
       #ifdef USE_MAP
         c *= texture(map, vSurf.xy).rgb;
         #ifdef RIM
@@ -178,7 +198,7 @@ void main() {
 
 let head = null;
 /** What every lean shader may use: AMB0, AMB1, MOONLIGHT, TO_MOON, FOG, FOG_K, SKY_GLOW, tone() and light(). */
-export const leanHead = () => (head ??= `${constants()}\n${TONE}\n${LIGHT}\n`);
+export const leanHead = () => (head ??= `${constants()}\n${TONE}\n${LIGHT}\n${SHINE}\n`);
 /**
  * Gives a built-in material the lean shaders; lightGrid.lean() is this function, so applyLightGrid does it by itself.
  * defines: any of SURF, GRASS, GROUND, OPEN, PLAIN, BONES, RIM (see above); uniforms: { uSurf, uTime, uDamage, uBones } as far as they are used.

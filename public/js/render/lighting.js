@@ -4,6 +4,7 @@
 //   shape texture (8 bit):         rgb = dominant light direction * coherence, a = contact shade near walls and props
 import * as THREE from '../../vendor/three.module.min.js';
 import { GRID, WORLD, STRUCT, PROPS, clamp } from '../shared/constants.js';
+import { NIGHT } from './world-look.js';
 
 export const LIGHT_GRID = 160;
 const N = LIGHT_GRID, TEXEL = WORLD / N, PER = N / GRID;
@@ -12,8 +13,8 @@ const SLICE_MS = 3, ROUNDS = 6;    // time per frame for a rebake; it then fades
 const PASS = { [STRUCT.OPEN]: 1, [STRUCT.WALL]: 0, [STRUCT.WINDOW]: 0.85, [STRUCT.DOOR]: 0.6, [STRUCT.FENCE]: 0, [STRUCT.HEDGE]: 0.55 };
 
 export const MOON_DIR = new THREE.Vector3(-0.5, 0.72, 0.48).normalize();       // towards the moon
-export const DAWN_DIR = new THREE.Vector3(0.62, 0, -0.78).normalize();          // where the sun is about to rise
-export const NIGHT = { fog: '#2b3a63', fogDensity: 0.0085, hemiSky: '#8fb0ff', hemiGround: '#3c4a52', hemi: 1.55, moon: '#c6d4ff', moonPower: 2.3, exposure: 1.12 };
+export const MAGENTA_DIR = new THREE.Vector3(0.62, 0, -0.78).normalize();          // the magenta side of the sky
+export { NIGHT };
 
 const INTACT = { gone: () => false, roofGone: () => false, propGone: () => false };
 

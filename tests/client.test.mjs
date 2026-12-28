@@ -6,7 +6,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { History } from '../public/js/ui/history.js';
-import { findStage, lineUp } from '../public/js/ui/stage.js';
+import { findStage, lineUp, beside } from '../public/js/ui/stage.js';
+import { pieces } from '../public/js/ui/captions.js';
+import { CRITTERS } from '../public/js/shared/critters-data.js';
 import { Coach } from '../public/js/ui/coach.js';
 import { Governor, Pacer, SCALES, guessQuality, pixelRatio } from '../public/js/ui/quality.js';
 import { assist } from '../public/js/ui/aim.js';
@@ -65,6 +67,17 @@ test('the stage is free, outdoors, in sight of the camera and the same every tim
     for (let k = 0.8; k < d - 0.8; k += 0.3) assert.equal(overlaps(world, s.camera.x + dx / d * k, 0, s.camera.z + dz / d * k, 0.3, 2), null, `seed ${seed}: something stands in front of Sahur`);
     const spots = Array.from({ length: 10 }, (_, i) => lineUp(s, i, 10));
     for (let i = 1; i < 10; i++) assert.ok(Math.hypot(spots[i].x - spots[i - 1].x, spots[i].z - spots[i - 1].z) > 0.3);
+    for (let i = 0; i < 10; i++) for (let j = 0; j < i; j++) assert.ok(Math.hypot(spots[i].x - spots[j].x, spots[i].z - spots[j].z) > 0.3, `${i} stands in ${j}`);
+    for (const narrow of [true, false]) { const b = beside(s, narrow); assert.ok(Math.hypot(b.x - s.sahur.x, b.z - s.sahur.z) > 0.6); }
+  }
+});
+
+test('captions: every line of the narrator in pieces of at most three words, nothing lost', () => {
+  assert.deepEqual(pieces('Pronto? Nessuno risponde. Tragedia!'), ['Pronto?', 'Nessuno risponde.', 'Tragedia!']);
+  for (const { line } of CRITTERS) {
+    const list = pieces(line), bare = text => text.replace(/[^\p{L}]/gu, '');
+    assert.equal(bare(list.join('')), bare(line));
+    for (const piece of list) assert.ok(piece.split(' ').length <= 3 && piece.length <= 24, piece);
   }
 });
 
@@ -364,13 +377,13 @@ test('caught in practice one may end the round', () => {
   assert.equal(S.phase, PHASE.SEEKING);
 });
 
-test('kids knocked down by the slam are pointed at while they lie there, the fence says that it holds', () => {
+test('brainrots knocked down by the slam are pointed at while they lie there, the fence says that it holds', () => {
   const { game, me, S, calls, did } = clientGame('seeker', { slam: { by: 'me', x: 20, z: 20, at: 900 } });
   S.players.push({ id: 'kid', role: 'hider', status: 'alive', x: 20, z: 26 });
   game.knocked = { n: 0, until: 5000 };
   game.event({ type: 'knock', target: 'kid', t: 1000 }, S, me, 1000);
   assert.deepEqual(game.pings.map(p => [p.x, p.z, p.until]), [[20, 26, 1000 + SLAM.stunMs]]);
-  assert.deepEqual(calls.at(-1), ['banner', 'One kid knocked down']);
+  assert.deepEqual(calls.at(-1), ['banner', '*1* knocked down']);
   game.actor = { x: 20, y: 0, z: 20 };
   game.event({ type: 'whiff', by: 'me' }, S, me, 1000);
   assert.equal(did('feed').length, 0, 'thin air');
@@ -384,7 +397,7 @@ test('kids knocked down by the slam are pointed at while they lie there, the fen
 test('whoever comes back to a round that went on alone is told so, once', () => {
   const { game, S, did } = clientGame('hider', {});
   for (const role of ['hider', 'hider', 'none', 'none']) game.noteAway(S, role);
-  assert.deepEqual(did('banner'), [['banner', 'You were away too long']]);
+  assert.deepEqual(did('banner'), [['banner', 'You were away *too long*']]);
   game.noteAway({ ...S, seed: 4 }, 'hider'); game.noteAway({ ...S, seed: 5 }, 'none');
   assert.equal(did('banner').length, 1, 'the end of a match is no absence');
 });
@@ -407,7 +420,7 @@ test('walking keeps its speed down to three frames a second', () => {
   for (const fps of [10, 5, 3]) assert.ok(Math.abs(speed(fps) - want) < 0.35, `${fps} frames: ${speed(fps)} m instead of ${want}`);
 });
 
-test('the lobby says who will be Sahur, and whether anybody else is there', () => {
+test('the lobby says who will be Tung Tung, and whether anybody else is there', () => {
   assert.match(lobbyHint({ solo: true, bot: false }), /take turns/);
   assert.match(lobbyHint({ solo: true, bot: true }), /hide in every round/);
   assert.notEqual(roundsText({ solo: true, bot: true }), roundsText({ solo: true, bot: false }));

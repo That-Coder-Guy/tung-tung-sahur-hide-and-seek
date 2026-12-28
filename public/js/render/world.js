@@ -19,7 +19,9 @@ import { buildProps } from './props.js';
 import { createBoards } from './world-boards.js';
 import { createSky } from './world-sky.js';
 import { leanMaterial } from './lean.js';
-import { createSeeker, createHider } from './characters.js';
+import { createSeeker } from './characters.js';
+import { createHider } from './critters.js';
+import { TRIM, SHED, WHITE, LOUD } from './world-look.js';
 
 const DOOR_OPEN = 1.6;         // radians
 const CHUNK = 10;              // metres per culled piece of the static world
@@ -75,7 +77,7 @@ function* build(level, quality) {
     water = buildPond(solid, level, rnd);
   });
   yield;
-  const props = buildProps(level, { g: solid, glow, halo, damage, material: mats.moving, leafy: mats.leaves, shadows: high });
+  const props = buildProps(level, { g: solid, glow, halo, damage, material: mats.moving, leafy: mats.leaves, shadows: high, lightGrid, time });
   group.add(props.group);
   yield;
 
@@ -119,7 +121,7 @@ function* build(level, quality) {
 
   for (let i = 0; i < (high ? 34 : 14); i++) {    // fireflies over the lawn
     const x = 1.5 + rnd() * (WORLD - 3), z = 1.5 + rnd() * (WORLD - 3);
-    if (survey.comp[Math.floor(x / CELL) + Math.floor(z / CELL) * level.size] < 0) halo(x, 0.5 + rnd() * 1.1, z, 0.13, [0.75, 0.95, 0.25], 0.7);
+    if (survey.comp[Math.floor(x / CELL) + Math.floor(z / CELL) * level.size] < 0) halo(x, 0.5 + rnd() * 1.1, z, 0.13, [[0.75, 0.95, 0.25], [1, 0.3, 0.75], [0.25, 0.9, 0.95]][i % 3], 0.7);
   }
   const halosMesh = buildHalos(halos, mats.halo);
   owned.push(halosMesh.geometry); group.add(halosMesh);
@@ -137,11 +139,11 @@ function* build(level, quality) {
   const inShed = piece => !!survey.buildings[survey.comp[piece.cells[0]]]?.shed;
   const debris = createDebris(mats.moving, { high, blocked: wallTest(level, damage), looks: {
     propType: p => level.props[p.prop].type,
-    wall: p => (inShed(p) ? [['#a4714d', '#80624c', '#b98d62'], 9, [], 0, 1] : [['#b8705a', '#a86350', '#c4826a', '#eadcc6', survey.paint.wall], 13, ['#efe3cf', paintOf(p.cells[0])], 5, 0.12]),
-    window: p => [[inShed(p) ? '#a4714d' : survey.paint.wall, '#f3e6cf', '#b8705a'], 8, ['#cfe4ff', '#a9d4ff', survey.paint.shutter], 11, 0.5],
-    door: p => [[level.doors[p.door].exterior ? survey.paint.door : '#cf925a', '#f3e6cf'], 10, ['#cf925a'], 3, 0.85],
-    hedge: () => [['#5a4232'], 3, ['#3d7444', '#4f8f4a', '#74b556'], 18, 1],
-    roof: p => [[inShed(p) ? '#77808f' : survey.paint.roof, '#8d6a52', '#a97c58'], 7, [inShed(p) ? '#8b6547' : '#fbeedb', inShed(p) ? '#77808f' : survey.paint.roof], 4, 0.5],
+    wall: p => (inShed(p) ? [[SHED.wall, SHED.post, '#ffb277'], 9, [], 0, 1] : [['#e2705a', '#cf5c55', '#f08a6a', '#f6e8f4', survey.paint.wall], 13, [WHITE, paintOf(p.cells[0])], 5, 0.12]),
+    window: p => [[inShed(p) ? SHED.wall : survey.paint.wall, TRIM, '#e2705a'], 8, ['#cfe4ff', '#a9d4ff', survey.paint.shutter], 11, 0.5],
+    door: p => [[level.doors[p.door].exterior ? survey.paint.door : LOUD.aqua, TRIM, LOUD.yellow], 10, [LOUD.yellow], 3, 0.85],
+    hedge: () => [['#8a4f74'], 3, ['#1f8a5c', '#3fae5a', '#6fd85a'], 18, 1],
+    roof: p => [[inShed(p) ? SHED.roof : survey.paint.roof, '#c98a70', '#e0a07a'], 7, [inShed(p) ? SHED.soffit : WHITE, inShed(p) ? SHED.roof : survey.paint.roof], 4, 0.5],
   } });
   group.add(debris.group);
   const boards = createBoards(level, survey, damage, mats.moving, debris, high);
@@ -222,7 +224,7 @@ function* build(level, quality) {
       if (waiting.length) spend(BUDGET_MS, () => { waiting.shift()(); return !waiting.length; });
       if (stale && !ruinJob) { ruinJob = rebuildRuins(); stale = false; }
       if (ruinJob && spend(BUDGET_MS, () => ruinJob.next().done)) ruinJob = null;
-      props.update(dt); boards.update(dt, building); doors.update(dt, open, boards.holds); debris.update(dt); lightGrid.update();
+      props.update(dt, focus ?? camera?.position); boards.update(dt, building); doors.update(dt, open, boards.holds); debris.update(dt); lightGrid.update();
       if (relight > 0 && (relight -= dt) <= 0) { rebake(false); untrimmed = [...chunks]; }       // once things have settled
       if (untrimmed.length) trim(untrimmed.pop());
       // A roof is lifted off only while someone looks down into its building. It keeps casting its shadow.
@@ -239,7 +241,7 @@ function* build(level, quality) {
     /**
      * Uploads every buffer and texture and links every shader, hidden and off-screen things included, by drawing two frames
      * into a single pixel of the canvas. Call it behind the loading screen, after the group and the effects were added to the
-     * scene. One Sahur and one kid stay in memory from then on, never shown, so that nothing has to be prepared when the real
+     * scene. One Sahur and one brainrot stay in memory from then on, never shown, so that nothing has to be prepared when the real
      * ones appear, fade or are caught. After a lost WebGL context, call it again.
      */
     warmUp(renderer, scene, camera) {
@@ -278,7 +280,7 @@ function* build(level, quality) {
   };
 }
 
-/** Swinging door leaves: two instanced meshes (panelled inner doors, painted outer doors). */
+/** Swinging door leaves: two instanced meshes (inner doors with three dents, outer doors with a porthole). */
 function createDoors(level, survey, material, high) {
   const group = new THREE.Group(), meshes = [], H = DOOR_H - 0.02;
   const leafs = level.doors.map(d => {
@@ -291,20 +293,17 @@ function createDoors(level, survey, material, high) {
     const items = leafs.filter(l => l.door.exterior === exterior);
     if (!items.length) continue;
     const g = new Geo(1024, !high), w = 0.98, c = 0.5;
-    g.paint('#ffffff', exterior ? L.PLANKS : L.GRAIN); g.box(c, 0, 0, w, H, 0.055, 0.012);
-    g.paint([0.82, 0.8, 0.78], L.GRAIN);
+    g.paint('#ffffff'); g.box(c, 0, 0, w, H, 0.055, 0.016);
     for (const s of [-1, 1]) {
-      if (exterior) {
-        for (const y of [0.18, 1.02, 1.95]) g.box(c, y, s * 0.032, 0.9, 0.12, 0.022, 0.008);
-        g.at(c, 1.52, s * 0.03, { rx: s * Math.PI / 2 }, () => { g.paint('#f3e6cf'); g.cyl(0, 0, 0, 0.19, 0.19, 0.02, 18); g.paint('#ffcf7a'); g.cyl(0, 0.008, 0, 0.15, 0.15, 0.016, 18); });
-        g.paint('#f3e6cf'); g.box(c, 1.37, s * 0.052, 0.022, 0.3, 0.012, 0.003); g.box(c, 1.509, s * 0.052, 0.3, 0.022, 0.012, 0.003); g.paint([0.82, 0.8, 0.78], L.GRAIN);
-      } else for (const [y, h] of [[0.16, 0.72], [1.06, 0.98]]) for (const x of [0.29, 0.71]) g.box(x, y, s * 0.024, 0.3, h, 0.025, 0.012);
+      const disc = (y, r, out, color) => { g.paint(color); g.at(c, y, s * out, { rx: s * Math.PI / 2 }, () => g.cyl(0, 0, 0, r, r, 0.02, 20)); };
+      if (exterior) { disc(1.5, 0.24, 0.028, TRIM); disc(1.5, 0.185, 0.034, [0.1, 0.09, 0.2]); g.paint([0.8, 0.76, 0.8]); g.box(c, 0.2, s * 0.03, 0.62, 0.66, 0.022, 0.012); }
+      else for (const [y, r] of [[1.62, 0.17], [1.1, 0.17], [0.58, 0.17]]) disc(y, r, 0.024, [0.82, 0.78, 0.84]);
     }
-    g.paint('#e3b354');
+    g.paint(WHITE);
     for (const s of [-1, 1]) { g.at(0.9, 1.02, s * 0.028, { rx: s * Math.PI / 2 }, () => g.cyl(0, 0, 0, 0.035, 0.03, 0.02, 10)); g.ball(0.9, 1.02, s * 0.075, 0.034, 0.034, 0.03, 9); }
     for (const y of [0.25, 1.9]) g.cyl(0.0, y, 0, 0.022, 0.022, 0.12, 6);
     const mesh = new THREE.InstancedMesh(g.build(), material, items.length), paint = new THREE.Color();
-    items.forEach((l, i) => { l.mesh = mesh; l.index = i; mesh.setColorAt(i, paint.set(exterior ? survey.paint.door : i % 3 === 1 ? '#f2dfbf' : '#cf925a')); });
+    items.forEach((l, i) => { l.mesh = mesh; l.index = i; mesh.setColorAt(i, paint.set(exterior ? survey.paint.door : [LOUD.aqua, LOUD.pink, LOUD.violet][i % 3])); });
     mesh.castShadow = high && exterior; mesh.receiveShadow = high; mesh.frustumCulled = false;
     group.add(mesh); meshes.push(mesh);
   }

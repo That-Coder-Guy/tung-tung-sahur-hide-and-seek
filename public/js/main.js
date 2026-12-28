@@ -1,16 +1,21 @@
 // Page logic around the game: loading, title menu, lobby, dialogs, preferences, and joining or leaving sessions.
 import { PLAYER_COLORS, SETTING_LIMITS, MAX_PLAYERS, PHASE } from './shared/constants.js';
-import { h, ICONS, SAHUR_FACE, kidFace } from './ui/icons.js';
+import { h, ICONS } from './ui/icons.js';
+import { TUNG_FACE } from './ui/portraits.js';
+import { creatureFace, creatureName, shortName } from './ui/faces.js';
 import { ROLE_TEXT, lobbyHint, roundsText, thumbs } from './ui/copy.js';
 import { Hud, keyList } from './hud.js';
 import { Input } from './input.js';
 import { AudioEngine } from './audio.js';
+import { Narrator } from './voice.js';
+import { createCaptions } from './ui/captions.js';
+import { CRITTERS } from './shared/critters-data.js';
 import { Wake, buzz, canBuzz, canFill, isFull, isPhoneApple, toggleFull } from './ui/device.js';
 import { PageSim, prepareLevel } from './levels.js';
 import { nextSeed } from './shared/sim.js';
 
 const $ = id => document.getElementById(id);
-const FONTS = 'https://fonts.googleapis.com/css2?family=Rammetto+One&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap';
+const FONTS = 'https://fonts.googleapis.com/css2?family=Titan+One&family=Nunito:wght@700..900&display=swap';
 const PREFS_KEY = 'tung-sahur-prefs';
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const prefs = loadPrefs();
@@ -18,13 +23,15 @@ const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(p
 
 let game = null, session = null, backend = null, net = null, stopRooms = null, joining = false, slowService = false, lobbyKey = '';
 let expecting = false;                                           // came with a code and has not met anybody yet
-// houses that look good behind the title: made at the first try, a lamp close to Sahur and lit windows behind him
-const TITLE_SEEDS = [252, 145, 86, 141, 183, 119, 204, 154, 51, 172, 47, 223, 62, 164, 187, 69, 167, 175, 192, 38, 207, 163, 5, 74];
+// houses that look good behind the title: made at the first try, a lamp close to Tung Tung and lit windows behind him
+const TITLE_SEEDS = [252, 145, 86, 141, 183, 119, 204, 154, 51, 172, 47, 223, 62, 164, 187, 69, 167, 175, 192, 38, 207, 163, 74];
 let newSeed = TITLE_SEEDS[Math.floor(Math.random() * TITLE_SEEDS.length)];       // also the first house played in, if this page hosts
 prepareLevel(newSeed);                                           // starts while the rest of the game is still loading
 const canvas = $('view'), hudRoot = $('hud');
 const input = new Input(canvas, prefs);
 const audio = new AudioEngine(prefs, { light: input.touch });
+const voice = new Narrator(prefs, on => audio.duck(on));
+const captions = createCaptions($('captions'));
 const wake = new Wake();
 const hud = new Hud(hudRoot, {
   press: name => input.press(name),
@@ -34,7 +41,7 @@ const hud = new Hud(hudRoot, {
 });
 
 function loadPrefs() {
-  const base = { name: '', color: Math.floor(Math.random() * PLAYER_COLORS.length), sensitivity: 1, volume: 0.7, invert: false, quality: 'auto', lefty: false, buzz: true, tips: [] };
+  const base = { name: '', color: Math.floor(Math.random() * PLAYER_COLORS.length), sensitivity: 1, volume: 0.7, invert: false, quality: 'auto', lefty: false, buzz: true, narrator: true, music: true, tips: [] };
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
     for (const k of Object.keys(base)) if (typeof saved[k] === typeof base[k] && Array.isArray(saved[k]) === Array.isArray(base[k])) base[k] = saved[k];
@@ -43,6 +50,8 @@ function loadPrefs() {
   return base;
 }
 
+$('loading-face').innerHTML = TUNG_FACE;
+
 // ---- screens ------------------------------------------------------------------------------
 
 /** 'title' | 'lobby' | 'game' */
@@ -50,6 +59,7 @@ function show(screen) {
   if (document.body.dataset.screen === screen) return syncInput();
   document.body.dataset.screen = screen;
   $('title').hidden = screen !== 'title';
+  captions.clear();
   $('lobby').hidden = screen !== 'lobby';
   hudRoot.hidden = screen !== 'game';
   (document.querySelector({ title: '.title-links', lobby: '.lobby-go' }[screen]) ?? document.body).append($('btn-full'));     // on small screens it takes its place among the others
@@ -73,15 +83,15 @@ function setLoading(text, { failed = false, progress = null } = {}) {
   $('loading-bar').parentElement.hidden = progress === null || failed;
   box.classList.toggle('gone', !text);
   box.classList.toggle('failed', failed);
-  if (text) { $('loading-text').textContent = failed ? 'The night is off' : text; $('loading-detail').textContent = failed ? text : ''; }
+  if (text) { $('loading-text').textContent = failed ? 'That did not work' : text; $('loading-detail').textContent = failed ? text : ''; }
   syncInput(); syncPause();
 }
 
-function note(text) { $('net-note').textContent = text; }
+function note(text, trouble = false) { $('net-note').textContent = text; if (trouble) $('net-note').scrollIntoView({ block: 'nearest' }); }
 
 // ---- sessions -------------------------------------------------------------------------------
 
-const playerName = () => prefs.name.trim() || 'Night owl';
+const playerName = () => prefs.name.trim() || shortName(prefs.color);
 const JOIN_ERRORS = {
   bad_code: 'That code does not look right. Codes are 3 to 12 letters or digits.', full: 'That game is full.', server_full: 'The server is busy right now. Please try again in a minute.',
   unreachable: 'The game server did not answer. Please try again.', limit_reached: 'Too many games are open right now. Please try again in a minute.', no_backend: 'Online play is not available here.',
@@ -91,7 +101,7 @@ async function enter(mode, code) {
   if (joining || !game) return;
   joining = true;
   const back = wasPlaying();
-  audio.unlock(); audio.play('click');
+  audio.unlock(); audio.play('click'); voice.say('hello');
   setLoading(mode === 'solo' ? 'Setting up practice' : code ? 'Joining the game' : 'Opening a new game');
   try {
     const next = await net.createSession({ backend: mode === 'solo' ? { kind: 'none' } : backend, mode, code, name: playerName(), color: prefs.color, seed: newSeed, SimClass: PageSim, visible: () => document.visibilityState !== 'hidden' });
@@ -109,7 +119,7 @@ async function enter(mode, code) {
   } catch (err) {
     session?.leave(); session = null;
     show('title');
-    note(JOIN_ERRORS[err.code] ?? 'Joining did not work. Please try again.');
+    note(JOIN_ERRORS[err.code] ?? 'Joining did not work. Please try again.', true);
   } finally {
     joining = false;
     if (!game.busy) setLoading(null); else syncPause();
@@ -126,6 +136,7 @@ function firstSnapshot(s) {
 function leave(message) {
   const old = session;
   session = null;
+  voice.hush();
   old?.leave();
   game.detach();
   newSeed = nextSeed(game.loadedSeed);
@@ -133,7 +144,7 @@ function leave(message) {
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
   setHash('');
   show('title');
-  if (message) note(message); else announceBackend();
+  if (message) note(message, true); else announceBackend();
 }
 
 function setHash(code) { try { history.replaceState(null, '', code ? `#${code.toLowerCase()}` : location.pathname + location.search); } catch { /* sandboxed: the code is still shown */ } }
@@ -144,12 +155,11 @@ const hashCode = () => { const m = /^#([a-z0-9]{3,12})$/i.exec(location.hash); r
 function buildTitle() {
   $('name').value = prefs.name;
   $('name').addEventListener('input', e => { prefs.name = e.target.value; savePrefs(); });
-  const names = ['Coral', 'Yellow', 'Mint', 'Sky', 'Lilac', 'Pink', 'Cream', 'Lime', 'Orange', 'Aqua'];
-  $('colors').append(...PLAYER_COLORS.map((c, i) => {
-    const swatch = h('span'), radio = h('input', { type: 'radio', name: 'color', value: String(i), checked: i === prefs.color, 'aria-label': names[i], onchange: () => { prefs.color = i; savePrefs(); audio.play('click'); } });
-    swatch.style.setProperty('--c', c);
-    return h('label', {}, radio, swatch);
-  }));
+  const chosen = () => { $('creature').textContent = creatureName(prefs.color); $('name').placeholder = shortName(prefs.color); };
+  $('colors').append(...PLAYER_COLORS.map((c, i) => h('label', { title: creatureName(i) },
+    h('input', { type: 'radio', name: 'color', value: String(i), checked: i === prefs.color, 'aria-label': creatureName(i), onchange: () => { prefs.color = i; savePrefs(); chosen(); audio.play('tung', { pitch: 1.1 + i * 0.07, gain: 0.7 }); voice.say('pick', i); captions.show(CRITTERS[i].line); } }),
+    h('span', { svg: creatureFace(i) }))));
+  chosen();
   $('code').value = hashCode();
   $('btn-practice').addEventListener('click', () => enter('solo'));
   $('btn-create').addEventListener('click', () => enter('online'));
@@ -157,7 +167,7 @@ function buildTitle() {
     e.preventDefault();
     const code = $('code').value.trim();
     if (document.activeElement === $('name')) return $('name').blur();
-    if (!code) { note('Type the code your friend gave you, then press Join.'); return $('code').focus(); }
+    if (!code) { note('Type the code your friend gave you, then press Join.', true); return $('code').focus(); }
     if (backend && backend.kind !== 'none') enter('online', code);
   });
   $('btn-how').addEventListener('click', () => { $('how').showModal(); });
@@ -199,7 +209,7 @@ function buildLobby() {
     const [min, max] = SETTING_LIMITS[key];
     return h('div.setting', {}, h('label', { htmlFor: `set-${key}` }, label, h('output', { id: `out-${key}` })),
       h('input', { type: 'range', id: `set-${key}`, min, max, step, oninput: e => { ruleText(key, +e.target.value); }, onchange: e => { session?.action('settings', { [key]: +e.target.value }); } }));
-  }), h('div.setting', {}, h('span', {}, 'Who is Sahur?'), h('div.seg', { id: 'set-mode', role: 'group', 'aria-label': 'Who is Sahur?' },
+  }), h('div.setting', {}, h('span', {}, 'Who is Tung Tung?'), h('div.seg', { id: 'set-mode', role: 'group', 'aria-label': 'Who is Tung Tung?' },
     ...MODES.map(([mode, label]) => h('button', { type: 'button', value: mode, onclick: () => { audio.play('click'); session?.action('settings', { seekerMode: mode }); } }, label)))));
   $('btn-copy').addEventListener('click', copyInvite);
   resetCopy();
@@ -234,10 +244,10 @@ function renderLobby(S) {
   $('lobby-code').textContent = solo ? 'Practice' : session.code;
   $('btn-copy').hidden = solo;
   $('lobby-hint').textContent = lobbyHint({ ...lobbyKind(), alone: expecting, link: backend?.kind === 'ws' });
-  $('lobby-count').textContent = `Players, ${S.players.length} of ${MAX_PLAYERS}`;
+  $('lobby-count').textContent = `${S.players.length} of ${MAX_PLAYERS} brainrots`;
   $('lobby-list').replaceChildren(...S.players.map(p => {
-    const li = h('li', { svg: kidFace(PLAYER_COLORS[p.color]) });
-    li.append(h('span.pname', {}, p.name), p.id === me ? h('span.tag', {}, 'You') : p.bot ? h('span.tag', {}, 'Bot') : '');
+    const li = h('li', { svg: creatureFace(p.color) });
+    li.append(h('span.pname', {}, p.name, h('small', {}, creatureName(p.color))), p.id === me ? h('span.tag.you', {}, 'You') : p.bot ? h('span.tag.bot', {}, 'Bot') : '');
     if (p.id === S.leaderId && !solo) li.append(h('span.tag.lead', { svg: ICONS.crown }, 'Leader'));
     return li;
   }));
@@ -289,12 +299,15 @@ function buildDialogs() {
       if (key === 'quality') game?.applyQuality();
       if (key === 'lefty') applyTouch();
       if (key === 'buzz') buzz('catch', prefs);
+      if (key === 'narrator') { voice.hush(); voice.say('test'); }
     } }, text));
     return h('div.setting', {}, h('span', {}, label), h('div.seg', { role: 'group', 'aria-label': label }, ...buttons), hint && h('p', {}, hint));
   };
   const touchOnly = el => { el.classList.add('touch-only'); return el; };
   $('pause-body').append(...[
     slider('Volume', 'volume', 0, 1, 0.05, v => (v ? `${Math.round(v * 100)}%` : 'Off'), v => audio.setVolume(v)),
+    choice('Narrator', 'narrator', [[true, 'On'], [false, 'Off']]),
+    choice('Music', 'music', [[true, 'On'], [false, 'Off']]),
     slider('Look sensitivity', 'sensitivity', 0.3, 2.5, 0.1, v => `${v.toFixed(1)}x`),
     choice('Look up and down', 'invert', [[false, 'Normal'], [true, 'Inverted']]),
     touchOnly(choice('Action buttons', 'lefty', [[true, 'Left'], [false, 'Right']])),
@@ -337,12 +350,12 @@ function buildFull() {
 }
 
 function buildHow() {
-  const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? SAHUR_FACE : kidFace(PLAYER_COLORS[2]) }, h('span', {}, role === 'seeker' ? 'As Sahur' : 'As a kid')), h('p', {}, ROLE_TEXT[role].goal), keyList(role, touch));
+  const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? TUNG_FACE : creatureFace(2) }, h('span', {}, role === 'seeker' ? 'As Tung Tung' : 'As a brainrot')), h('p', {}, ROLE_TEXT[role].goal.replaceAll('*', '')), keyList(role, touch));
   $('how-body').replaceChildren(h('div.roles', {}, column('hider'), column('seeker')),
     h('p.how-foot', {}, touch ? `${hand.move} walks: put it down anywhere on that side, and push all the way to run. ${hand.look} looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores, G fills the screen.'));
 }
 
-/** Practice games really pause: for the menu, in the background, and while there is no picture. Online the night goes on without you. */
+/** Practice games really pause: for the menu, in the background, and while there is no picture. Online the round goes on without you. */
 function syncPause() {
   if (session?.mode === 'solo') session.transport?.runner?.setPaused((loading && !joining) || document.hidden || (document.body.dataset.screen === 'game' && $('pause').open));
 }
@@ -401,7 +414,7 @@ async function boot() {
   for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true, passive: true });
   watchKeyboard();
   document.addEventListener('visibilitychange', () => {
-    audio.suspend(document.hidden);
+    audio.suspend(document.hidden); if (document.hidden) voice.hush();
     if (document.hidden) {
       input.releaseAll();
       if (document.body.dataset.screen === 'game' && session?.mode === 'solo') openPause();
@@ -414,15 +427,15 @@ async function boot() {
     if (!gl) throw Object.assign(new Error('no webgl'), { webgl: true });
     const info = gl.getExtension('WEBGL_debug_renderer_info'), gpu = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    const stop = watchDownload(k => setLoading('Waking the village', { progress: 0.1 + 0.5 * k }));
+    const stop = watchDownload(k => setLoading('Tung Tung is waking up', { progress: 0.1 + 0.5 * k }));
     const [{ Game }, session_] = await Promise.all([import('./game.js'), import('./net/session.js')]);
     stop();
     net = session_;
     game = new Game({
-      canvas, hud, audio, input, settings: prefs, saveSettings: savePrefs, gpu, reducedMotion, onMenu: openPause, onLoading: setLoading,
+      canvas, hud, audio, voice, input, settings: prefs, saveSettings: savePrefs, gpu, reducedMotion, onMenu: openPause, onLoading: setLoading,
       onMode: phase => { if (session) show(phase === PHASE.LOBBY ? 'lobby' : 'game'); },
     });
-    await game.loadLevel(newSeed, 'Waking the village', 0.6);
+    await game.loadLevel(newSeed, 'Tung Tung is waking up', 0.6);
   } catch (err) {
     console.error(err);
     setLoading(err.webgl ? 'Your browser could not start 3D graphics (WebGL 2). Turn on hardware acceleration or try another browser.' : 'Something went wrong while loading the game. Please reload the page.', { failed: true });
@@ -445,7 +458,7 @@ async function findBackend() {
     backend = await net.detectBackend().catch(() => ({ kind: 'none' }));
     resetCopy();
     if (!session) announceBackend();
-    if (wasPlaying()) enter('online', hashCode());               // Sahur is only waited for a few seconds
+    if (wasPlaying()) enter('online', hashCode());               // Tung Tung is only waited for a few seconds
     if (backend.kind !== 'none') return;
     await new Promise(done => setTimeout(done, 6000));
   }
@@ -454,7 +467,7 @@ async function findBackend() {
 /** For automated tests: read-only handles plus the input object, which can be driven with setMove/hold/press/look. */
 window.__tung = {
   get session() { return session; }, get game() { return game; }, get level() { return game?.level ?? null; }, get backend() { return backend; },
-  input, audio, hud, enter, leave,
+  input, audio, voice, hud, enter, leave,
 };
 
 boot();

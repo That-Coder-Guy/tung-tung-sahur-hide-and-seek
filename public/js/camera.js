@@ -3,7 +3,7 @@ import { ROLE, WORLD, SILL_H, WINDOW_TOP, fwd, clamp, angDiff } from './shared/c
 import { raycast } from './shared/physics.js';
 
 const NEAR_PAD = 0.22;                    // keep this far off surfaces so the near plane never cuts them
-const SPOT_LOOK = 1.75;                   // radians the player may turn away from the opening
+const SPOT_LOOK = 1.25;                   // radians the player may turn away from the opening
 
 /** How far one can go from v in direction d before leaving the garden. */
 const leeway = (v, d) => (d > 1e-6 ? (WORLD - 0.3 - v) / d : d < -1e-6 ? (0.3 - v) / d : Infinity);
@@ -51,10 +51,10 @@ export class CameraRig {
       const free = this.probe(world, x, y, z, rx, 0, rz, side);
       x += rx * free; z += rz * free;
       const dx = -fx * cp, dy = -sp, dz = -fz * cp;
-      const cramped = clamp(1.5 - this.probe(world, x, y, z, dx, dy, dz, want), 0, 1);
+      const low = this.probe(world, x, y, z, dx, dy, dz, want), cramped = clamp(1.5 - low, 0, 1);
       this.lift += (cramped - this.lift) * Math.min(1, dt * 6);
       y += this.probe(world, x, y, z, 0, 1, 0, (tall ? 0.45 : 0.6) * this.lift);
-      const edge = Math.min(leeway(x, dx), leeway(z, dz)), room = Math.min(edge, this.probe(world, x, y, z, dx, dy, dz, want));
+      const edge = Math.min(leeway(x, dx), leeway(z, dz)), room = Math.min(edge, low < 1.5 ? low + 0.35 : want, this.probe(world, x, y, z, dx, dy, dz, want));
       this.dist = room < this.dist ? room : this.dist + (room - this.dist) * Math.min(1, dt * 5);
       x += dx * this.dist; y += dy * this.dist; z += dz * this.dist;
       y = Math.max(0.15, y);
@@ -82,7 +82,7 @@ export class CameraRig {
     const dx = spot.exit.x - spot.x, dz = spot.exit.z - spot.z, len = Math.hypot(dx, dz) || 1, b = spot.box;
     const out = Math.atan2(-dx, -dz), ex = dx / len, ez = dz / len;
     yaw = out + clamp(angDiff(yaw, out), -SPOT_LOOK, SPOT_LOOK);
-    const reach = Math.min(ex ? (b.x1 - b.x0) / 2 / Math.abs(ex) : 9, ez ? (b.z1 - b.z0) / 2 / Math.abs(ez) : 9) + 0.08;
+    const reach = Math.min(ex ? (b.x1 - b.x0) / 2 / Math.abs(ex) : 9, ez ? (b.z1 - b.z0) / 2 / Math.abs(ez) : 9) + (spot.type === 'bathtub' ? 0.55 : 0.25);      // clear of the furniture's own face
     const top = b.y1 - b.y0, y = spot.type === 'bed' ? 0.34 : clamp(top * 0.72, 0.5, 1.15);
     this.setFov(4, dt);
     this.yaw = yaw;

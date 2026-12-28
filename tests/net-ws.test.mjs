@@ -216,13 +216,13 @@ test('a seeker who disappears ends the round after a few seconds and gets score 
 const online = server => server.rooms.get('ROOM').runner;
 const offline = s => { s.transport.WebSocketClass = class { constructor() { throw new Error('offline'); } }; s.transport.ws.terminate(); };
 
-test('a player whose connection is gone is not made Sahur; a round that lost its Sahur right away is over soon', async () => {
+test('a player whose connection is gone is not made Tung Tung; a round that lost its Tung Tung right away is over soon', async () => {
   await withServer({ SimClass: undefined }, async server => {
     const [a, b, c] = [await player(server, 'A'), await player(server, 'B'), await player(server, 'C')];
     await until(() => row(server, c.selfId), 3000);
     a.action('settings', { bots: 0, hideSec: 30, rounds: 3 });
     a.action('start');
-    await until(() => a.snapshot.phase === 'hiding' && a.snapshot.seekerId === a.selfId, 3000, 'A to seek');
+    await until(() => a.snapshot?.phase === 'hiding' && a.snapshot.seekerId === a.selfId, 3000, 'A to seek');
     const { sim } = online(server);
     sim.endRound('hiders', 'time');
     await until(() => a.snapshot.phase === 'results', 1000);

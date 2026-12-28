@@ -7,7 +7,8 @@ import { TAU, clamp01, mix, smooth, easeOut, hashString, bake, canvas, canvasTex
 
 const PUFF = 0, STAR = 1, DROP = 2, SPARK = 3;        // billboard shapes, see SPRITE_FRAG
 const MAX_SPRITES = 380, MAX_CHIPS = 150, MAX_CLODS = 90, MAX_PINGS = 24, MAX_WAVES = 6;
-const SLAM_WORD = 'TUNG!!!', SLAM_COLOR = '#ff3d1f';
+const INK = '#120818';
+const SLAM_WORD = 'TUNG!!!', SLAM_COLOR = '#ff3044', HIT_COLOR = '#ff3d9a', BEAT_COLORS = ['#17c8b8', '#6a2be8', '#ff3d9a'];      // the sticker colours of style.css
 const rand = (a, b) => a + Math.random() * (b - a);
 
 const SPRITE_VERT = `
@@ -196,9 +197,10 @@ function paintScar(N) {
   return el;
 }
 
-/** Jagged comic burst with slanted lettering; `scale` shrinks the picture. */
+const lettered = () => [...globalThis.document?.fonts ?? []].some(f => /Titan One/.test(f.family) && f.status === 'loaded');
+/** A word like the captions of the interface, yellow with a thick black edge, on a flat jagged sticker; `scale` shrinks the picture. */
 function paintComicText(text, color, scale) {
-  const px = 150, font = `900 italic ${px}px Impact, "Arial Black", system-ui, sans-serif`, probe = canvas(1, 1).getContext('2d');
+  const px = 150, font = `400 ${px}px "Titan One", Impact, "Arial Black", system-ui, sans-serif`, probe = canvas(1, 1).getContext('2d');
   probe.font = font;
   const w = Math.ceil(probe.measureText(text).width) + 220, h = 340, el = canvas(Math.round(w * scale), h * scale), ctx = el.getContext('2d');
   ctx.scale(el.width / w, scale);
@@ -210,11 +212,11 @@ function paintComicText(text, color, scale) {
     }
     ctx.closePath(); ctx.fill();
   };
-  burst(1, '#1a1022'); burst(0.93, color); burst(0.72, '#fff3c4');
+  ctx.translate(0, 9); burst(0.96, INK); ctx.translate(0, -15); burst(0.96, INK); burst(0.88, color); ctx.translate(0, 6);
   ctx.translate(w / 2, h / 2); ctx.rotate(-0.07);
   ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
-  ctx.lineWidth = 30; ctx.strokeStyle = '#1a1022'; ctx.strokeText(text, 0, 6);
-  ctx.fillStyle = color; ctx.fillText(text, 0, 6);
+  ctx.lineWidth = 34; ctx.strokeStyle = INK; ctx.strokeText(text, 0, 14); ctx.strokeText(text, 0, 4);
+  ctx.fillStyle = '#ffe11a'; ctx.fillText(text, 0, 4);
   return el;
 }
 
@@ -441,8 +443,12 @@ export function createFx(THREE, scene, opts = {}) {
   // ---- comic text ----
   const textures = new Map(), textMap = (word, color) => {
     const key = `${word}|${color}`;
-    if (!textures.has(key)) textures.set(key, canvasTexture(THREE, paintComicText(word, color, rich ? 1 : 0.5)));
-    return textures.get(key);
+    let map = textures.get(key);
+    if (map && (map.userData.lettered || !lettered())) return map;
+    map?.dispose();                                      // the first ones are painted before the lettering has been downloaded
+    textures.set(key, map = canvasTexture(THREE, paintComicText(word, color, rich ? 1 : 0.5)));
+    map.userData.lettered = lettered();
+    return map;
   };
   const slamMap = textMap(SLAM_WORD, SLAM_COLOR), texts = Array.from({ length: 5 }, () => {
     const s = new THREE.Sprite(keep(new THREE.SpriteMaterial({ map: slamMap, transparent: true, depthWrite: false, toneMapped: false })));       // never without a map: that would be another shader
@@ -458,6 +464,15 @@ export function createFx(THREE, scene, opts = {}) {
     const half = away * Math.tan(camera.fov * Math.PI / 360) * camera.aspect, limit = Math.max(0, 0.96 - width / 2 / half), x = pos.copy(p).project(camera).x;
     p.y = Math.min(p.y, camera.position.y + away * 0.42);
     if (Math.abs(x) < 1) p.addScaledVector(right.setFromMatrixColumn(camera.matrixWorld, 0), (clamp(x + 0.62, -limit, limit) - x) * half);
+  }
+
+  /** A word next to the action: small enough for a narrow screen and pushed in from its edge. Returns its height. */
+  function keepInView(p, camera, height, aspect) {
+    camera.updateMatrixWorld();
+    const half = p.distanceTo(camera.position) * Math.tan(camera.fov * Math.PI / 360) * camera.aspect, h = Math.min(height, 1.5 * half / aspect), limit = 0.96 - h * aspect / 2 / half, { x, y } = pos.copy(p).project(camera), tall = half / camera.aspect, top = (camera.aspect < 1 ? 0.5 : 0.35) - h / 2 / tall;
+    if (y > top) p.addScaledVector(right.setFromMatrixColumn(camera.matrixWorld, 1), (top - y) * tall);
+    if (Math.abs(x) < 1) p.addScaledVector(right.setFromMatrixColumn(camera.matrixWorld, 0), (clamp(x, -limit, limit) - x) * half);
+    return h;
   }
 
   // ---- reveal markers and clocks ----
@@ -478,7 +493,7 @@ export function createFx(THREE, scene, opts = {}) {
         const a = rand(0, TAU), v = rand(1.2, 4.2);
         chip({ x, y, z, vx: Math.cos(a) * v, vy: rand(1.5, 5), vz: Math.sin(a) * v, w: rand(0.02, 0.05), h: rand(0.05, 0.14), d: rand(0.012, 0.03), life: rand(1, 1.8), color: ['#c98d4c', '#e8bd80', '#8a5528'][i % 3] });
       }
-      if (word) fx.text(x, y + 0.75, z, word, '#ff5a2e', 0.85, 1.05);
+      if (word) fx.text(x, y + 0.75, z, word, HIT_COLOR, 0.95, 1.05);
     },
     /** Boards giving way: splinters, a few broken plank ends and a little dust. (The world throws the planks themselves.) */
     planks(x, y, z) {
@@ -516,7 +531,7 @@ export function createFx(THREE, scene, opts = {}) {
         Object.assign(wave, { age: 0, life: 1.25, radius });
         wave.mesh.position.set(x, 0, z); wave.mesh.visible = true;
         fx.ping(x, z, '#ff9a3d', radius, { beam: false, through: false, seconds: 1.25, alpha: 0.45 });       // up to three at once must not bleach the ground
-        if (word) fx.text(x + rand(-0.45, 0.45), y + i * 0.12, z + rand(-0.45, 0.45), word, ['#ff9a3d', '#ff7a2e', '#ff4d2e'][Math.min(i, 2)], 0.62 + i * 0.1, 0.7);
+        if (word) fx.text(x + rand(-0.45, 0.45), y + i * 0.12, z + rand(-0.45, 0.45), word, BEAT_COLORS[Math.min(i, 2)], 0.62 + i * 0.1, 0.7);
       } });
     },
     /**
@@ -600,7 +615,7 @@ export function createFx(THREE, scene, opts = {}) {
           const a = rand(0, TAU);
           sprite({ x: x + Math.cos(a) * 0.2, y: 0.36, z: z + Math.sin(a) * 0.2, vx: Math.cos(a) * 1.6, vy: rand(0.6, 1.6), vz: Math.sin(a) * 1.6, life: 0.4, size: 0.1, stretch: 2.2, color: '#ffe27a', shape: SPARK, drag: 2 });
         }
-        if ((c.nextWord -= dt) <= 0) { c.nextWord = 1.5; fx.text(x, 0.85, z, hashString(String(id)) % 2 ? 'RING!' : 'KRIIING!', '#ffb52e', 0.42, 0.8); }
+        if ((c.nextWord -= dt) <= 0) { c.nextWord = 1.5; fx.text(x, 0.85, z, hashString(String(id)) % 2 ? 'RING!' : 'KRIIING!', '#ff3044', 0.42, 0.8); }
       }
       stepSlam(t);
       stepSprites(dt); stepTumblers(chips, dt); stepTumblers(clods, dt); stepPings(dt);
@@ -617,8 +632,9 @@ export function createFx(THREE, scene, opts = {}) {
         const k = t.age / t.life, pop = k < 0.12 ? mix(0.2, 1.25, k / 0.12) : mix(1.25, 1, smooth(0.12, 0.28, k));
         t.sprite.position.set(t.x, t.y + 0.35 * easeOut(k), t.z);
         if (camera) t.sprite.position.lerp(camera.position, Math.min(0.5, 0.45 / Math.max(0.5, t.sprite.position.distanceTo(camera.position))));   // in front of the bodies
-        const away = camera && t.far ? Math.min(20, t.sprite.position.distanceTo(camera.position)) : 0, h = t.h * pop * (away ? away / t.far * Math.min(1, camera.aspect) : 1);
-        if (away) placeBeside(t.sprite.position, camera, away, h * t.aspect);
+        const away = camera && t.far ? Math.min(20, t.sprite.position.distanceTo(camera.position)) : 0;
+        let h = t.h * pop * (away ? away / t.far * Math.min(1, camera.aspect) : 1);
+        if (away) placeBeside(t.sprite.position, camera, away, h * t.aspect); else if (camera) h = keepInView(t.sprite.position, camera, h, t.aspect);
         t.sprite.scale.set(h * t.aspect, h, 1);
         t.sprite.material.rotation = t.tilt + 0.1 * Math.sin(t.age * 30) * (1 - k);
         t.sprite.material.opacity = 1 - smooth(0.7, 1, k);

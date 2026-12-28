@@ -2,38 +2,11 @@
 // ceilings and hipped roofs. Everything lands in the shared `Geo` builders and is merged by material.
 import { CELL, GRID, WALL_H, DOOR_H, SILL_H, WINDOW_TOP, FLOOR, STRUCT, rng } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
+import { TRIM, DOORWAY, WHITE, INK, LOUD, SHED, HOUSE_PAINT, ROOM_PAINT, FLOOR_PAINT, CARPETS } from './world-look.js';
 
 const N = GRID, S = STRUCT;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const isWallish = s => s === S.WALL || s === S.WINDOW || s === S.DOOR;
-const TRIM = '#f3e6cf', WALNUT = '#80624c';
-
-const HOUSE_PAINT = [
-  { wall: '#f0c98a', base: '#8d6f63', roof: '#c4573a', door: '#2f8f8a', shutter: '#3f9d95' },
-  { wall: '#9fcab0', base: '#76706a', roof: '#b04a3c', door: '#e2703f', shutter: '#e8834f' },
-  { wall: '#9cc3dd', base: '#7a7482', roof: '#a5483f', door: '#e8a93a', shutter: '#f0b64a' },
-  { wall: '#eba68c', base: '#7d6a66', roof: '#6a7080', door: '#4a6fb0', shutter: '#5a83c4' },
-  { wall: '#dfcbd8', base: '#77707f', roof: '#94694f', door: '#c94f6d', shutter: '#d8627e' },
-];
-/** Wall dressing per room kind, bottom to top: [upTo, layer, colour]. rail = height of a chair rail. */
-const ROOM_PAINT = {
-  living: [{ bands: [[0.9, LAYER.GRAIN, '#b07d57'], [WALL_H, LAYER.STRIPES, '#f2b880']], rail: 0.9 }],
-  kitchen: [{ bands: [[1.35, LAYER.WALLTILE, '#8fd6bd'], [WALL_H, LAYER.PLASTER, '#ffe0a0']], rail: 1.35 }],
-  bedroom: [
-    { bands: [[WALL_H, LAYER.STARS, '#7f9fd6']] }, { bands: [[WALL_H, LAYER.STARS, '#e29aa8']] },
-    { bands: [[WALL_H, LAYER.STARS, '#8cc4a0']] }, { bands: [[WALL_H, LAYER.STARS, '#b79ad8']] },
-  ],
-  bathroom: [{ bands: [[1.7, LAYER.WALLTILE, '#7cc6dc'], [WALL_H, LAYER.PLASTER, '#e6f3ee']], rail: 1.7 }],
-  hall: [{ bands: [[1.0, LAYER.PLANKS, '#f1e2c4'], [WALL_H, LAYER.PLASTER, '#f0b95e']], rail: 1.0 }],
-  study: [{ bands: [[0.9, LAYER.GRAIN, '#8c6248'], [WALL_H, LAYER.DIAMOND, '#6fae84']], rail: 0.9 }],
-  shed: [{ bands: [[WALL_H, LAYER.PLANKS, '#b98d62']], bare: true }],
-};
-const FLOOR_PAINT = {
-  [FLOOR.WOOD]: [LAYER.FLOORBOARDS, '#d8955a'], [FLOOR.TILE]: [LAYER.TILES, '#f0dcc4'], [FLOOR.CARPET]: [LAYER.CARPET, '#c9785f'],
-  [FLOOR.CONCRETE]: [LAYER.CONCRETE, '#a9a49c'], [FLOOR.PATIO]: [LAYER.PATIO, '#d8b99a'], [FLOOR.PATH]: [LAYER.PATIO, '#c9b7a0'], [FLOOR.GRASS]: [LAYER.FLOORBOARDS, '#d8955a'],
-};
-const CARPETS = { bedroom: ['#8d9bd8', '#d98a94', '#86bf9c', '#a98cd0'], study: ['#a5705c'], living: ['#c9785f'] };
-
 /** Facts about the grid that several builders need. */
 export function surveyLevel(level) {
   const { struct, roomId, rooms } = level, comp = new Int16Array(N * N).fill(-1), buildings = [];
@@ -91,7 +64,7 @@ export function buildFloors(g, level, survey) {
     if (roomId[i] >= 0 || struct[i] !== S.DOOR && struct[i] !== S.WINDOW) return roomId[i];
     return Math.max(...[1, -1, N, -N].map(d => roomId[i + d] ?? -1));
   };
-  g.paint('#a3978c', LAYER.CONCRETE);            // bare screed under the walls, seen once they are smashed
+  g.paint('#a79fc0', LAYER.CONCRETE);            // bare screed under the walls, seen once they are smashed
   greedy(i => (struct[i] === S.WALL ? 1 : null), (x0, z0, x1, z1) => slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, 0.005));
   greedy(i => (survey.comp[i] < 0 && floor[i] !== FLOOR.PATIO || struct[i] === S.WALL ? null : floor[i] * 1000 + roomAt(i) + 1), (x0, z0, x1, z1, k) => {
     const kind = Math.floor(k / 1000), room = k % 1000 - 1, [layer, color] = survey.floorPaint(kind, room);
@@ -109,7 +82,7 @@ export function buildWalls(g, level, survey, damage) {
   const ids = new Map();
   const lookId = (key, make) => { if (!ids.has(key)) { ids.set(key, looks.length); looks.push(make()); } return ids.get(key); };
   const outside = shed => lookId(shed ? 'shedOut' : 'houseOut', () => (shed
-    ? { bands: [[WALL_H, LAYER.PLANKS, '#a4714d']], out: true }
+    ? { bands: [[WALL_H, LAYER.PLANKS, SHED.wall]], out: true }
     : { bands: [[0.35, LAYER.BRICK, survey.paint.base], [WALL_H, LAYER.SIDING, survey.paint.wall]], out: true, rail: 0.35 }));
 
   // One vertical face strip per exposed cell side; equal neighbours along the wall are joined into long quads.
@@ -139,8 +112,8 @@ export function buildWalls(g, level, survey, damage) {
   // tops of sills, undersides of lintels, caps seen when the roof is lifted off
   const flat = (test, y, down) => greedy(i => (test(struct[i]) ? damage.tag(damage.at[i]) : null), (x0, z0, x1, z1, tag) => { g.tag = tag; slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, y, down); });
   g.paint(TRIM); flat(s => s === S.WINDOW, SILL_H); flat(s => s === S.WINDOW, WINDOW_TOP, true); flat(s => s === S.DOOR, DOOR_H, true);
-  g.paint('#4a3f4d'); flat(isWallish, WALL_H);
-  g.paint('#8d6a52', LAYER.PLANKS);              // attic boards above the walls, seen through holes
+  g.paint('#4a2f78'); flat(isWallish, WALL_H);
+  g.paint('#c98a70', LAYER.PLANKS);              // attic boards above the walls, seen through holes
   greedy(i => (isWallish(struct[i]) ? damage.tag(damage.roofAt[i]) : null), (x0, z0, x1, z1, tag) => { g.tag = tag; slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, WALL_H, true); });
   cornerBoards(g, level, survey, damage);
   g.tag = 0;
@@ -190,7 +163,7 @@ function cornerBoards(g, level, survey, damage) {
     const x = i % N, z = (i / N) | 0;
     g.tag = damage.tag(damage.at[i]);
     for (const sx of [1, -1]) for (const sz of [1, -1]) if (out(x + sx, z) && out(x, z + sz)) {
-      g.paint(b.shed ? '#7d5238' : TRIM, b.shed ? LAYER.GRAIN : LAYER.FLAT);
+      g.paint(b.shed ? SHED.post : TRIM, LAYER.FLAT);
       g.box((x + (sx > 0 ? 1 : 0)) * CELL - sx * 0.05, 0, (z + (sz > 0 ? 1 : 0)) * CELL - sz * 0.05, 0.16, WALL_H, 0.16, 0, 'bt');
     }
   }
@@ -229,7 +202,7 @@ export function buildWindows(g, glass, level, survey, damage, rnd) {
     const beside = s => damage.at[cellAt(s * flip * (w / 2 + 0.25))], frame = damage.any(own), dressing = damage.any([...own, beside(1), beside(-1)]);
     damage.use(frame);
     g.at(o.x, 0, o.z, { ry }, () => {
-      g.paint(shed ? '#7d5238' : TRIM, shed ? LAYER.GRAIN : LAYER.FLAT);
+      g.paint(shed ? SHED.post : TRIM);
       for (const z of [-0.26, 0.26]) {
         const wallSide = z < 0 ? 'k' : 'f';
         for (const s of [-1, 1]) g.box(s * (w / 2 + 0.05), SILL_H - 0.02, z, 0.1, H + 0.04, 0.06, 0, 'bt' + wallSide);
@@ -256,15 +229,15 @@ export function buildWindows(g, glass, level, survey, damage, rnd) {
       }
       if (shed) return;
       damage.use(dressing);
-      // curtains gathered to the sides on a brass rail
-      const cloth = level.rooms[room]?.kind === 'bathroom' ? '#f4f7f2' : ['#e2604a', '#f0a63c', '#4fa8a0', '#d96b8f'][Math.floor(rnd() * 4)];
-      g.paint('#d9a54a'); g.tube([[-w / 2 - 0.3, WINDOW_TOP + 0.13, 0.33], [w / 2 + 0.3, WINDOW_TOP + 0.13, 0.33]], 0.016, 6);
+      // curtains gathered to the sides on a white rail
+      const cloth = level.rooms[room]?.kind === 'bathroom' ? '#ff9ac8' : [LOUD.yellow, LOUD.aqua, LOUD.violet, LOUD.orange][Math.floor(rnd() * 4)];
+      g.paint(WHITE); g.tube([[-w / 2 - 0.3, WINDOW_TOP + 0.13, 0.33], [w / 2 + 0.3, WINDOW_TOP + 0.13, 0.33]], 0.016, 6);
       for (const s of [-1, 1]) {
         g.ball(s * (w / 2 + 0.32), WINDOW_TOP + 0.13, 0.33, 0.035, 0.035, 0.035, 6);
-        curtain(g.paint(cloth, LAYER.FABRIC, 0.012), s * (w / 2 + 0.1), 0.33, 0.34, WINDOW_TOP + 0.12, SILL_H - 0.25, 0.035);
-        g.paint('#d9a54a');
+        curtain(g.paint(cloth, LAYER.STRIPES, 0.012), s * (w / 2 + 0.1), 0.33, 0.34, WINDOW_TOP + 0.12, SILL_H - 0.25, 0.035);
+        g.paint(WHITE);
       }
-      if (rnd() < 0.7) flowerBox(g, w, rnd);
+      if (rnd() < 0.7) flowerBox(g, w, survey, rnd);
     });
   }
   damage.use(0);
@@ -276,11 +249,11 @@ export function curtain(g, x, z, width, top, bottom, depth, folds = 4, side = 1)
   if (!g.simple) rows.splice(1, 0, ring(bottom + (top - bottom) * 0.35, 0.92));
   g.thin(() => g.skin(rows, { closed: false, flip: side > 0 }));
 }
-function flowerBox(g, w, rnd) {
-  g.paint('#a8623c', LAYER.GRAIN); g.box(0, SILL_H - 0.3, -0.38, w - 0.1, 0.2, 0.2, 0, 'k');
+function flowerBox(g, w, survey, rnd) {
+  g.paint(survey.paint.door); g.box(0, SILL_H - 0.3, -0.38, w - 0.1, 0.2, 0.2, 0, 'k');
   for (let x = -w / 2 + 0.15; x < w / 2 - 0.1; x += 0.13) {
-    g.paint('#4f8f4a', LAYER.FLAT, 0.015); for (let k = 0; k < (g.simple ? 2 : 3); k++) g.leaf(x, SILL_H - 0.12, -0.38, 0, 1, 0, 0.2, rnd);
-    g.paint(['#ff7a5c', '#ffd25e', '#ff9ec4', '#fff2dc'][Math.floor(rnd() * 4)], LAYER.FLAT, 0.02);
+    g.paint('#2fae62', LAYER.FLAT, 0.015); for (let k = 0; k < (g.simple ? 2 : 3); k++) g.leaf(x, SILL_H - 0.12, -0.38, 0, 1, 0, 0.2, rnd);
+    g.paint([LOUD.pink, LOUD.yellow, LOUD.aqua, WHITE][Math.floor(rnd() * 4)], LAYER.FLAT, 0.02);
     g.ball(x, SILL_H - 0.03 + rnd() * 0.06, -0.4 + rnd() * 0.05, 0.045, 0.035, 0.045, 6);
   }
 }
@@ -291,17 +264,17 @@ export function buildDoorFrames(g, level, survey, damage) {
     g.tag = damage.tag(damage.door[d.id]);
     const out = outerSide(survey, d), ry = d.axis === 'x' ? (out > 0 ? Math.PI : 0) : (out > 0 ? -Math.PI / 2 : Math.PI / 2);
     g.at(d.x, 0, d.z, { ry }, () => {
-      g.paint(TRIM);
+      g.paint(DOORWAY);
       for (const z of [-0.265, 0.265]) {
         const wallSide = z < 0 ? 'k' : 'f';
         for (const s of [-1, 1]) g.box(s * (d.w / 2 + 0.065), 0, z, 0.13, DOOR_H + 0.02, 0.06, 0, 'bt' + wallSide);
         g.box(0, DOOR_H, z, d.w + 0.3, 0.12, 0.08, 0, wallSide);
       }
       for (const s of [-1, 1]) g.box(s * (d.w / 2 - 0.012), 0, 0.045, 0.03, DOOR_H, 0.05, 0, 'bt' + (s < 0 ? 'l' : 'r'));     // stops
-      g.paint(WALNUT, LAYER.GRAIN); g.box(0, -0.02, 0, d.w, 0.04, 0.5, 0, 'blr');
+      g.paint(DOORWAY); g.box(0, -0.02, 0, d.w, 0.04, 0.5, 0, 'blr');
       if (!d.exterior || !out) return;
-      g.paint('#b98a4e', LAYER.FABRIC); g.box(0, 0.005, -0.72, 0.9, 0.03, 0.5, 0.01);
-      g.paint('#6d4b33', LAYER.FABRIC); g.box(0, 0.012, -0.72, 0.74, 0.03, 0.34, 0.01);
+      g.paint(LOUD.pink, LAYER.FABRIC); g.box(0, 0.005, -0.72, 0.9, 0.03, 0.5, 0.01);
+      g.paint(WHITE, LAYER.TILES); g.box(0, 0.012, -0.72, 0.74, 0.03, 0.34, 0.01);
     });
   }
   g.tag = 0;
@@ -311,7 +284,7 @@ export function buildCeilings(g, level, damage) {
   greedy(i => (level.roomId[i] >= 0 ? level.roomId[i] + damage.tag(damage.roofAt[i]) * 100 : null), (x0, z0, x1, z1, key) => {
     const shed = level.rooms[key % 100].kind === 'shed';
     g.tag = Math.floor(key / 100);
-    g.paint(shed ? '#a07a56' : '#fbeedb', shed ? LAYER.PLANKS : LAYER.PLASTER);
+    g.paint(shed ? SHED.ceiling : [1.22, 1.08, 1.3], shed ? LAYER.PLANKS : LAYER.PLASTER);
     slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, WALL_H, true);
   });
   g.tag = 0;
@@ -335,7 +308,7 @@ export function buildRoof(g, roof, building, survey, damage, rnd) {
     for (let i = W; i < W * W - W; i++) if (dist[i] === 999 && near.some(d => dist[i + d] === r - 1)) { dist[i] = r; changed = true; }
   }
   const slope = building.shed ? 0.3 : 0.26, y0 = WALL_H + 0.2, H = i => y0 + dist[i] * slope, X = i => (i % W - 2) * CELL, Z = i => (((i / W) | 0) - 2) * CELL;
-  const color = building.shed ? '#77808f' : survey.paint.roof;
+  const color = building.shed ? SHED.roof : survey.paint.roof;
   // the overhang belongs to the roof square of the nearest covered cell
   const owner = i => { const x = i % W - 2, z = ((i / W) | 0) - 2; let best = -1, d = 9;
     for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const X = x + a, Z = z + b, k = Math.abs(a) + Math.abs(b); if (k < d && X >= 0 && Z >= 0 && X < N && Z < N && survey.comp[X + Z * N] === building.id) { d = k; best = damage.roofAt[X + Z * N]; } }
@@ -357,7 +330,7 @@ export function buildRoof(g, roof, building, survey, damage, rnd) {
     if (dist[d] > top) { top = dist[d]; building.peak = [X(d), H(d), Z(d)]; }
     if (dist[b] === dist[c]) { face(a, c, d); face(a, d, b); } else { face(a, c, b); face(b, c, d); }
   }
-  const fascia = building.shed ? '#a07456' : TRIM;
+  const fascia = building.shed ? SHED.post : TRIM;
   for (let z = 0; z < W; z++) for (let x = 0; x < W; x++) {                    // eaves board around the edge
     const i = x + z * W;
     if (!inside[i]) continue;
@@ -368,15 +341,15 @@ export function buildRoof(g, roof, building, survey, damage, rnd) {
     if (!inside[i + W]) roof.quad([x0, a, z1 + o], [x1, a, z1 + o], [x1, b, z1 + o], [x0, b, z1 + o]);
     if (!inside[i - W]) roof.quad([x1, a, z0 - o], [x0, a, z0 - o], [x0, b, z0 - o], [x1, b, z0 - o]);
     const cx = x - 2, cz = z - 2, cell = cx + cz * N;
-    if (cx < 0 || cz < 0 || cx >= N || cz >= N || survey.outdoor(cell)) { g.paint(building.shed ? '#8b6547' : '#e8d6ba', LAYER.PLANKS); slab(g, x0, z0, x1, z1, WALL_H, true); }
+    if (cx < 0 || cz < 0 || cx >= N || cz >= N || survey.outdoor(cell)) { g.paint(building.shed ? SHED.soffit : '#f3e4ff', LAYER.PLANKS); slab(g, x0, z0, x1, z1, WALL_H, true); }
   }
   g.tag = 0;
   if (building.shed || !building.peak) return;
   const [px, py, pz] = building.peak, cx = px + (rnd() - 0.5) * 2;             // chimney by the ridge
   roof.tag = damage.tag(building.roof.owner[Math.floor(cx / CELL) + 2 + (Math.floor((pz + 0.9) / CELL) + 2) * W]);
-  roof.paint('#b0705a', LAYER.BRICK); roof.box(cx, py - 1.2, pz + 0.9, 0.75, 2.1, 0.75, 0.03);
-  roof.paint('#d8c3a5', LAYER.CONCRETE); roof.box(cx, py + 0.85, pz + 0.9, 0.92, 0.14, 0.92, 0.03);
-  roof.paint('#a5553f'); for (const s of [-0.17, 0.17]) roof.cyl(cx + s, py + 0.97, pz + 0.9, 0.12, 0.1, 0.28, 8);
+  roof.paint(survey.paint.base, LAYER.BRICK); roof.box(cx, py - 1.2, pz + 0.9, 0.75, 2.1, 0.75, 0.03);
+  roof.paint(WHITE, LAYER.CONCRETE); roof.box(cx, py + 0.85, pz + 0.9, 0.92, 0.14, 0.92, 0.03);
+  roof.paint(LOUD.yellow); for (const s of [-0.17, 0.17]) roof.cyl(cx + s, py + 0.97, pz + 0.9, 0.12, 0.1, 0.28, 8);
 }
 
 /** Pictures, a wall clock and a calendar on free stretches of inner wall. */
@@ -401,19 +374,24 @@ export function buildWallArt(g, level, damage, rnd) {
   g.tag = 0;
 }
 function wallClock(g) {
-  g.at(0, 0.1, 0.03, { rx: Math.PI / 2 }, () => { g.paint('#c94f3f'); g.cyl(0, -0.03, 0, 0.2, 0.2, 0.06, 18); g.paint('#fff6e0'); g.cyl(0, 0, 0, 0.165, 0.165, 0.035, 18); });
-  g.paint('#3a2b35');                             // ten past four: sahur
-  g.at(0, 0.1, 0.07, { rz: -2.1 }, () => g.box(0, 0, 0, 0.022, 0.09, 0.008, 0.002));
-  g.at(0, 0.1, 0.075, { rz: -1.05 }, () => g.box(0, 0, 0, 0.016, 0.135, 0.008, 0.002));
+  g.at(0, 0.1, 0.03, { rx: Math.PI / 2 }, () => { g.paint(LOUD.pink); g.cyl(0, -0.03, 0, 0.2, 0.2, 0.06, 18); g.paint(WHITE); g.cyl(0, 0, 0, 0.165, 0.165, 0.035, 18); });
+  g.paint(INK);                                   // three o'clock at night, as always here
+  for (let k = 0; k < 4; k++) g.at(0, 0.1, 0.068, { rz: k * Math.PI / 2 }, () => g.box(0, 0.115, 0, 0.018, 0.03, 0.006, 0, 'k'));
+  g.at(0, 0.1, 0.07, { rz: -Math.PI / 2 }, () => g.box(0, 0, 0, 0.022, 0.085, 0.008, 0, 'k'));
+  g.at(0, 0.1, 0.075, () => g.box(0, 0, 0, 0.016, 0.125, 0.008, 0, 'k'));
 }
+/** Portraits in oil of things that deserve one, in heavy gold frames. */
 function picture(g, rnd) {
-  const w = 0.5 + rnd() * 0.4, h = 0.42 + rnd() * 0.3, pick = a => a[Math.floor(rnd() * a.length)];
-  g.paint(pick(['#c99242', '#7a4a30', '#f3e6cf']), LAYER.GRAIN); g.box(0, -h / 2, 0.02, w, h, 0.04, 0, 'f');
-  const night = rnd() < 0.5, sky = night ? '#33457f' : '#f6a57c', iw = w - 0.12, ih = h - 0.12;
-  g.paint(sky); g.quad([-iw / 2, -ih / 2, 0.042], [iw / 2, -ih / 2, 0.042], [iw / 2, ih / 2, 0.042], [-iw / 2, ih / 2, 0.042]);
-  g.paint(night ? '#fff0b8' : '#ffe07a'); disc(g, iw * 0.2, ih * 0.16, 0.0435, ih * 0.16, ih * 0.16, 12, iw / 2);
-  g.paint(night ? '#4c6d8f' : '#c96a5a'); disc(g, -iw * 0.16, -ih / 2, 0.045, iw * 0.31, ih * 0.55, 8, iw / 2, 1);
-  g.paint(night ? '#2f7d6a' : '#5f9d6a'); disc(g, iw * 0.14, -ih / 2, 0.0475, iw * 0.35, ih * 0.36, 8, iw / 2, 1);
+  const w = 0.62 + rnd() * 0.2, h = w * 1.18, kind = Math.floor(rnd() * 5), back = [LOUD.aqua, LOUD.violet, LOUD.pink, LOUD.blue, LOUD.orange][kind], iw = w - 0.13, ih = h - 0.13;
+  g.paint('#ffc53d'); g.box(0, -h / 2, 0.02, w, h, 0.05, 0, 'f'); g.paint('#e09a1a'); g.box(0, -ih / 2 - 0.02, 0.042, iw + 0.04, ih + 0.04, 0.012, 0, 'f');
+  g.paint(back); g.quad([-iw / 2, -ih / 2, 0.05], [iw / 2, -ih / 2, 0.05], [iw / 2, ih / 2, 0.05], [-iw / 2, ih / 2, 0.05]);
+  const spot = (c, x, y, rx, ry, layer, seg = 12, turn = 2) => { g.paint(c); disc(g, x * ih, y * ih, 0.05 + layer * 0.0022, rx * ih, ry * ih, seg, iw / 2, turn); };
+  const strip = (c, pts, r, layer) => { g.paint(c); const z = 0.05 + layer * 0.0022; for (let i = 0; i + 1 < pts.length; i++) { const [a, b] = [pts[i], pts[i + 1]], d = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(...d), n = (p, k) => [(p[0] - d[1] / l * k) * ih, (p[1] + d[0] / l * k) * ih, z]; g.quad(n(a, -r[i]), n(b, -r[i + 1]), n(b, r[i + 1]), n(a, r[i])); } };
+  if (kind === 0) { strip('#ffd21f', [[-0.24, 0.22], [-0.2, -0.02], [-0.06, -0.2], [0.14, -0.26], [0.27, -0.2]], [0.02, 0.08, 0.1, 0.075, 0.02], 1); strip('#7a5a1c', [[-0.24, 0.21], [-0.25, 0.32]], [0.022, 0.028], 2); }        // a banana
+  else if (kind === 1) { spot('#ffffff', 0, -0.02, 0.33, 0.27, 1, 14); spot('#ffffff', 0.17, 0.12, 0.17, 0.15, 1.2, 10); spot('#ffc21f', -0.03, 0.02, 0.13, 0.12, 2, 12); spot('#ffe58a', -0.07, 0.06, 0.035, 0.03, 3, 8); }                // an egg
+  else if (kind === 2) { spot('#2fc4ff', -0.03, 0, 0.25, 0.15, 1, 14); g.paint('#2fc4ff'); g.quad([0.17 * ih, 0, 0.0535], [0.34 * ih, -0.16 * ih, 0.0535], [0.29 * ih, 0, 0.0535], [0.34 * ih, 0.16 * ih, 0.0535]); spot('#ffffff', -0.15, 0.04, 0.052, 0.052, 2, 10); spot(INK, -0.16, 0.04, 0.026, 0.026, 3, 8); strip(INK, [[-0.28, -0.05], [-0.19, -0.045]], [0.008, 0.008], 3); strip(INK, [[-0.19, 0.115], [-0.09, 0.115]], [0.012, 0.012], 3); g.paint(INK); g.quad(...[[-0.17, 0.12], [-0.05, 0.12], [-0.05, 0.27], [-0.17, 0.27]].map(([x, y]) => [x * ih, y * ih, 0.0555])); }     // a fish in a top hat
+  else if (kind === 3) { strip('#e8a457', [[-0.25, -0.27], [0.02, 0.02], [0.24, 0.29]], [0.05, 0.085, 0.045], 1); for (const k of [-0.6, 0, 0.6]) strip('#ffe0a8', [[k * 0.22 - 0.05, k * 0.25 + 0.03], [k * 0.22 + 0.06, k * 0.25 - 0.01]], [0.014, 0.014], 2); }      // a baguette
+  else { spot('#ff4a3d', 0, -0.05, 0.23, 0.2, 1, 14); spot('#ff8a7d', -0.09, 0.03, 0.05, 0.04, 2, 8); strip('#2fae62', [[-0.13, 0.17], [0, 0.11], [0.13, 0.17]], [0.012, 0.045, 0.012], 2); strip('#2fae62', [[0, 0.13], [0.03, 0.25]], [0.016, 0.012], 2); }       // a tomato
 }
 /** Flat ellipse facing +z (turn 1 = only its upper half), clipped to |x| <= edge. */
 function disc(g, x, y, z, rx, ry, seg, edge, turn = 2) {

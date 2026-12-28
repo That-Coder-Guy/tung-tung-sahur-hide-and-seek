@@ -14,7 +14,7 @@ function underCorner(atEnd) {
   const corner = document.getElementById('btn-full'), r = corner.getBoundingClientRect(), found = new Set();
   if (!r.width) return [];
   const hits = q => q.width > 0 && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top;
-  const panel = getComputedStyle(corner.parentElement).position === 'fixed' ? corner.parentElement : document.body;       // what scrolls below a panel is covered by that
+  const panel = ['fixed', 'sticky'].includes(getComputedStyle(corner.parentElement).position) ? corner.parentElement : document.body;       // what scrolls below a panel is covered by that
   const seen = el => panel.contains(el) && !corner.contains(el) && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.closest('#loading, #full-note');
   for (const el of document.querySelectorAll('button, input, label, svg, .mat')) if (seen(el) && hits(el.getBoundingClientRect())) found.add(el.id || el.className.baseVal || el.className || el.parentElement.className || el.tagName);
   const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
@@ -79,14 +79,14 @@ async function layout(kind) {
     };
     await page.waitForFunction(() => window.__tung.input.enabled);
     await check('counting');
-    await page.evaluate(() => { for (let i = 0; i < 4; i++) window.__tung.hud.feed('Sahur caught MMMMMMMMMMMMMMMM', '#fff'); });
+    await page.evaluate(() => { for (let i = 0; i < 4; i++) window.__tung.hud.feed('MMMMMMMMMMMMMMMM got cooked', '#fff'); });
     for (const p of sim.players) if (p.bot) p.role === 'hider' && sim.place(p, 20, 0, 20);
     sim.settings.seekSec = 400;
     for (const deed of ['startSwing', 'startCall', 'startSlam', 'enterSpot']) sim[deed] = () => {};       // nobody gets caught in the meantime
     await step('seeking');
-    await check('Sahur', () => {
-      window.__tung.hud.banner('Go and find them', 'Left thumb walks, right thumb looks.', { ms: 1e5 });
-      const div = document.querySelector('.banner > div'), range = document.createRange(), lines = [div.firstChild, div.lastChild.firstChild].flatMap(text => { range.selectNode(text); return [...range.getClientRects()]; });
+    await check('Tung Tung', () => {
+      window.__tung.hud.banner('Go and *cook* them', 'Left thumb walks, right thumb looks.', { ms: 1e5 });
+      const div = document.querySelector('.banner > div'), range = document.createRange(), lines = [...div.childNodes].map(n => (n.nodeName === 'SMALL' ? n.firstChild : n)).flatMap(text => { range.selectNode(text); return [...range.getClientRects()]; });
       return [...document.querySelectorAll('.feed li')].some(li => { const r = li.getBoundingClientRect(); return lines.some(l => r.left < l.right && r.right > l.left && r.top < l.bottom && r.bottom > l.top); }) ? ['the messages lie on the banner'] : [];
     });
     await page.evaluate(() => window.__tung.hud.banner(''));
@@ -95,7 +95,7 @@ async function layout(kind) {
     await see(page, v => v.me.role === 'hider', 3000, 'the other role');
     await page.evaluate(() => window.__tung.hud.roleCard('hider', 0));
     await sleep(300);
-    await check('kid');
+    await check('brainrot');
     const spot = sim.level.spots.find(s => s.type === 'wardrobe') ?? sim.level.spots[0];
     Object.assign(me, { spot: spot.id }); sim.place(me, spot.x, 0, spot.z);
     await see(page, v => v.me.spot >= 0, 3000, 'to hide');

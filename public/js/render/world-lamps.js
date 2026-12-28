@@ -1,13 +1,12 @@
 // Where the light comes from: plans every lamp of a level (used by the light bake) and models the fixtures.
 import { CELL, GRID, WALL_H, STRUCT, FLOOR, PROPS, rng } from '../shared/constants.js';
-import { LAYER } from './world-textures.js';
 import { rgb } from './world-geo.js';
+import { BULBS, LOUD, WHITE, INK, ROOM_LIGHT } from './world-look.js';
+import { lampHue } from './props-yard.js';
 import { outerSide } from './world-house.js';
 
 const N = GRID;
-const WARM = [1, 0.71, 0.42], CANDLE = [1, 0.6, 0.28];
-const ROOM_LIGHT = { living: [WARM, 5.2], kitchen: [[1, 0.8, 0.54], 5.4], bedroom: [[1, 0.67, 0.46], 4.6], bathroom: [[0.92, 0.92, 0.78], 4.8], hall: [WARM, 4.6], study: [[1, 0.72, 0.42], 4.8], shed: [CANDLE, 3.8] };
-export const FANOUS = ['#ff5f4a', '#ffb52e', '#38c9a4', '#4aa3ff', '#d06bff'];
+const WARM = [1, 0.78, 0.55], PORCH = [1, 0.74, 0.4];
 
 /** Ceiling lamp positions: keep adding the spot that lights most still-dark cells, so L-shaped rooms get lamps in every arm. */
 function pendantSpots(level, room) {
@@ -46,29 +45,29 @@ export function planLamps(level, survey, damage) {
     if (!out) continue;
     const off = out * 0.42, side = d.w / 2 + 0.42;
     const [wx, wz] = d.axis === 'x' ? [d.x + side, d.z] : [d.x, d.z + side];
-    add('sconce', d.axis === 'x' ? wx : wx + off, 1.95, d.axis === 'x' ? wz + off : wz, CANDLE, 3.4, 8, { axis: d.axis, out, tag: damage.tag(damage.at[cellOf(wx, wz)]) });
+    add('sconce', d.axis === 'x' ? wx : wx + off, 1.95, d.axis === 'x' ? wz + off : wz, PORCH, 3.4, 8, { axis: d.axis, out, tag: damage.tag(damage.at[cellOf(wx, wz)]) });
   }
   for (const p of level.props) {
     const tag = damage.tag(damage.prop[p.id]);
-    if (p.type === 'lamp') add('post', p.x, 2.7, p.z, [1, 0.62, 0.3], 4.6, 11, { tag });
+    if (p.type === 'lamp') add('post', p.x, 2.7, p.z, lampHue(p.id), 4.4, 11, { tag });
     if (p.type === 'tv') add('tv', p.x, 1, p.z, [0.3, 0.55, 1], 1.1, 4, { tag });
   }
   for (const s of patioStrings(level, survey)) {
     const n = Math.max(1, Math.round(s.length / 2.6));
-    for (let i = 0; i < n; i++) { const p = s.point((i + 0.5) / n); add('string', p[0], p[1], p[2], CANDLE, 1.5, 6); }
+    for (let i = 0; i < n; i++) { const p = s.point((i + 0.5) / n); add('string', p[0], p[1], p[2], WARM, 1.5, 6); }
   }
-  for (const f of fenceLanterns(level)) add('fence', f.x, 1.95, f.z, rgb(f.color).map((v, i) => v * 0.55 + WARM[i] * 0.45), 2.6, 7, { hex: f.color, dx: f.dx, dz: f.dz });
+  for (const f of fenceLamps(level)) add('fence', f.x, 1.95, f.z, rgb(f.color).map((v, i) => v * 0.62 + WARM[i] * 0.38), 2.8, 7.5, { hex: f.color, dx: f.dx, dz: f.dz });
   return lamps;
 }
 
-/** Ramadan lanterns on the inside of the boundary fence, roughly every 9 m. */
-function fenceLanterns(level) {
+/** Coloured globes on the inside of the boundary fence, roughly every 9 m. */
+function fenceLamps(level) {
   const out = [], M = N - 1;
   let c = level.seed & 3;
   for (const [dx, dz] of [[0, 1], [-1, 0], [0, -1], [1, 0]]) for (let k = 9; k < N - 6; k += 18) {
     const x = dx ? (dx > 0 ? 0 : M) : k, z = dz ? (dz > 0 ? 0 : M) : k;
     if (level.struct[x + z * N] !== STRUCT.FENCE || Math.hypot(x * CELL - level.seekerSpawn.x, z * CELL - level.seekerSpawn.z) < 4) continue;
-    out.push({ x: (x + 0.5 + dx * 0.62) * CELL, z: (z + 0.5 + dz * 0.62) * CELL, dx, dz, color: FANOUS[c++ % FANOUS.length] });
+    out.push({ x: (x + 0.5 + dx * 0.62) * CELL, z: (z + 0.5 + dz * 0.62) * CELL, dx, dz, color: BULBS[c++ % BULBS.length] });
   }
   return out;
 }
@@ -108,56 +107,56 @@ export function buildLamps(g, glow, halo, level, survey, damage, lamps) {
     if (l.kind === 'pendant') pendant(g, glow, l, hot(l.color, 2.6));
     if (l.kind === 'sconce') {
       const [wx, wz] = l.axis === 'x' ? [0, -l.out] : [-l.out, 0];
-      g.paint('#3b3240'); g.box(l.x + wx * 0.16, 1.78, l.z + wz * 0.16, 0.1, 0.3, 0.1, 0);
-      g.tube([[l.x + wx * 0.12, 2.06, l.z + wz * 0.12], [l.x + wx * 0.06, 2.17, l.z + wz * 0.06], [l.x, 2.17, l.z]], 0.014, 5);
-      fanous(g, glow, l.x, 1.78, l.z, '#ffb52e', 0.8);
+      g.paint(WHITE); g.box(l.x + wx * 0.16, 1.72, l.z + wz * 0.16, 0.12, 0.34, 0.12, 0.02);
+      g.tube([[l.x + wx * 0.14, 1.8, l.z + wz * 0.14], [l.x + wx * 0.04, 1.76, l.z + wz * 0.04], [l.x, 1.82, l.z]], 0.022, 5);
+      globe(g, glow, l.x, 1.96, l.z, '#ffc53d', 0.13);
     }
     if (l.kind === 'fence') {
-      g.paint('#3b3240'); g.box(l.x - l.dx * 0.12, 2.2, l.z - l.dz * 0.12, l.dx ? 0.34 : 0.03, 0.03, l.dz ? 0.34 : 0.03, 0);
-      fanous(g, glow, l.x, 1.76, l.z, l.hex, 0.85);
+      g.paint(WHITE); g.tube([[l.x - l.dx * 0.26, 1.62, l.z - l.dz * 0.26], [l.x - l.dx * 0.06, 1.62, l.z - l.dz * 0.06], [l.x, 1.72, l.z]], 0.024, 5);
+      globe(g, glow, l.x, 1.9, l.z, l.hex, 0.17);
     }
     if (l.kind !== 'tv') {
       const size = { pendant: 0.9, sconce: 1.5, post: 2.3, string: 0, fence: 1.3 }[l.kind];
-      if (size) halo(l.x, l.kind === 'pendant' ? l.y - 0.02 : l.y, l.z, size, hot(l.color, l.kind === 'pendant' ? 0.16 : 0.42));
+      if (size) halo(l.x, l.kind === 'pendant' ? l.y - 0.02 : l.y, l.z, size, hot(l.color, { pendant: 0.16, post: 0.09 }[l.kind] ?? 0.2));
     }
   }
   damage.use(0);
   for (const s of patioStrings(level, survey)) {
     const n = Math.max(4, Math.round(s.length / (g.simple ? 0.55 : 0.42))), pts = [];
     for (let i = 0; i <= n; i++) pts.push(s.point(i / n));
-    g.paint('#2c2433'); g.tube(pts, 0.008, 3);
+    g.paint(INK); g.tube(pts, 0.008, 3);
     pts.slice(1, -1).forEach((p, i) => {
-      if (i % 5 === 2) { fanous(g, glow, p[0], p[1] - 0.36, p[2], FANOUS[Math.floor(rnd() * FANOUS.length)], 0.72); halo(p[0], p[1] - 0.18, p[2], 0.9, [0.26, 0.15, 0.07]); return; }
-      if (!g.simple) { g.paint('#2c2433'); g.box(p[0], p[1] - 0.05, p[2], 0.03, 0.04, 0.03, 0, 'tb'); }
-      glow.paint([2.6, 1.55, 0.62]); glow.ball(p[0], p[1] - 0.085, p[2], 0.036, 0.045, 0.036, 6, 5);
+      const hex = BULBS[(i + Math.floor(rnd() * 2)) % BULBS.length];
+      if (i % 5 === 2) { globe(g, glow, p[0], p[1] - 0.16, p[2], hex, 0.12); halo(p[0], p[1] - 0.16, p[2], 0.9, rgb(hex).map(v => v * 0.22 + 0.03)); return; }
+      if (!g.simple) { g.paint(INK); g.box(p[0], p[1] - 0.05, p[2], 0.03, 0.04, 0.03, 0, 'tb'); }
+      glow.paint(rgb(hex).map(v => v * 1.35 + 0.03)); glow.ball(p[0], p[1] - 0.09, p[2], 0.045, 0.055, 0.045, 6, 5);
     });
     const c = s.a, dx = Math.sign(s.b[0] - c[0]), dz = Math.sign(s.b[2] - c[2]);
     if (dx === 0 || dz === 0) {                    // one post per corner, skipped for the diagonal
-      g.paint('#7a4f37', LAYER.GRAIN); g.cyl(c[0], 0, c[2], 0.05, 0.04, 2.6, 8);
-      g.paint('#e8a93a'); g.ball(c[0], 2.64, c[2], 0.06, 0.06, 0.06, 8);
+      g.paint(WHITE); g.cyl(c[0], 0, c[2], 0.05, 0.05, 2.6, 8);
+      g.paint(LOUD.pink); g.ball(c[0], 2.66, c[2], 0.09, 0.09, 0.09, 8);
     }
   }
 }
+/** One per kind of room, so that a look at the ceiling tells where you are. */
 function pendant(g, glow, l, hot) {
-  g.paint('#3b3240'); g.tube([[l.x, WALL_H, l.z], [l.x, l.y + 0.2, l.z]], 0.01, 4); g.cyl(l.x, WALL_H - 0.04, l.z, 0.07, 0.05, 0.04, 10);
-  if (l.room === 'shed') { g.cyl(l.x, l.y + 0.08, l.z, 0.04, 0.035, 0.12, 8); }
-  else {
-    const color = { living: '#e4573d', kitchen: '#48b59c', bedroom: '#fff0d2', bathroom: '#dff2f2', hall: '#f0a63c', study: '#2f7d5b' }[l.room] ?? '#e4573d';
-    const round = l.room === 'bedroom' || l.room === 'bathroom';
-    if (round) { glow.paint(hot.map((v, i) => v * [0.62, 0.66, 0.78][i])); glow.ball(l.x, l.y + 0.06, l.z, 0.19, 0.15, 0.19, 14); g.paint('#d9a54a'); g.cyl(l.x, l.y + 0.18, l.z, 0.06, 0.04, 0.05, 10); return; }
-    g.paint(color); g.lathe(l.x, l.y, l.z, [[0.27, 0], [0.255, 0.05], [0.17, 0.14], [0.06, 0.2], [0.03, 0.24]], 18);
-    g.paint('#fff0d2'); g.lathe(l.x, l.y, l.z, [[0.27, 0], [0.245, 0.045], [0.16, 0.13], [0.05, 0.19]], 18, { flip: true });
-  }
-  glow.paint(hot); glow.ball(l.x, l.y + 0.045, l.z, 0.07, 0.075, 0.07, 10);
+  const { x, y, z } = l, hang = (top, X = x, Z = z) => g.tube([[X, WALL_H, Z], [X, top, Z]], 0.01, 4), dome = (color, seg = 18) => {
+    g.paint(color); g.lathe(x, y, z, [[0.29, 0], [0.275, 0.07], [0.2, 0.18], [0.07, 0.25], [0.03, 0.29]], seg); g.paint(WHITE); g.lathe(x, y, z, [[0.29, 0], [0.265, 0.065], [0.19, 0.17], [0.05, 0.23]], seg, { flip: true });
+    glow.paint(hot); glow.ball(x, y + 0.05, z, 0.085, 0.085, 0.085, 10);
+  };
+  g.paint(INK);
+  if (l.room === 'living') {                      // a doughnut
+    const ring = (r, h) => Array.from({ length: g.simple ? 11 : 19 }, (_, i) => { const a = i / (g.simple ? 10 : 18) * 6.283; return [x + Math.cos(a) * r, y + h, z + Math.sin(a) * r]; });
+    for (const a of [0.5, 2.6, 4.7]) g.tube([[x, WALL_H, z], [x + Math.cos(a) * 0.26, y + 0.12, z + Math.sin(a) * 0.26]], 0.006, 3);
+    glow.paint(hot.map((v, i) => v * [0.62, 0.52, 0.42][i])); glow.tube(ring(0.26, 0.06), 0.105, 8); g.paint(LOUD.pink); g.tube(ring(0.262, 0.085), 0.104, 8);
+    if (!g.simple) for (let i = 0; i < 22; i++) { const a = i * 2.4, b = (i % 5) / 5 * 2.2 - 0.6, r = 0.262 + Math.cos(b) * 0.107; g.paint([WHITE, LOUD.yellow, LOUD.aqua][i % 3]); g.at(x + Math.cos(a) * r, y + 0.085 + Math.sin(b) * 0.107, z + Math.sin(a) * r, { ry: i, rz: i }, () => g.box(0, 0, 0, 0.032, 0.012, 0.012, 0)); }
+  } else if (l.room === 'bedroom') {              // a cloud
+    hang(y + 0.18); for (const [a, h, b, r] of [[0, 0.09, 0, 0.17], [-0.17, 0.05, 0.03, 0.12], [0.17, 0.05, -0.03, 0.13], [0.02, 0.04, 0.14, 0.12], [-0.02, 0.04, -0.14, 0.12]]) { glow.paint(hot.map((v, i) => v * [0.6, 0.58, 0.66][i] * (r > 0.15 ? 1.1 : 0.95))); glow.ball(x + a, y + h, z + b, r, r * 0.85, r, 10); }
+  } else if (l.room === 'bathroom') for (const [a, h, b, r] of [[0, 0, 0, 0.15], [0.2, 0.14, 0.05, 0.1], [-0.14, 0.18, -0.08, 0.075]]) { g.paint(INK); hang(y + h + r, x + a, z + b); glow.paint(hot.map((v, i) => v * [0.6, 0.64, 0.72][i])); glow.ball(x + a, y + h, z + b, r, r, r, 12); }        // bubbles
+  else if (l.room === 'shed') { hang(y + 0.18); g.cyl(x, y + 0.08, z, 0.045, 0.035, 0.12, 8); glow.paint(hot); glow.ball(x, y + 0.03, z, 0.085, 0.1, 0.085, 10); } else { hang(y + 0.28); dome({ kitchen: LOUD.yellow, hall: LOUD.aqua, study: LOUD.violet }[l.room] ?? LOUD.pink); }
 }
-/** Little six-sided glass lantern, y = bottom, about 0.36 m tall at scale 1. */
-export function fanous(g, glow, x, y, z, color, s = 1) {
-  const c = rgb(color);
-  g.paint('#c9923a');
-  g.lathe(x, y, z, [[0.07, 0], [0.09, 0.03], [0.075, 0.05]].map(p => p.map(v => v * s)), 6, { capStart: true, capEnd: true });
-  g.lathe(x, y + 0.24 * s, z, (g.simple ? [[0.115, 0], [0.05, 0.08], [0.004, 0.16]] : [[0.115, 0], [0.1, 0.03], [0.05, 0.08], [0.02, 0.1], [0.022, 0.13], [0.004, 0.16]]).map(p => p.map(v => v * s)), 6, { capStart: true });
-  glow.paint([c[0] * 1.5 + 0.35, c[1] * 1.5 + 0.2, c[2] * 1.5 + 0.06]);
-  glow.lathe(x, y + 0.05 * s, z, [[0.075, 0], [0.105, 0.19]].map(p => p.map(v => v * s)), 6);
-  g.paint('#8a5f2a');
-  for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2, X = Math.cos(a) * s, Z = Math.sin(a) * s; g.tube([[x + X * 0.078, y + 0.05 * s, z + Z * 0.078], [x + X * 0.109, y + 0.24 * s, z + Z * 0.109]], 0.006 * s, 3); }
+/** Ball of coloured glass with a light in it; (x, y, z) = centre. */
+export function globe(g, glow, x, y, z, color, r) {
+  glow.paint(rgb(color).map(v => v * 1.15 + 0.05)); glow.ball(x, y, z, r, r, r, g.simple ? 14 : 12);          // close to the camera at times, so not too few corners
+  g.paint(WHITE); g.lathe(x, y - r * 1.12, z, [[r * 0.3, 0], [r * 0.62, r * 0.32]], 8, { capStart: true });
 }

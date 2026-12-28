@@ -8,11 +8,12 @@ import { makeWorld, createActor, stepActor, lineOfSight, raycast, floorAt } from
 import { moveMods, nextSeed } from './shared/sim.js';
 import { buildWorldAsync } from './render/world.js';
 import { setupRenderer } from './render/lighting.js';
-import { createSeeker, createHider } from './render/characters.js';
+import { createSeeker } from './render/characters.js';
+import { createHider } from './render/critters.js';
 import { createFx } from './render/fx.js';
 import { CameraRig } from './camera.js';
 import { History } from './ui/history.js';
-import { findStage, lineUp } from './ui/stage.js';
+import { findStage, lineUp, beside, FRONT_ROW } from './ui/stage.js';
 import { Governor, Pacer, guessQuality, pixelRatio } from './ui/quality.js';
 import { Coach } from './ui/coach.js';
 import { Boarding, boardProgress, boardsAhead, findOpening } from './ui/boarding.js';
@@ -23,8 +24,9 @@ import { prepareLevel } from './levels.js';
 
 const STEP = 1 / 60, HUD_MS = 45;            // physics step; how often texts and buttons are brought up to date
 const BUILD_STEPS = 430;                      // of buildWorldAsync, for the loading bar
-const CORAL = '#ff7d5c', HONEY = '#ffc777', TEAL = '#7cc4b4';
-const CAUGHT_SHOW_MS = 2600;                 // how long a caught kid stays visible, and how long their own camera lingers
+const CORAL = '#ff3d9a', HONEY = '#ffe11a', TEAL = '#17dccb';
+const PORTRAIT_WIDE = 1.6;                   // how much wider an upright phone sees the title and the lobby
+const CAUGHT_SHOW_MS = 2600;                 // how long a caught brainrot stays visible, and how long their own camera lingers
 const JUMP_CUE_MS = 650;                     // the jump prompt opens this long before the shock wave arrives (a jump clears it for 680 ms)
 const WAVE_MS = SLAM.radius / SLAM.speed * 1000;
 const MARKERS = { [PHASE.HIDING]: [3, 14], [PHASE.SEEKING]: [2, 8] };        // how many free hiding places are pointed out, how far away
@@ -38,8 +40,8 @@ const nextPaint = () => new Promise(done => { requestAnimationFrame(() => setTim
 
 export class Game {
   /** settings is the live preferences object, saveSettings() stores it; gpu names the graphics chip; onLoading(text | null, { progress: 0..1, failed }) shows or hides the loading screen; onMode(name) follows the phase. */
-  constructor({ canvas, hud, audio, input, settings, saveSettings, gpu, reducedMotion, onLoading, onMode, onMenu }) {
-    Object.assign(this, { canvas, hud, audio, input, settings, onLoading, onMode, onMenu });
+  constructor({ canvas, hud, audio, voice, input, settings, saveSettings, gpu, reducedMotion, onLoading, onMode, onMenu }) {
+    Object.assign(this, { canvas, hud, audio, voice, input, settings, onLoading, onMode, onMenu });
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !input.touch, powerPreference: 'high-performance' });
     this.renderer.debug.checkShaderErrors = !input.touch;     // asking for errors makes the page wait for the graphics driver
     this.scene = new THREE.Scene();
@@ -47,7 +49,7 @@ export class Game {
     this.scene.add(this.camera);
     this.rig = new CameraRig(this.camera, { reducedMotion });
     this.history = new History();
-    this.understudies = [];                  // a Sahur and a kid nobody sees: they keep the shaders and shapes of all others loaded
+    this.understudies = [];                  // a Sahur and a brainrot nobody sees: they keep the shaders and shapes of all others loaded
     this.newChar = false;                    // one was made in this frame
     this.chars = new Map();                  // player id -> { char, key, x, y, z, speed, stride, bodyYaw }
     this.session = null;
@@ -86,7 +88,7 @@ export class Game {
     this.lastEvent = -1;
     this.swing = { at: 0, readyAt: 0 };
     this.slamAt = 0;                         // when this player pressed slam, until the host confirms it
-    this.knocked = null;                     // how many kids this player's current slam has knocked down
+    this.knocked = null;                     // how many brainrots this player's current slam has knocked down
     this.hasMoved = false;
     this.lingers = false;                    // the camera has found its place for the moment after being caught
     this.stunUntil = 0; this.charged = false;
@@ -212,7 +214,7 @@ export class Game {
 
   resize() {
     const w = this.canvas.clientWidth || innerWidth || 1, h = this.canvas.clientHeight || innerHeight || 1, high = this.quality === 'high', { touch } = this.input;
-    Object.assign(this, { w, h });
+    Object.assign(this, { w, h, notch: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sat')) || 0 });
     this.renderer.setPixelRatio(pixelRatio({ w, h, high, touch, dpr: devicePixelRatio || 1, step: this.governor.step, pixels: this.pixels }));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
@@ -248,28 +250,41 @@ export class Game {
 
   // ---- title + lobby ------------------------------------------------------------------------
 
-  /** The title shows Sahur alone; in the lobby everybody who joined lines up in front of him. */
+  /** The title shows Sahur and the creature this player picked; in the lobby everybody who joined lines up in front of him. */
   idle(S, dt) {
     const { stage, camera } = this, t = this.clock, { w, h } = this;
     const cast = [{ id: 'stage', role: 'seeker', name: '', color: 0, ...stage.sahur, y: 0 }];
-    S?.players.forEach((p, i) => cast.push({ ...p, role: 'hider', y: 0, ...lineUp(stage, i, S.players.length) }));
+    const portrait = w < 720, small = portrait && h <= 700, mine = S?.players.find(p => p.id === this.session.selfId);
+    if (S) [mine, ...S.players.filter(p => p !== mine)].filter(Boolean).forEach((p, i) => cast.push({ ...p, role: 'hider', y: 0, hop: i >= FRONT_ROW && !this.rig.still, ...lineUp(stage, i, S.players.length) }));
+    else cast.push({ id: 'pick', role: 'hider', name: '', color: this.settings.color, y: 0, ...beside(stage, portrait, small) });
     this.pruneChars(new Set(cast.map(c => c.id)));
     for (const c of cast) {
-      const rec = this.char(c);
+      const known = this.chars.get(c.id)?.char, rec = this.char(c);
       if (!rec) continue;
+      const fresh = rec.char !== known;
+      if (c.role === 'hider') {                                       // a new one drops in, lands with a puff and does its trick
+        if (fresh) rec.drop = 1;
+        if (rec.drop > 0) {
+          rec.drop = Math.max(0, rec.drop - dt * 2.6);
+          c.y = rec.drop * rec.drop * 1.5; c.air = rec.drop > 0;
+          if (!rec.drop) { this.fx.dust(c.x, 0, c.z, 2); rec.char.joke(); }
+        } else if (c.hop) {                                           // the second row jumps to get into the picture too
+          c.y = Math.max(0, Math.sin(t * 0.0075 + rec.phase)) * 0.5; c.air = c.y > 0;
+        }
+      }
       if (rec.char.nameTag) rec.char.nameTag.visible = false;         // the player list next to it has the names
       const knocking = c.role === 'seeker' ? (t % 11000) - 6000 : -1;      // now and then he knocks on his own chest
       rec.char.update(dt, this.pose({ ...c, pitch: 0, speed: 0 }, { t: t + rec.phase, call: knocking > 0 && knocking < 1900 ? knocking : -1 }));
     }
-    const close = S ? 0.6 : 0, [fx, fz] = fwd(stage.view);
+    const close = S && S.players.length < 6 ? 0.6 : 0, [fx, fz] = fwd(stage.view);
     this.rig.drift({ x: stage.camera.x + fx * close, y: stage.camera.y, z: stage.camera.z + fz * close }, { x: stage.sahur.x, y: S ? 1.02 : 1.2, z: stage.sahur.z }, t, dt);
-    // the menu column covers the left (or, on phones, the lower part), so the picture is shifted the other way
-    const portrait = w < 720;
-    if (S && !portrait) camera.clearViewOffset(); else camera.setViewOffset(w, h, portrait ? 0 : -w * 0.2, portrait ? h * 0.2 : 0, w, h);
+    // the menus cover the left (or, on phones, the lower or the upper part), so the picture is shifted the other way
+    if (!portrait) { const flat = h <= 520; camera.setViewOffset(w, h, -w * (S ? flat ? 0.17 : 0.1 : flat ? 0.31 : 0.2), 0, w, h); }
+    else { const W = w / PORTRAIT_WIDE, H = h / PORTRAIT_WIDE; camera.setViewOffset(W, H, (W - w) / 2 - (small && !S ? w * 0.3 : 0), (H - h) / 2 + h * (S ? -0.13 : small ? 0.29 : 0.195) - (S || small ? 0 : this.notch), w, h); }      // and wider, for all of them
     this.view.update(dt, t, { doors: this.world.doors, camera, focus: stage.sahur });
     this.fx.update(dt, t, camera);
     this.hearAt({ x: camera.position.x, y: 1.5, z: camera.position.z });
-    this.audio.update({ outdoors: 1, danger: 0, final: false });
+    this.audio.update({ outdoors: 1, danger: 0, final: false, lobby: !!S });
     if (S) {
       const me = S.players.find(p => p.id === this.session.selfId);
       if (me) this.session.send({ ep: me.ep, x: me.x, y: me.y, z: me.z, yaw: me.yaw, pitch: 0, crouch: false, sprint: false, air: false, moving: false });
@@ -291,21 +306,23 @@ export class Game {
       hud.reset(); this.fxReset();
       this.aimView();
       Object.assign(this, { pings: [], watch: null, finalShown: false, callShown: null, spawnYaw: true, lastTick: 0, hudAt: 0 });
+      if (role !== 'none') this.voice.say(role === 'seeker' ? 'count' : 'hide', me.color);
       this.doorGuess.clear(); this.tauntAt.clear();
       this.swing = { at: 0, readyAt: 0 };
       this.slamAt = this.stunUntil = this.stayUntil = 0; this.away = false; this.charged = false; this.knocked = null; this.hasMoved = false;
-      if (role === 'hider') hud.roleCard(role, me.color); else if (role === 'none') hud.banner('A round is running', 'You are watching. You join in when the next one starts.', { ms: 4500 });
+      if (role === 'hider') hud.roleCard(role, me.color); else if (role === 'none') hud.banner('A round is *running*', 'You are watching. You join in when the next one starts.', { ms: 4500 });
     }
     if (S.phase === PHASE.SEEKING && !first) {
       hud.hideCard();
-      if (role === 'seeker') hud.banner('Go and find them', this.input.touch ? `${this.settings.lefty ? 'Right thumb walks, left' : 'Left thumb walks, right'} thumb looks.` : 'W A S D to move, Shift to run.');
-      else if (role === 'hider') hud.banner('Sahur is coming', 'Stay quiet. Answer when he knocks.', { alarm: true });
-      audio.play('tung', { gain: 0.9 }); audio.play('tung', { gain: 0.9, delay: 0.22 }); audio.play('tung', { gain: 1, delay: 0.44, pitch: 0.84 });
+      if (role === 'seeker') hud.banner('Go and *cook* them', this.input.touch ? `${this.settings.lefty ? 'Right thumb walks, left' : 'Left thumb walks, right'} thumb looks.` : 'W A S D to move, Shift to run.');
+      else if (role === 'hider') hud.banner('Tung Tung is *coming*', 'Stay quiet. Answer when he knocks.', { alarm: true });
+      audio.play('tung', { gain: 0.9 }); audio.play('tung', { gain: 0.9, delay: 0.22 }); audio.play('tung', { gain: 1, delay: 0.44, pitch: 0.84 }); audio.play('bass', { gain: 0.7, delay: 0.46 }); this.voice.say('seek', 0, 700);
     }
     if (S.phase === PHASE.RESULTS) {
       this.resultsAt = this.clock;
       const won = role === 'seeker' ? S.results?.winner === 'seeker' : role === 'hider' ? S.results?.winner === 'hiders' && me.status === 'alive' : true;
       audio.play(won ? 'win' : 'lose', { gain: 0.8, delay: 0.5 });
+      this.voice.say(S.results?.winner === 'seeker' ? 'seekerWins' : 'hidersWin', 0, 2300);
     }
     prepareLevel(S.phase === PHASE.LOBBY || S.phase === PHASE.HIDING ? S.seed : nextSeed(S.seed));       // the next house is ready long before it is needed
     this.onMode(S.phase);
@@ -349,7 +366,7 @@ export class Game {
   noteAway(S, role) {
     if (this.part?.seed === S.seed && this.part.role !== 'none' && role === 'none') {
       this.away = true;
-      this.hud.banner('You were away too long', 'The round went on without you. You join in again next time.', { ms: 5000 });
+      this.hud.banner('You were away *too long*', 'The round went on without you. You join in again next time.', { ms: 5000 });
     }
     this.part = { seed: S.seed, role };
   }
@@ -430,7 +447,7 @@ export class Game {
     this.session.send({ ep: this.ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: a.pitch, crouch: a.crouch, sprint: a.sprinting, air: !a.grounded, moving: a.moving && !mods.frozen });
   }
 
-  /** Aim assist, for thumbs only: kids Sahur can see make his view a little stickier, and draw the bat. */
+  /** Aim assist, for thumbs only: brainrots Sahur can see make his view a little stickier, and draw the bat. */
   help(S, me, t, dt) {
     const { input } = this, off = me.role !== 'seeker' || S.phase !== PHASE.SEEKING || t < this.swing.at - 1;
     if (off) { input.grip = 1; return; }
@@ -497,7 +514,7 @@ export class Game {
       if (p.role === 'seeker') seekerPos = at;
       const rec = this.char(p), caughtT = p.status === 'caught' ? t - p.caughtAt : -1;
       if (!rec) continue;
-      // Sahur's screen never contains hidden kids, nor anybody at all while he is counting.
+      // Sahur's screen never contains hidden brainrots, nor anybody at all while he is counting.
       const show = p.status !== 'spectating' && at.spot < 0 && p.spot < 0 && caughtT < CAUGHT_SHOW_MS && !(blind && !mine);
       rec.char.group.visible = show;
       if (rec.char.nameTag) rec.char.nameTag.visible = !mine && me?.role !== 'seeker' && p.id !== this.watch && Math.hypot(at.x - this.camera.position.x, at.z - this.camera.position.z) > 1.8;
@@ -562,7 +579,7 @@ export class Game {
     const { rig, input } = this, lingering = me?.status === 'caught' && t - me.caughtAt < CAUGHT_SHOW_MS;
     if (me && me.role !== 'none' && (alive || lingering)) {
       const spot = alive ? this.level.spots[me.spot] : null;
-      this.watching = null;
+      this.watching = null; this.watchedSpot = '';
       if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: 0, z: spot.z }; }
       const at = alive ? this.shown : { ...(this.history.sample(me.id, rt) ?? me), crouch: false };
       if (alive) this.lingers = false; else if (!this.lingers) { this.lingers = true; input.yaw = rig.roomiest(this.world, at, input.yaw, S.players.find(p => p.role === 'seeker')); input.pitch = -0.25; rig.dist = 9; }
@@ -574,8 +591,10 @@ export class Game {
     const list = this.watchable(S);
     if (!list.some(p => p.id === this.watch)) this.watch = (list.find(p => p.role === 'hider') ?? list[0])?.id ?? null;
     const target = list.find(p => p.id === this.watch), at = target && this.history.sample(target.id, rt);
-    this.watching = target ? `${target.name}${target.role === 'seeker' ? ' (Sahur)' : target.spot >= 0 ? ` (${SPOT_NAMES[this.level.spots[target.spot]?.type] ?? 'hidden'})` : ''}` : null;
+    this.watching = target ? `${target.name}${target.role === 'seeker' ? ' (Tung Tung)' : target.spot >= 0 ? ` (${SPOT_NAMES[this.level.spots[target.spot]?.type] ?? 'hidden'})` : ''}` : null;
     const spot = target && this.level.spots[target.spot];
+    const seen = spot ? `${target.id}:${spot.id}` : '';
+    if (seen !== this.watchedSpot) { this.watchedSpot = seen; if (spot) { input.yaw = Math.atan2(spot.x - spot.exit.x, spot.z - spot.exit.z); input.pitch = 0; } }      // begin with a look out of it
     if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: 0, z: spot.z }; }
     const from = at ?? { ...this.level.seekerSpawn, y: 0 };
     rig.follow(this.world, from, target?.role ?? 'hider', input.yaw, input.pitch, dt, { firstPerson: false });
@@ -620,7 +639,7 @@ export class Game {
     if (name === 'interact' || name === 'primary') return this.interact(S, me, t);
     if (name === 'ability' && seeks && t >= me.callReadyAt && !S.call) { this.session.action('call'); this.coach.learned('call'); }
     if (name === 'ability' && hunted && t >= me.tauntReadyAt) { this.session.action('taunt'); this.coach.learned('taunt'); }
-    if (name === 'slam' && seeks && me.ult >= 1 && !me.slamAt && !S.slam && t - this.swing.at > SWING.windupMs + SWING.activeMs && (!S.call || S.call.done)) { this.slamAt = t; this.session.action('slam'); }
+    if (name === 'slam' && seeks && me.ult >= 1 && !me.slamAt && !S.slam && t - this.swing.at > SWING.windupMs + SWING.activeMs && (!S.call || S.call.done)) { this.slamAt = t; this.hud.banner(''); this.session.action('slam'); }
     if (name === 'decoy' && hunted && me.decoys > 0 && me.spot < 0) { this.session.action('decoy'); this.coach.learned('decoy'); }
   }
 
@@ -714,12 +733,12 @@ export class Game {
   /** The big timed prompt: answer the call, jump the shock wave, or get up again. */
   callout(me, call, wave, t) {
     const { touch } = this.input;
-    if (call) return { kind: 'answer', title: call.open ? 'Answer now!' : 'He is knocking', button: !call.open ? 'Wait for knock three' : touch ? 'Tap to answer' : 'Press E', press: 'interact', ...call };
-    if (this.alive && t < me?.stunUntil) return { kind: 'down', title: 'Knocked down', button: 'Getting up', press: null, open: false, left: (me.stunUntil - t) / SLAM.stunMs, beat: null };
+    if (call) return { kind: 'answer', title: call.open ? 'Answer *now!*' : 'He is *knocking*', button: !call.open ? 'Wait for the third' : touch ? 'Tap to answer' : 'Press E', press: 'interact', ...call };
+    if (this.alive && t < me?.stunUntil) return { kind: 'down', title: 'Knocked *down*', button: 'Getting up', press: null, open: false, left: (me.stunUntil - t) / SLAM.stunMs, beat: null };
     if (!wave) return null;
-    if (me.spot >= 0) return { kind: 'wave', title: 'Shock wave!', button: touch ? 'Get out and jump' : 'E to get out, then jump', press: 'interact', open: true, left: wave.arrives / wave.total, beat: null };
+    if (me.spot >= 0) return { kind: 'wave', title: '*Shock* wave!', button: touch ? 'Get out and jump' : 'E to get out, then jump', press: 'interact', open: true, left: wave.arrives / wave.total, beat: null };
     const open = wave.arrives <= JUMP_CUE_MS;
-    return { kind: 'wave', title: open ? 'Jump!' : 'Shock wave!', button: !open ? 'Get ready to jump' : touch ? 'Tap to jump' : 'Press Space', press: 'jump', open, left: wave.arrives / (open ? JUMP_CUE_MS : wave.total), beat: null };
+    return { kind: 'wave', title: open ? '*Jump!*' : '*Shock* wave!', button: !open ? 'Get ready to jump' : touch ? 'Tap to jump' : 'Press Space', press: 'jump', open, left: wave.arrives / (open ? JUMP_CUE_MS : wave.total), beat: null };
   }
 
   /** Sound wave rings on each knock, and the verdict for both sides once the window has closed. */
@@ -733,13 +752,13 @@ export class Game {
       const mine = me && c.targets.includes(me.id), verdict = c.answered.includes(me?.id) ? 'answered' : c.failed.includes(me?.id) ? 'failed' : null;
       if (mine && verdict && !this.callShown.verdict) {
         this.callShown.verdict = verdict;
-        if (verdict === 'answered') hud.banner('He heard you answer', 'You stay unseen this time.', { ms: 1800 });
-        else if (!c.done) hud.banner('Too early', 'Answer after the third knock.', { alarm: true, ms: 1800 });
+        if (verdict === 'answered') hud.banner('*Too easy*', 'He heard you answer. You stay unseen.', { ms: 1800 });
+        else if (!c.done) hud.banner('Too *early*', 'Answer after the third knock.', { alarm: true, ms: 1800 });
       }
       if (c.done && !this.callShown.done && me?.role === 'seeker') {
         const n = c.failed.length;
         this.callShown.done = true;
-        hud.banner(n ? `${n === 1 ? 'One kid' : `${n} kids`} stayed silent` : 'No one gave themselves away', n ? 'Follow the marks before they fade.' : '', { ms: 2200 });
+        hud.banner(n ? `*${n}* stayed silent` : '*Nobody* showed up', n ? 'Follow the marks before they fade.' : '', { ms: 2200 });
       }
       return;
     }
@@ -814,11 +833,11 @@ export class Game {
           fx.reveal(e.target, hit.x, 0.8, hit.z, SLAM.stunMs);
           this.ping({ x: hit.x, z: hit.z, kind: 'reveal', color: CORAL, ms: SLAM.stunMs });
           const n = this.knocked ? ++this.knocked.n : 1;
-          hud.banner(`${n === 1 ? 'One kid' : `${n} kids`} knocked down`, 'Get them before they are up!', { ms: 2000 });
+          hud.banner(`*${n}* knocked down`, 'Get them before they are up!', { ms: 2000 });
         }
         break;
       }
-      case 'dodge': if (own) { hud.banner('Dodged!', 'Now run!', { ms: 1300 }); audio.play('bell', { f: 784, gain: 0.8 }); } break;
+      case 'dodge': if (own) { hud.banner('*Too easy*', 'Now run!', { ms: 1300 }); this.voice.say('dodge'); audio.play('bell', { f: 784, gain: 0.8 }); } break;
       case 'door': {
         const d = this.level.doors[e.door];
         if (!d || (own && this.ownDoor?.id === e.door && t < this.ownDoor.until)) break;
@@ -835,14 +854,14 @@ export class Game {
       case 'noise': return this.onNoise(e, me, own);
       case 'taunt':
         this.tauntAt.set(e.by, t);
-        if (own) hud.banner(e.points ? `+${e.points} points` : 'He is too far away', e.points ? 'He heard that. Move!' : 'Taunts only count close to Sahur.', { ms: 1800 });
+        if (own) hud.banner(e.points ? `*+${e.points}* aura` : 'Too *far* away', e.points ? 'He heard that. Move!' : 'Taunts only count close to Tung Tung.', { ms: 1800 });
         break;
       case 'answer':
         if (watching && by) audio.play('answer', { at: own ? null : { x: by.x, y: 1, z: by.z }, gain: 0.7, range: 16 });
         break;
       case 'reveal':
         if (e.target === me?.id) {
-          hud.banner('He knows where you are', 'You are marked for a few seconds. Run!', { alarm: true });
+          hud.banner('He knows *where you are*', 'You are marked for a few seconds. Run!', { alarm: true });
           audio.play('alert');
           this.rig.shake(0.25);
         } else if (me?.role === 'seeker' || !this.alive) {
@@ -850,7 +869,7 @@ export class Game {
           if (me?.role === 'seeker') this.ping({ x: e.x, z: e.z, kind: 'reveal', color: CORAL, ms: CALL.revealMs });
         }
         break;
-      case 'decoy': if (own) hud.banner('Alarm set', 'It rings in 3 seconds.', { ms: 1500 }); break;
+      case 'decoy': if (own) hud.banner('Alarm *set*', 'It rings in 3 seconds.', { ms: 1500 }); break;
       case 'join': if (by && !own && !by.bot) hud.feed(`${by.name} joined`, TEAL); break;
       case 'left': hud.feed(`${e.name} left`, HONEY); break;
     }
@@ -873,13 +892,15 @@ export class Game {
 
   onHit(e, S, me) {
     const { hud, audio, fx } = this, target = S.players.find(p => p.id === e.target), mine = e.target === me?.id;
-    fx.hit(e.x, 0.9, e.z);
+    fx.hit(e.x, 0.9, e.z, 'COOKED!');
     audio.play('crack', { at: mine ? null : { x: e.x, y: 1, z: e.z }, range: 40, ref: 4, gain: 1.2 });
-    if (target) hud.feed(mine ? 'Sahur caught you' : `Sahur caught ${target.name}`, PLAYER_COLORS[target.color]);
+    audio.play('bass', { at: mine || e.by === me?.id ? null : { x: e.x, y: 1, z: e.z }, range: 60, ref: 9, gain: 0.9, delay: 0.1 });
+    if (target) this.voice.say('caught', target.color, 450);
+    if (target && !mine) hud.feed(`${target.name} got cooked`, PLAYER_COLORS[target.color]);
     if (mine) {
-      hud.flash('caught'); this.rig.shake(1); buzz('caught', this.settings); audio.play('lose', { gain: 0.45, delay: 0.35 });
-      hud.banner('Sahur found you', 'You can watch the others now.', { alarm: true, ms: 2600, delay: 900 });   // after the comic burst
-    } else if (e.by === me?.id) { this.rig.shake(0.5); buzz('catch', this.settings); hud.banner(`Got ${target?.name ?? 'one'}!`, `+${SCORE.catch} points`, { ms: 1700, delay: 1000 }); }
+      hud.flash('caught'); this.rig.shake(1); buzz('caught', this.settings); audio.play('lose', { gain: 0.45, delay: 0.55 });
+      hud.banner('You got *cooked*', 'You can watch the others now.', { alarm: true, ms: 2600, delay: 900 });   // after the comic burst
+    } else if (e.by === me?.id) { this.rig.shake(0.5); buzz('catch', this.settings); hud.banner(`${target?.name ?? 'One'} is *cooked*`, `+${SCORE.catch} aura`, { ms: 1700, delay: 1000 }); }
   }
 
   onNoise(e, me, own) {
@@ -899,7 +920,7 @@ export class Game {
       if (e.kind === 'ping') audio.play('bell', { f: 660, gain: 0.5 });
       fx.ping(e.x, e.z, PING_COLOR[e.kind], quiet ? 1 : e.kind === 'rustle' ? 1.2 : e.kind === 'hammer' ? 1.6 : 2.6);
       this.ping({ x: e.x, z: e.z, kind: e.kind, color: PING_COLOR[e.kind], ms: quiet ? 900 : PING_SHOW_MS, by: e.by });
-    } else if (!seeker && e.kind === 'ping' && e.by === me?.id) this.hud.banner('Sahur can sense you', 'Keep moving.', { alarm: true, ms: 1700 });
+    } else if (!seeker && e.kind === 'ping' && e.by === me?.id) this.hud.banner('He can *sense* you', 'Keep moving.', { alarm: true, ms: 1700 });
   }
   shakeNear(x, z) { const s = this.level.spots.find(q => Math.hypot(q.x - x, q.z - z) < 0.6); if (s && !this.blind) this.view.spotShake(s.id, false); }
 
@@ -913,12 +934,12 @@ export class Game {
   showHud(S, me, alive, t, danger, final, blind, seekerDist) {
     const { hud } = this, role = me?.role ?? 'none', seeking = S.phase === PHASE.SEEKING, left = Math.max(0, S.phaseEnd - t);
     const active = alive && S.phase !== PHASE.RESULTS, { job } = this.boarding, hiding = active && role === 'hider', spot = hiding ? this.level.spots[me.spot] : null;
-    if (final && !this.finalShown && left > FINAL.lastMs - 4000) hud.banner('Last 30 seconds', role === 'seeker' ? 'You are faster now. Finish it!' : active ? 'Sahur is faster and can sense you.' : 'Sahur is faster now.', { alarm: true, ms: 3000 });
+    if (final && !this.finalShown && left > FINAL.lastMs - 4000) { this.voice.say('last'); this.audio.play('bass', { gain: 0.8 }); hud.banner('Last *30 seconds*', role === 'seeker' ? 'You are faster now. Finish it!' : active ? 'He is faster and can sense you.' : 'Tung Tung is faster now.', { alarm: true, ms: 3000 }); }
     this.finalShown ||= final;
-    if (role === 'seeker' && active && me.ult >= 1 && !this.charged) { this.audio.play('charged', { gain: 0.8 }); buzz('ready', this.settings); hud.banner('Slam is ready', this.input.touch ? 'Tap Slam near a hiding kid.' : 'Press R near a hiding kid.', { ms: 2600 }); }
+    if (role === 'seeker' && active && me.ult >= 1 && !this.charged) { this.audio.play('charged', { gain: 0.8 }); buzz('ready', this.settings); hud.banner('Slam is *ready*', this.input.touch ? 'Tap Slam near a hiding place.' : 'Press R near a hiding place.', { ms: 2600 }); }
     this.charged = role === 'seeker' && me.ult >= 1;
     if (this.knocked && t > this.knocked.until) {
-      if (active && !this.knocked.n) hud.banner('No one was hit', 'Look through the holes.', { ms: 2000 });
+      if (active && !this.knocked.n) hud.banner('Nobody was hit', 'Look through the holes.', { ms: 2000 });
       this.knocked = null;
     }
     // count the last seconds of either phase out loud

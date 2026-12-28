@@ -1,0 +1,64 @@
+// The narrator: far too serious about all of this. He uses the browser's own speech, Italian if there is such a voice, and is
+// never needed to play. He only ever says the lines below and the names of creatures, never what players typed: some
+// browsers send spoken text to a server.
+import { CRITTERS } from './shared/critters-data.js';
+import { creatureName } from './ui/faces.js';
+
+// id: [Italian, English, weight]. A line only cuts off one that weighs less, and is dropped when it cannot start at once.
+const LINES = {
+  pick: i => [CRITTERS[i].line, `${creatureName(i)}! ${any('Incredible!', 'Magnificent!', 'Dramatic!', 'Nobody asked!')}`, 1],
+  hello: () => ['Signore e signori... il nascondino!', 'Ladies and gentlemen... hide and seek!', 1],
+  hide: i => [`${creatureName(i)}... nasconditi!`, `${creatureName(i)}... hide!`, 2],
+  count: () => ['Tung Tung... non guardare!', 'Tung Tung... no peeking!', 2],
+  seek: () => ['Sahùùùr!', 'Sahoooor!', 2],
+  caught: i => any([`${creatureName(i)}... cotto!`, `${creatureName(i)}... cooked!`, 3], [`Mamma mia! ${creatureName(i)}... cotto a puntino!`, `Mamma mia! ${creatureName(i)}... well done!`, 3]),
+  dodge: () => ['Troppo facile.', 'Too easy.', 2],
+  last: () => ['Trenta secondi! Panico!', 'Thirty seconds! Panic!', 4],
+  seekerWins: () => any(['Tutti cotti. Un capolavoro.', 'Everybody is cooked. A masterpiece.', 5], ['Signori, il pranzo è servito.', 'Gentlemen, lunch is served.', 5]),
+  hidersWin: () => any(['Ancora crudi! Incredibile!', 'Still not cooked! Incredible!', 5], ['Tung Tung... che delusione.', 'Tung Tung... what a disappointment.', 5]),
+  test: () => ['Io sono il narratore. Molto importante.', 'I am the narrator. Very important.', 5],
+};
+const any = (...list) => list[Math.floor(Math.random() * list.length)];
+const START_MS = 1200, DEEP = /cosimo|luca|rocco|diego|giorgio|eddy|reed|male|daniel|fred/i;
+
+export class Narrator {
+  /** settings: live { narrator, volume }; duck(on) is told when he starts and stops, to turn the music down. */
+  constructor(settings, duck = () => {}) {
+    Object.assign(this, { settings, duck, synth: globalThis.speechSynthesis ?? null, weight: 0, line: null });
+    this.synth?.getVoices();                                   // some browsers only start loading them now
+  }
+
+  get voice() {
+    const list = this.synth.getVoices(), best = lang => list.filter(v => v.lang.toLowerCase().startsWith(lang)).sort((a, b) => b.localService - a.localService || DEEP.test(b.name) - DEEP.test(a.name))[0];
+    return best('it') ?? best('en') ?? null;
+  }
+
+  /** On phones the first call has to come from a tap. who = colour index, for the lines about a creature. */
+  say(id, who = 0, delay = 0) {
+    if (!this.synth || !this.settings.narrator || !this.settings.volume || document.hidden) return;
+    clearTimeout(this.waiting);
+    if (delay) { this.waiting = setTimeout(() => this.say(id, who), delay); return; }
+    try {
+      const [italian, english, weight] = LINES[id](who), { voice } = this;
+      if (this.line && weight <= this.weight && id !== 'pick') return;
+      if (this.line) this.hush();
+      const local = !voice || voice.lang.toLowerCase().startsWith('it'), line = new SpeechSynthesisUtterance(voice && local ? italian : english);
+      if (voice) { line.voice = voice; line.lang = voice.lang; }
+      Object.assign(line, { pitch: 0.55, rate: 0.92, volume: Math.min(1, this.settings.volume * 1.3) });
+      const done = () => { if (this.line === line) { this.line = null; this.duck(false); } };
+      line.onstart = () => { clearTimeout(this.late); if (this.line === line) this.duck(true); };
+      line.onend = line.onerror = done;
+      Object.assign(this, { line, weight });
+      this.synth.speak(line);
+      this.late = setTimeout(() => { if (this.line === line) this.hush(); }, START_MS);
+    } catch { this.line = null; }
+  }
+
+  hush() {
+    clearTimeout(this.waiting); clearTimeout(this.late);
+    if (!this.line) return;
+    this.line = null;
+    this.duck(false);
+    try { this.synth.cancel(); } catch { /* nothing to stop */ }
+  }
+}

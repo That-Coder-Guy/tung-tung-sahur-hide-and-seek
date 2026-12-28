@@ -1,6 +1,7 @@
 // Every sound in the game, synthesised with WebAudio. Positions are resolved by hand (pan + distance + a
 // lowpass behind walls), which is cheaper than PannerNodes and lets the level geometry muffle things.
 import { FLOOR, clamp } from './shared/constants.js';
+import { Beat, bassHit } from './beat.js';
 
 const REF = 2.2;                                             // metres at which a sound has full level
 const MOOD_S = 0.1;                                          // how often the continuous layers follow the game
@@ -8,14 +9,15 @@ const MOOD_S = 0.1;                                          // how often the co
 export class AudioEngine {
   /** light: a phone, which gets fewer sounds at once and a larger buffer */
   constructor(settings, { light = false } = {}) {
-    this.settings = settings;                                // live object: { volume }
+    this.settings = settings;                                // live object: { volume, music }
     this.light = light;
     this.maxSources = light ? 44 : 120;
     this.ctx = null;
     this.asleep = false;
     this.ear = { x: 0, y: 1.5, z: 0, yaw: 0 };
     this.occluded = () => false;                             // (from, to) => bool, set by the game
-    this.pulseStep = 0;
+    this.beat = new Beat();
+    this.ducked = false;                                     // the narrator is talking
   }
 
   /** Call from a click, tap or key press. Safe to call repeatedly. Also gets the sound back after a phone call. */
@@ -29,13 +31,15 @@ export class AudioEngine {
 
   build(ctx) {
     this.ctx = ctx;
-    this.nextMood = this.nextHeart = this.nextPulse = this.nextCricket = 0;      // in the time of this context
+    this.nextMood = this.nextHeart = this.nextCricket = 0;      // in the time of this context
     this.ends = [];                                          // when each running oscillator or noise stops
     const squash = new DynamicsCompressorNode(ctx, { threshold: -14, ratio: 5, attack: 0.003, release: 0.18 });
     this.master = new GainNode(ctx, { gain: this.settings.volume });
     this.master.connect(squash).connect(ctx.destination);
     this.sfx = new GainNode(ctx, { gain: 1 }); this.sfx.connect(this.master);
     this.bed = new GainNode(ctx, { gain: 0 }); this.bed.connect(this.master);
+    this.music = new GainNode(ctx, { gain: 0 }); this.music.connect(this.master);
+    this.beat = new Beat();
     const n = ctx.sampleRate * 2;
     this.noise = new AudioBuffer({ length: n, sampleRate: ctx.sampleRate });
     const d = this.noise.getChannelData(0);
@@ -57,6 +61,7 @@ export class AudioEngine {
   }
 
   setVolume(v) { this.settings.volume = v; if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
+  duck(on) { this.ducked = on; }
   /** The page went out of sight, or came back. */
   suspend(yes) {
     const { ctx } = this;
@@ -124,7 +129,7 @@ export class AudioEngine {
     src.start(t); src.stop(t + end + 0.05); this.ends.push(t + end);
   }
 
-  /** Continuous layers. mood = { outdoors 0..1, danger 0..1, final: bool, charge 0..1 (own slam, silent below half) } */
+  /** Continuous layers. mood = { outdoors 0..1, danger 0..1, final: bool, lobby: bool, charge 0..1 (own slam, silent below half) } */
   update(mood) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
@@ -149,13 +154,9 @@ export class AudioEngine {
       if (fear > 0.45) RECIPES.tung(this, out, t + 0.34, { pitch: 0.62, level: (fear - 0.45) * 0.5 });
       this.nextHeart = t + 1.15 - 0.6 * fear;
     }
-    for (this.nextPulse = Math.max(this.nextPulse, t); mood.final && this.nextPulse < t + 1.5 * MOOD_S;) {      // 144 bpm eighths, a minor second leaning on the root
-      const at = this.nextPulse, step = this.pulseStep++ % 16, root = step < 8 ? 73.4 : 77.8;
-      this.tone(this.sfx, at, { type: 'triangle', f: root * (step % 4 === 2 ? 2 : 1), dur: 0.19, gain: step % 4 ? 0.16 : 0.3 });
-      if (step % 4 === 0) this.hiss(this.sfx, at, { type: 'highpass', f: 5200, dur: 0.05, gain: 0.05 });
-      if (step === 12 || step === 14) RECIPES.tung(this, this.sfx, at, { pitch: 1.3, level: 0.16 });
-      this.nextPulse = at + 60 / 144 / 2;
-    }
+    const mode = this.settings.music === false ? null : mood.final ? 'final' : mood.lobby ? 'lobby' : null;
+    this.music.gain.setTargetAtTime((mood.final ? 0.45 : 0.4) * (this.ducked ? 0.35 : 1), t, 0.08);
+    this.beat.update(this, this.music, mode, (out, at, pitch, level) => RECIPES.tung(this, out, at, { pitch, level }));
   }
 }
 
@@ -276,6 +277,15 @@ const RECIPES = {
   click(a, out, t) { a.tone(out, t, { f: 720, f2: 540, dur: 0.06, gain: 0.5 }); a.hiss(out, t, { f: 2400, q: 2, dur: 0.02, gain: 0.7 }); },
   alert(a, out, t) { for (const [at, f] of [[0, 311], [0.13, 293], [0.26, 220]]) a.tone(out, t + at, { type: 'triangle', f, dur: 0.3, gain: 0.4, attack: 0.01 }); },
   bell(a, out, t, { f, level = 1 }) { for (const [r, g, d] of [[1, 1, 1.1], [2.76, 0.35, 0.5], [5.4, 0.12, 0.2]]) a.tone(out, t, { f: f * r, dur: d, gain: 0.32 * g * level }); },
-  win(a, out, t) { [392, 440, 523, 587, 784, 587, 784, 1046].forEach((f, i) => RECIPES.bell(a, out, t + i * 0.13 + (i > 4 ? 0.1 : 0), { f, level: 0.6 })); RECIPES.tung(a, out, t + 1.04, { pitch: 1.1 }); },
-  lose(a, out, t) { [523, 466, 392, 311, 262].forEach((f, i) => RECIPES.bell(a, out, t + i * 0.2, { f: f / 2, level: 0.7 })); for (let i = 0; i < 3; i++) RECIPES.tung(a, out, t + 1.1 + i * 0.26, { pitch: 0.7 }); },
+  bass: bassHit,
+  win(a, out, t) {
+    [[0, 392], [0.12, 392], [0.24, 392], [0.36, 523], [0.62, 494], [0.78, 523]].forEach(([at, f], i) => { for (const k of [1, 1.26, 1.5]) a.tone(out, t + at, { type: 'sawtooth', f: f * k * 0.97, f2: f * k, glide: 0.03, dur: i === 5 ? 0.9 : 0.16, gain: 0.13, attack: 0.012 }); });
+    bassHit(a, out, t + 0.78, { size: 0.5 });
+  },
+  /** A trombone that has given up. */
+  lose(a, out, t) {
+    [[0, 233], [0.36, 220], [0.72, 208]].forEach(([at, f]) => a.voice(out, t + at, [[0, f, 420, 900, 0], [0.05, f, 700, 1300, 1], [0.2, f, 480, 950, 0.7], [0.31, f * 0.985, 400, 800, 0]], { gain: 1.1 }));
+    a.voice(out, t + 1.08, [[0, 196, 420, 900, 0], [0.06, 196, 720, 1300, 1], [0.8, 190, 520, 1000, 0.8], [1.3, 131, 380, 760, 0]], { gain: 1.2, vibrato: 9 });
+    bassHit(a, out, t + 1.12, { size: 0.3 });
+  },
 };

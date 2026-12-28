@@ -110,7 +110,7 @@ const scenarios = {
       await inGame(ann);
       await ann.click('#btn-rules');
       const texts = () => ann.evaluate(() => [document.getElementById('lobby-hint').textContent, document.getElementById('out-rounds').textContent]);
-      assert.deepEqual(await texts(), ['You and a bot take turns as Sahur.', 'One as each role']);
+      assert.deepEqual(await texts(), ['You and a bot take turns as Tung Tung.', 'One as each role']);
       await ann.click('#set-mode button[value=bot]');
       await until(async () => (await texts())[1] === 'Two rounds', 2000, 'the rules to follow the bot');
       assert.match((await texts())[0], /You hide in every round/);

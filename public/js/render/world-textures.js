@@ -1,14 +1,15 @@
 // Procedural surface textures, painted per pixel into one 2D texture array (works without a DOM). Most layers are
-// near-white "detail" that multiplies the vertex colour, so one material covers every painted, wooden or tiled thing.
+// near-white "detail" that multiplies the vertex colour, so one material covers every painted, wooden or tiled thing. The loud
+// ones have two tones: white leaves the paint as it is, the second tone shifts it to a darker, warmer or colder neighbour.
 import * as THREE from '../../vendor/three.module.min.js';
 import { rng } from '../shared/constants.js';
 
 export const LAYER = {
   FLAT: 0, FLOORBOARDS: 1, TILES: 2, CARPET: 3, CONCRETE: 4, GRASS: 5, PATH: 6, PATIO: 7, SIDING: 8, BRICK: 9, ROOF: 10,
-  PLASTER: 11, STRIPES: 12, STARS: 13, DIAMOND: 14, WALLTILE: 15, GRAIN: 16, FABRIC: 17, LEAVES: 18, PLANKS: 19, CRACKS: 20,
+  PLASTER: 11, STRIPES: 12, BLOBS: 13, WAVES: 14, WALLTILE: 15, GRAIN: 16, FABRIC: 17, LEAVES: 18, PLANKS: 19, CRACKS: 20,
 };
 /** Metres covered by one repeat of each layer. */
-export const LAYER_SIZE = [1, 2, 1, 1, 2, 4, 2, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 0.4, 0.8, 1, 1.4];
+export const LAYER_SIZE = [1, 2, 1, 2, 2, 4, 2, 2, 1, 1, 1, 2, 1, 2, 1.8, 1, 1, 0.4, 0.8, 1, 1.4];
 
 // ---- tileable noise --------------------------------------------------------------------
 const LATTICE = (() => { const r = rng(77), a = new Float32Array(4096); for (let i = 0; i < 4096; i++) a[i] = r(); return a; })();
@@ -50,23 +51,23 @@ function boards(u, v, rows, joints, seed, o) {
   const k = (0.8 + tone * 0.16 + (g - 0.5) * 0.16) * (0.55 + 0.45 * seam(frac(y), 0.05)) * (0.7 + 0.3 * seam(frac(x), 0.012));
   tint(o, 1.03, 1 - tone * 0.03, 0.97 - tone * 0.06, k);
 }
-function star(x, y, r) {       // five-pointed star, 1 inside
-  const a = Math.atan2(x, y), d = Math.hypot(x, y), k = Math.abs(((a / (Math.PI * 2) * 5 + 5.5) % 1) - 0.5) * 2;
-  return d < r * (0.45 + 0.55 * k ** 1.5) ? 1 : 0;
-}
+/** Two tones: k = 1 keeps the paint, 0 multiplies it by the second tone c. */
+const duo = (o, c, k, shade = 1) => { for (let i = 0; i < 3; i++) o[i] = (c[i] + (1 - c[i]) * k) * shade; };
 const PAINT = [];
 PAINT[LAYER.FLAT] = (u, v, o) => grey(o, 0.97 + 0.03 * noise(u, v, 16, 16, 1));
 PAINT[LAYER.FLOORBOARDS] = (u, v, o) => boards(u, v, 10, 2, 11, o);
-PAINT[LAYER.TILES] = (u, v, o) => {
-  const x = u * 2, y = v * 2, chk = (Math.floor(x) + Math.floor(y)) & 1, s = Math.min(seam(frac(x), 0.03), seam(frac(y), 0.03));
-  const k = (chk ? 0.98 : 0.74) - 0.05 * fbm(u, v, 8, 21);
-  tint(o, 1, 1, 1, k * s + 0.62 * (1 - s));
+PAINT[LAYER.TILES] = (u, v, o) => {         // checkerboard, high gloss: a soft studio light painted on every tile
+  const x = u * 2, y = v * 2, fx = frac(x), fy = frac(y), s = Math.min(seam(fx, 0.022), seam(fy, 0.022)), shine = 0.93 + 0.07 * step(0.75, 0.15, Math.hypot(fx - 0.28, fy - 0.72));
+  if ((Math.floor(x) + Math.floor(y)) & 1) tint(o, 1, 1, 1, shine * (0.72 + 0.28 * s)); else tint(o, 0.36, 0.25, 0.62, (shine + (shine - 0.93) * 2) * (0.72 + 0.28 * s));
 };
-PAINT[LAYER.CARPET] = (u, v, o) => grey(o, 0.8 + 0.13 * noise(u, v, 90, 90, 31) + 0.07 * noise(u, v, 12, 12, 32));
+PAINT[LAYER.CARPET] = (u, v, o) => {        // shag with fat worms of a second tone
+  const w = noise(u, v, 4, 4, 33) + 0.35 * noise(u, v, 9, 9, 34), worm = step(0.075, 0.05, Math.abs(w - 0.66));
+  duo(o, [0.8, 0.72, 0.9], 1 - worm, 0.82 + 0.13 * noise(u, v, 90, 90, 31) + 0.05 * noise(u, v, 12, 12, 32));
+};
 PAINT[LAYER.CONCRETE] = (u, v, o) => { cells(u, v, 3, 44, C); grey(o, (0.8 + 0.14 * fbm(u, v, 8, 41) + 0.05 * noise(u, v, 80, 80, 42)) * (0.86 + 0.14 * step(0, 0.02, C[1]))); };
-PAINT[LAYER.GRASS] = (u, v, o) => {
-  const patch = fbm(u, v, 5, 51), blade = noise(u, v, 128, 48, 53) * 0.55 + noise(u, v, 48, 128, 54) * 0.45, k = 0.62 + patch * 0.3 + (blade - 0.5) * 0.42;
-  tint(o, 0.82 + patch * 0.25, 1, 0.7 + 0.1 * blade, k);
+PAINT[LAYER.GRASS] = (u, v, o) => {         // mown in stripes two metres wide, as every proper garden is
+  const patch = fbm(u, v, 5, 51), blade = noise(u, v, 128, 48, 53) * 0.55 + noise(u, v, 48, 128, 54) * 0.45, mown = step(0, 0.012, u) * step(0.512, 0.5, u) * 0.17;
+  tint(o, 0.8 + patch * 0.2 + mown * 0.3, 1, 0.66 + 0.1 * blade, 0.63 + patch * 0.16 + mown + (blade - 0.5) * 0.36);
 };
 PAINT[LAYER.PATH] = (u, v, o) => {
   cells(u, v, 7, 61, C);
@@ -74,43 +75,46 @@ PAINT[LAYER.PATH] = (u, v, o) => {
   const stone = 0.74 + C[2] * 0.2 + (g - 0.5) * 0.14, dirt = 0.4 + g * 0.16 + grit * 0.1;
   tint(o, 1, 0.95 + 0.03 * slab, 0.84 + 0.13 * slab, dirt * (1 - slab) + stone * slab);
 };
-PAINT[LAYER.PATIO] = (u, v, o) => {
-  const row = Math.floor(v * 4), x = u * 3 + (row & 1) * 0.5, col = ((Math.floor(x) % 3) + 3) % 3, s = Math.min(seam(frac(x), 0.022), seam(frac(v * 4), 0.03));
-  const t = hash(row, col, 71), k = 0.76 + t * 0.2 + (fbm(u, v, 10, 72) - 0.5) * 0.14;
-  tint(o, 1, 0.95 + t * 0.03, 0.88 + t * 0.06, k * s + 0.48 * (1 - s));
+PAINT[LAYER.PATIO] = (u, v, o) => {         // terrazzo: chips of three colours in slabs of one metre
+  const s = Math.min(seam(frac(u * 2), 0.012), seam(frac(v * 2), 0.012));
+  o[0] = o[1] = o[2] = 0.95 - 0.03 * noise(u, v, 20, 20, 72);
+  for (const [p, seed, size] of [[7, 73, 0.3], [13, 74, 0.27]]) {
+    cells(frac(u + 0.03 * noise(u, v, 16, 16, 75)), frac(v + 0.03 * noise(u, v, 16, 16, 76)), p, seed, C);
+    if (C[2] > 0.72) continue;
+    const c = C[2] < 0.24 ? [1, 0.42, 0.62] : C[2] < 0.48 ? [0.28, 0.75, 0.76] : [0.45, 0.32, 0.72], k = step(size + 0.03, size - 0.03, C[0] + 0.1 * noise(u, v, 40, 40, 77));
+    for (let i = 0; i < 3; i++) o[i] += (c[i] - o[i]) * k;
+  }
+  for (let i = 0; i < 3; i++) o[i] *= 0.62 + 0.38 * s;
 };
 PAINT[LAYER.SIDING] = (u, v, o) => {
-  const y = v * 5, f = frac(y), k = 0.86 + 0.12 * f + (noise(u, v, 4, 80, 81) - 0.5) * 0.05;
-  grey(o, k * (0.55 + 0.45 * step(0, 0.13, f)));
+  const y = v * 5, f = frac(y), k = 0.88 + 0.12 * f;
+  duo(o, [0.55, 0.42, 0.66], step(0, 0.13, f), k);
 };
 PAINT[LAYER.BRICK] = (u, v, o) => {
   const row = Math.floor(v * 6), x = u * 3 + (row & 1) * 0.5, col = ((Math.floor(x) % 3) + 3) % 3, s = Math.min(seam(frac(x), 0.035), seam(frac(v * 6), 0.08));
   grey(o, (0.72 + hash(row, col, 91) * 0.24 + (noise(u, v, 40, 40, 92) - 0.5) * 0.1) * s + 0.6 * (1 - s));
 };
-PAINT[LAYER.ROOF] = (u, v, o) => {
-  const row = Math.floor(v * 4), x = u * 5 + (row & 1) * 0.5, col = ((Math.floor(x) % 5) + 5) % 5, f = frac(v * 4), c = frac(x) - 0.5;
-  const lip = f - 0.5 + 1.6 * c * c, k = 0.7 + hash(row, col, 101) * 0.26 + (0.5 - Math.abs(c)) * 0.16;
-  grey(o, k * (0.5 + 0.5 * step(-0.5, -0.28, lip)) * (0.72 + 0.28 * seam(frac(x), 0.07)));
+PAINT[LAYER.ROOF] = (u, v, o) => {          // glazed scales, a few of them in the second tone
+  const row = Math.floor(v * 4), x = u * 4 + (row & 1) * 0.5, col = ((Math.floor(x) % 4) + 4) % 4, f = frac(v * 4), c = frac(x) - 0.5, t = hash(row, col, 101);
+  const lip = f - 0.62 + 2 * c * c, k = 0.84 + t * 0.1 + 0.1 * step(0.36, 0.05, Math.hypot(c + 0.12, f - 0.66));
+  duo(o, [0.5, 0.36, 0.62], step(-0.46, -0.34, lip) * (t > 0.8 ? 0.55 : 1), Math.min(1, k) * (0.85 + 0.15 * seam(frac(x), 0.05)));
 };
 PAINT[LAYER.PLASTER] = (u, v, o) => grey(o, 0.92 + 0.07 * fbm(u, v, 8, 111));
-PAINT[LAYER.STRIPES] = (u, v, o) => {
-  const f = frac(u * 4), wide = step(0.22, 0.25, f) * step(0.78, 0.75, f), thin = step(0.06, 0.05, Math.abs(f - 0.09)) * 0.6;
-  grey(o, 0.87 + 0.11 * Math.max(wide, thin) - 0.03 * noise(u, v, 40, 40, 121));
+PAINT[LAYER.STRIPES] = (u, v, o) => {       // two fat stripes per metre
+  const f = frac(u * 2); duo(o, [0.93, 0.66, 0.8], step(0, 0.02, f) * step(0.52, 0.5, f), 0.97);
 };
-PAINT[LAYER.STARS] = (u, v, o) => {
-  const y = v * 2, row = Math.floor(y), x = u * 2 + (row & 1) * 0.5, fx = frac(x) - 0.5, fy = frac(y) - 0.5;
-  let m = star(fx * 0.5, fy * 0.5, 0.055);
-  const ex = frac(x + 0.5) - 0.5;            // crescents between the stars
-  m = Math.max(m, Math.hypot(ex, fy) < 0.1 && Math.hypot(ex - 0.045, fy + 0.02) > 0.085 ? 1 : 0);
-  tint(o, 1, 1 - m * 0.02, 1 - m * 0.16, 0.84 + 0.16 * m - 0.02 * noise(u, v, 60, 60, 131));
+PAINT[LAYER.BLOBS] = (u, v, o) => {         // big lava-lamp blobs with a hole here and there
+  cells(frac(u + 0.16 * noise(u, v, 4, 4, 131)), frac(v + 0.16 * noise(u, v, 4, 4, 132)), 3, 135, C);
+  const r = 0.2 + C[2] * 0.2, k = step(r + 0.02, r - 0.02, C[0]) * (C[2] > 0.82 ? step(0.1, 0.14, C[0]) : 1);
+  duo(o, [0.9, 0.72, 0.9], 1 - k, 0.97);
 };
-PAINT[LAYER.DIAMOND] = (u, v, o) => {
-  const a = frac(u * 3 + v * 3), b = frac(u * 3 - v * 3), s = Math.min(seam(a, 0.05), seam(b, 0.05)), d = Math.hypot(a - 0.5, b - 0.5);
-  grey(o, 0.8 + 0.17 * (1 - s) + 0.13 * step(0.13, 0.1, d));
+PAINT[LAYER.WAVES] = (u, v, o) => {         // seventies waves: two tones and a thin light line between them
+  const f = frac(u * 2 + 0.17 * Math.sin(v * Math.PI * 2)), a = step(0, 0.025, f) * step(0.5, 0.475, f), line = step(0.6, 0.625, f) * step(0.72, 0.695, f);
+  duo(o, [0.97, 0.74, 0.62], Math.max(a, line * 0.8), 0.97);
 };
-PAINT[LAYER.WALLTILE] = (u, v, o) => {
-  const x = u * 5, y = v * 5, s = Math.min(seam(frac(x), 0.05), seam(frac(y), 0.05)), t = hash(Math.floor(x), Math.floor(y), 151);
-  grey(o, (0.88 + t * 0.09 + (frac(y) - 0.5) * 0.05) * s + 0.68 * (1 - s));
+PAINT[LAYER.WALLTILE] = (u, v, o) => {      // stacked glossy tiles, each a little different, some quite different
+  const x = u * 5, y = v * 5, fx = frac(x), fy = frac(y), s = Math.min(seam(fx, 0.05), seam(fy, 0.05)), t = hash(Math.floor(x), Math.floor(y), 151), k = 0.88 + t * 0.06 + 0.06 * step(0.6, 0.1, Math.hypot(fx - 0.3, fy - 0.72));
+  duo(o, [0.72, 0.62, 0.95], t > 0.78 ? 0.35 : 1, k * s + 0.98 * (1 - s));
 };
 PAINT[LAYER.GRAIN] = (u, v, o) => {
   const w = noise(u, v, 4, 2, 161) * 0.09, g = noise(frac(u + w), v, 26, 3, 162) * 0.6 + noise(u, v, 90, 6, 163) * 0.4;

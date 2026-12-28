@@ -4,19 +4,9 @@ import * as THREE from '../../vendor/three.module.min.js';
 import { CELL, GRID, WALL_H, STRUCT, rng } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
 import { Geo } from './world-geo.js';
+import { PROP_RUBBLE } from './world-look.js';
 
 const G = 12, HOP = 0.34;
-const WOOD = ['#c98a54', '#a8714a', '#80624c'], LEAF = ['#4f8f4a', '#74b556', '#8cc05a', '#3d7444'], CERAMIC = ['#f7f5ee', '#e4e8e8'], CLOTH = ['#fff7e8', '#e2604a', '#5d80c9', '#e9a33b'];
-/** Per prop: [block colours, blocks, flake colours, flakes, plank share]. */
-const PROP_DEBRIS = {
-  bed: [WOOD, 9, CLOTH, 12, 0.9], wardrobe: [WOOD, 14, CLOTH, 12, 0.9], bathtub: [CERAMIC, 13, ['#a8dcec'], 6, 0], laundry: [['#d9a566', '#c48c50'], 8, CLOTH, 12, 0.6],
-  sofa: [['#e2604a', '#3f9e97', '#80624c'], 11, ['#fffaf0'], 10, 0.3], armchair: [['#e2604a', '#80624c'], 7, ['#fffaf0'], 7, 0.3], table: [WOOD, 9, CERAMIC, 8, 0.9],
-  counter: [['#e8d9c4', '#4fa08f', '#80624c'], 5, CERAMIC, 3, 0.5], stove: [['#f1ece2', '#33303d', '#aeb7c2'], 7, ['#33303d'], 3, 0.3], fridge: [['#8fd6c0', '#e8eeee', '#aeb7c2'], 9, ['#ffb42e', '#e2604a', '#fff4c9'], 8, 0.3],
-  toilet: [CERAMIC, 8, CERAMIC, 3, 0], sink: [CERAMIC, 7, ['#bcdcea'], 5, 0], bookshelf: [WOOD, 9, ['#c4573a', '#2f7d78', '#e0a13a', '#4c69b0', '#fff5de'], 26, 0.9],
-  tv: [['#c4573a', '#80624c', '#2a2430'], 8, ['#8fb6e6', '#33303d'], 8, 0.5], plant: [['#d8704a', '#5a3b2a'], 6, LEAF, 10, 0], bush: [['#5a4232'], 4, LEAF, 34, 1], bin: [['#3d8a5a', '#e9b23f', '#2a2630'], 8, ['#fff4c9', '#d79a55', '#8fd0c4'], 10, 0.3],
-  doghouse: [['#f1dfbf', '#e2604a', '#80624c'], 13, ['#fff0d2'], 3, 0.9], tree: [['#8a6148', '#7a5a4a'], 14, LEAF, 60, 0.8], car: [['#e8604a', '#26304a', '#aeb7c2', '#f6ead2'], 18, ['#8fb6e6', '#c4573a'], 16, 0.3],
-  bench: [['#b5703f', '#37404f'], 8, [], 0, 1], rock: [['#8d92a2', '#a39c98', '#7d8794'], 14, ['#6fa35a'], 3, 0], lamp: [['#2f3a4c'], 5, ['#ffe2a8'], 7, 0.8], crate: [['#c08a55', '#8f5f3a'], 10, ['#6fa85a'], 3, 1],
-};
 
 export function createDebris(material, { high, blocked, looks }) {
   const box = new Geo(64), leaf = new Geo(16), r0 = rng(3);
@@ -60,7 +50,7 @@ export function createDebris(material, { high, blocked, looks }) {
     /** Burst a whole piece, or with chips = true only knock a few flakes off it. */
     burst(piece, origin, { silent = false, chips = false } = {}) {
       const rnd = rng(piece.id * 7919 + 13), { box: B, kind } = piece, pick = a => a[Math.floor(rnd() * a.length)];
-      const look = kind === 'prop' ? PROP_DEBRIS[looks.propType(piece)] ?? PROP_DEBRIS.crate : looks[kind](piece), [blocks, nb, flakes, nf, planks] = look;
+      const look = kind === 'prop' ? PROP_RUBBLE[looks.propType(piece)] ?? PROP_RUBBLE.crate : looks[kind](piece), [blocks, nb, flakes, nf, planks] = look;
       const lowY = kind === 'roof' ? WALL_H : 0.1, highY = kind === 'roof' ? WALL_H + 0.7 : B.y1, amount = high ? 1 : 0.5;
       const dx = origin ? piece.x - origin.x : 0, dz = origin ? piece.z - origin.z : 0, d = Math.hypot(dx, dz), wild = d < 0.05;
       for (const [type, count, colors] of [[0, nb, blocks], [1, nf, flakes]]) for (let k = 0; k < (chips ? 3 : Math.ceil(count * amount)) && colors.length; k++) {

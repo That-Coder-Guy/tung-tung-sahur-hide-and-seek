@@ -178,7 +178,7 @@ test('the shower curtain hangs at the wall, not between the camera and somebody 
 
 test('glows of lamps are screened onto the picture, so that several of them do not add up to white', () => {
   for (const quality of ['high', 'low']) {
-    const w = buildWorld(THREE, miniLevel(), quality), { material } = meshes(w).find(m => m.geometry.attributes.aAt);
+    const w = buildWorld(THREE, miniLevel(), quality), { material } = meshes(w).find(m => m.geometry.attributes.aWander);
     assert.deepEqual([material.blending, material.blendSrc, material.blendDst], [THREE.CustomBlending, THREE.OneFactor, THREE.OneMinusSrcColorFactor]);
     w.dispose();
   }

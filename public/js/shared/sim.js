@@ -35,7 +35,7 @@ const RESTORE_CREDIT_MS = 3000;        // everyone kept walking while the old ho
 const EVENT_ID_GAP = 1000;             // clients may have seen events the restored snapshot does not know about
 export const NOISE_RADIUS = { step: NOISE.sprintRadius, land: NOISE.landRadius, taunt: TAUNT.radius, cough: 13, decoy: 18, rustle: 4, ping: 60, hammer: BOARD.noiseRadius };
 
-const BOT_NAMES = ['Budi', 'Siti', 'Joko', 'Ayu', 'Agus', 'Dewi', 'Bayu', 'Putri', 'Rudi', 'Rina'];
+const BOT_NAMES = ['Trambusto', 'Patapum', 'Birillo', 'Zucchino', 'Bombolo', 'Pasticcio', 'Fischietto', 'Mozzarello', 'Sgabuzzino', 'Boh'];
 const body = p => ROLE[p.role === 'seeker' ? 'seeker' : 'hider'];
 const isActive = phase => phase === PHASE.HIDING || phase === PHASE.SEEKING;
 
