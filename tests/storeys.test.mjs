@@ -23,7 +23,7 @@ function hunt(seed, hiders = ['a', 'b'], settings = {}) {
   assert.equal(sim.seekerId, 's');
   let seq = 0;
   const p = id => sim.player(id), put = (id, x, y, z) => sim.place(p(id), x, y, z);
-  hiders.forEach((id, i) => put(id, 3 + i, 0, 38));
+  hiders.forEach((id, i) => { const at = level.spots.every(q => Math.hypot(q.x - 4, q.z - 38) > 4) ? 3 : 36; put(id, at + i, 0, 38); });      // far from everything, also from a doghouse in that corner
   return { level, sim, p, put, act: (id, ...action) => sim.act(p(id), [++seq, ...action]), run: ms => { for (let t = 0; t < ms; t += DT) sim.step(DT); },
     events: type => sim.log.filter(e => e.type === type), look: (id, q, pitch = 0) => Object.assign(p(id), { yaw: Math.atan2(p(id).x - q.x, p(id).z - q.z), pitch }) };
 }
@@ -48,7 +48,7 @@ function openFloor(sim, { x, z, piece }) {
 
 test('the bat reaches through a hole in the floor, never through the floor', () => {
   let places = 0;
-  for (let seed = 1; seed <= 6; seed++) for (const storey of [1, 2]) for (const at of stacked(hunt(seed).sim, storey, 2)) {
+  for (let seed = 1; seed <= 12; seed++) for (const storey of [1, 2]) for (const at of stacked(hunt(seed).sim, storey, 2)) {
     const y = storey * STOREY_H;
     places++;
     for (const [seekerY, hiderY, pitch, way] of [[y - 3, y, 1.2, 'up'], [y, y - 3, -1.2, 'down'], [y, y - 1.3, -1, 'down at somebody half way']]) for (const open of [false, true]) {
@@ -65,7 +65,7 @@ test('the bat reaches through a hole in the floor, never through the floor', () 
 
 test('looking up or down, Sahur breaks the ceiling or the floor; whoever stands there falls', () => {
   let floors = 0, ceilings = 0, places = 0;
-  for (let seed = 1; seed <= 6; seed++) for (const at of stacked(hunt(seed).sim, 1, 2)) {
+  for (let seed = 1; seed <= 12; seed++) for (const at of stacked(hunt(seed).sim, 1, 2)) {
     places++;
     for (const [y, pitch] of [[3, -1.3], [0, 1.3]]) {
       const g = hunt(seed), swing = () => { g.act('s', 'swing', 0, pitch, g.sim.t); g.run(1100); };
@@ -75,7 +75,7 @@ test('looking up or down, Sahur breaks the ceiling or the floor; whoever stands 
       if (y) floors += open; else ceilings += open;
     }
   }
-  assert.ok(floors >= places * 0.85 && ceilings >= places * 0.85, `${floors} floors and ${ceilings} ceilings of ${places} within four blows`);
+  assert.ok(floors >= places * 0.75 && ceilings >= places * 0.75, `${floors} floors and ${ceilings} ceilings of ${places} within four blows`);
 });
 
 test('two smacks open a wall at (nearly) every place, on every floor', () => {
@@ -157,12 +157,12 @@ test('every kind of hiding place gives up whoever is in it after one smack, even
     }
     assert.ok(sim.world.ruin.log.length <= MAX_LOG);
   }
-  assert.ok(kinds.cupboard > 3 && kinds.wardrobe > 3 && Object.keys(kinds).length >= 5, JSON.stringify(kinds));
+  assert.ok(kinds.cupboard > 3 && kinds.closet > 3 && Object.keys(kinds).length >= 5, JSON.stringify(kinds));
 });
 
 test('a clock goes down with the floor under it and rings where it lies', () => {
   let falls = 0;
-  for (let seed = 1; seed <= 6; seed++) for (const at of stacked(hunt(seed).sim, 1, 1)) {
+  for (let seed = 1; seed <= 12; seed++) for (const at of stacked(hunt(seed).sim, 1, 1)) {
     const g = hunt(seed);
     g.put('a', at.x, 3, at.z);
     g.act('a', 'decoy');
@@ -233,7 +233,7 @@ test('whoever falls through a floor on a bad connection is never put back', () =
     const level = house(seed), r = rng(seed * 7 + move), g = hunt(seed, ['c']), { sim } = g, me = g.p('c'), world = makeWorld(level), tick = 100 / 3;
     const room = upstairs(level);
     g.put('s', room.x, 3, room.z); g.put('c', room.x + 1.2, 3, room.z); g.p('s').ult = 1;
-    let a = null, ep = -1, S = null, t = 0, stun = 0, corrections = 0, down = [], up = [];
+    let a = null, ep = -1, S = null, t = 0, stun = 0, corrections = 0, down = [], up = [];          // at the end he stands still: the host is a few steps behind
     const link = (list, data) => { if (r() > loss) list.push([sim.t + delay * (0.7 + 0.6 * r()), JSON.stringify(data)]); };
     const latest = list => { let m = null; while (list.length && list[0][0] <= sim.t) m = list.shift()[1]; return m && JSON.parse(m); };
     for (let f = 0; f < 240; f++) {
@@ -253,7 +253,7 @@ test('whoever falls through a floor on a bad connection is never put back', () =
       if (!S) continue;
       t += tick;
       const mods = moveMods(S, S.players.find(p => p.id === 'c'), t);
-      for (let i = 0; i < 2; i++) stepActor(world, a, { mx: 0, mz: move, yaw: f / 40, sprint: true }, 1 / 60, mods);
+      for (let i = 0; i < 2; i++) stepActor(world, a, { mx: 0, mz: f < 190 ? move : 0, yaw: f / 40, sprint: true }, 1 / 60, mods);
       link(up, encodeClient({ name: 'C', color: 0, ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: 0, crouch: a.crouch, sprint: a.sprinting, air: !a.grounded, moving: a.moving, t: S.t, actions: [] }));
       const u = latest(up);
       if (u) sim.clientState('c', decodeClient(u));

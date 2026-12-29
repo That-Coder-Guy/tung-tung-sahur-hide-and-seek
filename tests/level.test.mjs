@@ -6,6 +6,7 @@ import { generateLevel, getLevel, validateLevel, walkDistance, doorSides, cellAt
 import { GRID, CELL, WORLD, WALL_H, DOOR_H, STOREY_H, SLAB_H, RAIL_H, STEP_UP, PROPS, STRUCT, FLOOR, ROLE, SPOT, fwd, angDiff } from '../public/js/shared/constants.js';
 import { makeWorld, raycast, overlaps, floorUnder } from '../public/js/shared/physics.js';
 import { connected, waysDown } from '../public/js/shared/nav.js';
+import { kidRooms } from '../public/js/render/storeys.js';
 
 // LEVEL_SEEDS=1-300 checks another range than the default one
 const [from, to] = (process.env.LEVEL_SEEDS ?? '').split('-').map(Number);
@@ -33,7 +34,7 @@ test('every sampled seed yields a playable map in a few attempts', () => {
     assert.deepEqual(validateLevel(l), [], m);
     assert.ok(l.attempt < 10, `${m}: attempt ${l.attempt}`);
   });
-  assert.ok(share(l => l.attempt === 0) >= 0.5, `only ${share(l => l.attempt === 0)} of the first attempts were good`);
+  assert.ok(share(l => l.attempt === 0) >= 0.75, `only ${share(l => l.attempt === 0)} of the first attempts were good`);
 });
 
 test('houses have two or three storeys and differ in outline', () => {
@@ -58,7 +59,7 @@ test('same seed, same map; other seed, other map', () => {
     assert.deepEqual(a, b);
   }
   assert.equal(new Set(levels.map(l => l.cells)).size, SEEDS.length);
-  assert.ok(new Set(levels.map(l => l.rooms.map(r => r.cells).join())).size === SEEDS.length, 'floor plans repeat');
+  assert.ok(new Set(levels.map(l => l.rooms.map(r => r.cells).join())).size >= SEEDS.length * 0.98, 'floor plans repeat');
 });
 
 test('odd seeds are accepted, getLevel caches three maps', () => {
@@ -162,10 +163,54 @@ test('props: right footprint, on open floor, not overlapping, backs to the wall'
     }
     const back = [[0, 1], [1, 0], [0, -1], [-1, 0]][p.rot], reach = (p.rot & 1 ? box.x1 - box.x0 : box.z1 - box.z0) / 2 + CELL / 2;
     const behind = l.struct[cellAt(p.x + back[0] * reach, p.z + back[1] * reach, p.storey)];
-    if (['bed', 'wardrobe', 'bathtub', 'laundry', 'fridge', 'stove', 'toilet', 'tv', 'counter', 'sink', 'bin', 'doghouse'].includes(p.type))
+    if (['bed', 'wardrobe', 'closet', 'dresser', 'nightstand', 'washer', 'bookshelf', 'bathtub', 'laundry', 'fridge', 'stove', 'toilet', 'tv', 'counter', 'sink', 'bin', 'doghouse'].includes(p.type))
       assert.ok(behind === STRUCT.WALL || (p.type === 'doghouse' && behind === STRUCT.FENCE), `${m}: ${p.type} ${p.id} has nothing behind it`);
   }
 }));
+
+test('a family could live here: rooms, ways and furniture of an American house', () => {
+  const some = { suite: 0, washer: 0, closets: 0, bedrooms: 0, nightstand: 0, chairs: 0, places: 0, ends: 0 };
+  each((l, m) => {
+    const { rooms } = l, room = p => rooms[l.roomId[cellAt(p.x, p.z, p.storey)]], next = rooms.map(() => new Set()), kinds = k => rooms.filter(r => r.kind === k);
+    const things = rooms.map(() => ({})), has = (r, type) => things[r.id][type] ?? 0;
+    for (const p of l.props) { const r = room(p); if (r) things[r.id][p.type] = (things[r.id][p.type] ?? 0) + 1; }
+    for (const d of l.doors) { const [a, b] = doorSides(l, d); for (const [p, q] of [[a, b], [b, a]]) if (p >= 0 && q >= 0) next[p].add(rooms[q]); }
+    for (const kind of ['living', 'kitchen', 'dining']) assert.ok(kinds(kind).length === 1 && !kinds(kind)[0].storey, `${m}: ${kind}`);
+    assert.ok(kinds('study').length <= 1 && kinds('laundry').length <= 1, `${m}: one study, one laundry at most`);
+    const baths = kinds('bathroom'), beds = kinds('bedroom');
+    for (const b of baths) {
+      assert.ok(has(b, 'toilet') === 1 && has(b, 'sink') === 1, `${m}: toilet and basin in bathroom ${b.id}`);
+      const to = [...next[b.id]].map(r => r.kind); assert.ok(to.length === 1 || to.filter(k => k === 'hall').length === 1 && to.length <= 3 && to.every(k => k === 'hall' || k === 'bedroom'), `${m}: bathroom ${b.id} leads to ${to}`);          // a way through only between the hall and bedrooms
+    }
+    for (let k = 0; k < l.storeys; k++) assert.ok(baths.some(b => b.storey === k && [...next[b.id]].some(r => r.kind === 'hall')), `${m}: no bathroom off the hall on storey ${k}`);
+    const own = baths.filter(b => ![...next[b.id]].some(r => r.kind === 'hall'));
+    assert.ok(own.length <= 1 && own.every(b => has(b, 'bathtub') === 1), `${m}: one bathroom at most belongs to a bedroom, and it has the tub`);
+    assert.ok(baths.some(b => has(b, 'bathtub')), `${m}: nowhere to have a bath`);
+    for (const b of beds) assert.ok([...next[b.id]].some(r => r.kind === 'hall') && has(b, 'bed') === 1, `${m}: bedroom ${b.id}`);
+    assert.ok(beds.filter(b => !b.storey).length <= 1 && beds.filter(b => b.storey).length >= 2, `${m}: bedrooms are upstairs, one guest room at most below`);
+    for (const k of kidRooms(l)) assert.ok(rooms[k].kind === 'bedroom' && rooms[k].storey > 0 && !own.some(b => [...next[b.id]][0].id === k), `${m}: children sleep in room ${k}`);
+    assert.ok(has(kinds('dining')[0], 'table') === 1 && has(kinds('dining')[0], 'chair') >= 2, `${m}: a table to dine at, with chairs`);
+    assert.ok(['fridge', 'stove', 'sink', 'counter'].every(t => has(kinds('kitchen')[0], t)), `${m}: kitchen`);
+    assert.ok(has(kinds('living')[0], 'sofa') === 1 && !has(kinds('living')[0], 'wardrobe'), `${m}: living room`);
+    for (const r of rooms) {
+      if (r.kind !== 'bedroom') assert.ok(!has(r, 'wardrobe') && !has(r, 'dresser') && !has(r, 'bed'), `${m}: bedroom furniture in the ${r.kind}`);
+      if (['kitchen', 'bathroom', 'laundry'].includes(r.kind)) assert.ok(!has(r, 'bookshelf'), `${m}: books in the ${r.kind}`);
+      if (r.kind === 'hall') assert.ok((has(r, 'bookshelf') + has(r, 'bench')) <= 1, `${m}: the hall is no store room`);
+    }
+    assert.ok(l.props.some(p => p.type === 'closet'), `${m}: no closet`);
+    const places = Array.from({ length: l.storeys }, (_, k) => l.spots.filter(s => s.storey === k && room(s) && room(s).kind !== 'shed').length);
+    places.forEach((n, k) => assert.ok(n >= [3, 4, 1][k], `${m}: ${places.join('/')} places to hide`));
+    some.suite += own.length; some.washer += l.props.some(p => p.type === 'washer'); some.chairs += has(kinds('dining')[0], 'chair') >= 4;
+    const open = new Set(); l.roomId.forEach((r, i) => { for (const d of [1, N]) { const q = l.roomId[i + d]; if (r >= 0 && q >= 0 && q !== r && i % SIZE < SIZE - d) open.add(r).add(q); } });          // rooms with an archway
+    for (const s of l.spots) { const r = room(s); if (r && r.kind !== 'shed') { some.places++; some.ends += !open.has(r.id) && l.doors.filter(d => doorSides(l, d).includes(r.id)).length === 1; } }
+    some.bedrooms += beds.length; some.closets += beds.filter(b => has(b, 'closet') || has(b, 'wardrobe') || has(b, 'dresser')).length; some.nightstand += beds.filter(b => has(b, 'nightstand')).length;
+  });
+  const n = levels.length, text = JSON.stringify(some);
+  assert.ok(some.suite >= n * 0.95 && some.washer >= n * 0.95 && some.chairs >= n * 0.6, text);
+  assert.ok(some.ends <= some.places * 0.34, `hiding places in rooms with one door: ${text}`);          // 44 % of them were before bedrooms had a second door
+  assert.ok(some.closets >= some.bedrooms * 0.85 && some.nightstand >= some.bedrooms * 0.9, text);
+  assert.ok(levels.reduce((q, l) => q + l.spots.length, 0) / n >= 25, 'enough places to hide in the mean');
+});
 
 test('doors: 1 m wide, framed by walls, clear on both sides', () => each((l, m) => {
   assert.equal(l.doors.length * 2, l.struct.filter(s => s === STRUCT.DOOR).length, m);

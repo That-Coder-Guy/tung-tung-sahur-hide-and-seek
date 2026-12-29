@@ -13,6 +13,7 @@ import { getOpenings } from '../public/js/shared/breakables.js';
 import { Ruin, slamCode } from '../public/js/shared/fracture.js';
 import { sliceStorey } from '../public/js/render/storeys.js';
 import { surveyLevel, buildWalls, isWallish } from '../public/js/render/world-house.js';
+import { planLamps } from '../public/js/render/world-lamps.js';
 import { createTags } from '../public/js/render/world-tags.js';
 import { PROPS, BOARD, WORLD, STOREY_H, WALL_H } from '../public/js/shared/constants.js';
 import { createHider, KIDS, TAUNT_MS } from '../public/js/render/kids.js';
@@ -36,6 +37,35 @@ test('every prop in the catalogue has a model that fits its footprint', () => {
       assert.ok(Math.abs(x) <= w && Math.abs(z) <= d, `${type} rot ${rot} sticks out: ${x.toFixed(2)}, ${z.toFixed(2)}`);
     }
   }
+});
+
+test('furniture dressed for its room stays inside its footprint and off the ground below, in both qualities', () => {
+  const tags = { use() {}, tag: () => 0, prop: [] }, seen = new Set();
+  for (const kind of ['kitchen', 'dining', 'living', 'study', 'bedroom', 'bathroom', 'laundry', 'hall']) for (const type of ['table', 'chair', 'coffeetable', 'dresser', 'nightstand', 'washer', 'closet', 'wardrobe', 'bench', 'bookshelf', 'sink', 'counter']) for (const simple of [false, true]) {
+    const g = new Geo(4096, simple), level = { seed: 5, size: 80, storeys: 1, props: [{ id: 3, type, storey: 0, x: 10.25, y: 0, z: 12.25, rot: 0, spot: PROPS[type].spot ? 0 : -1 }], roomId: new Int16Array(6400).fill(0), struct: new Uint8Array(6400).fill(1), rooms: [{ id: 0, kind, storey: 0 }] };
+    buildProps(level, { g, glow: new Geo(), halo() {}, tags, material: null }); let top = 0;
+    for (let i = 0; i < g.n; i++) {
+      const x = g.v[i * STRIDE] - 10.25, y = g.v[i * STRIDE + 1], z = g.v[i * STRIDE + 2] - 12.25; top = Math.max(top, y);
+      assert.ok(Math.abs(x) <= PROPS[type].w / 2 + 0.08 && Math.abs(z) <= PROPS[type].d / 2 + 0.08 && y > -0.01, `${type} in ${kind}: ${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+    }
+    assert.ok(top > PROPS[type].h * 0.75 && top < WALL_H + 0.01, `${type} in ${kind} is ${top.toFixed(2)} m high`); assert.ok(g.ni / 3 < (simple ? 1200 : 2500), `${type} in ${kind}: ${g.ni / 3} triangles`); seen.add(type);
+  }
+  assert.equal(seen.size, 12);
+});
+
+test('a lamp hangs over every table one eats at in a dining room, and one stands on every nightstand', () => {
+  let dining = 0, beds = 0;
+  for (const seed of [4, 6, 8, 11]) {
+    const level = generateLevel(seed), slices = Array.from({ length: level.storeys }, (_, k) => sliceStorey(level, k)), lamps = planLamps(slices, surveyLevel(level).storeys, createTags(level));
+    const near = (p, kind, r) => lamps.some(l => l.kind === kind && l.storey === p.storey && Math.hypot(l.x - p.x, l.z - p.z) < r);
+    for (const p of level.props) {
+      if (p.type === 'nightstand') { beds++; assert.ok(near(p, 'bedside', 0.1), `seed ${seed}: nightstand ${p.id} is dark`); }
+      const kind = level.rooms[level.roomId[Math.floor(p.x * 2) + Math.floor(p.z * 2) * 80 + p.storey * 6400]]?.kind;
+      if (p.type === 'table' && kind === 'dining') { dining++; assert.ok(near(p, 'pendant', 0.05), `seed ${seed}: no lamp over table ${p.id}`); }
+    }
+    for (const r of level.rooms) assert.ok(r.kind === 'shed' || lamps.some(l => l.space === r.id && l.storey === r.storey), `seed ${seed}: no lamp in ${r.kind} ${r.id}`);
+  }
+  assert.ok(dining > 2 && beds > 8);
 });
 
 const look = (x, y, z, tx, ty, tz, fov = 70, aspect = 16 / 9) => { const c = new THREE.PerspectiveCamera(fov, aspect, 0.06, 260); c.position.set(x, y, z); c.lookAt(tx, ty, tz); c.updateMatrixWorld(); return c; };

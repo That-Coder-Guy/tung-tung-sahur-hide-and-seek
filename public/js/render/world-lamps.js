@@ -4,6 +4,7 @@ import { rgb } from './world-geo.js';
 import { BULBS, TRIM, INK, ROOM_LIGHT } from './world-look.js';
 import { ceilingLamp, coachLamp, floorLamp } from './house-parts.js';
 import { lampHue, LANTERN_Y } from './props-yard.js';
+import { LAMP_AT } from './props-home.js';
 import { outerSide } from './world-house.js';
 
 const N = GRID;
@@ -13,7 +14,7 @@ const WARM = [1, 0.8, 0.56], PORCH = [1, 0.78, 0.5];
 
 /**
  * Ceiling lamp positions: keep adding the spot that lights most still-dark cells, so L-shaped rooms get lamps in every arm; halls get one every 4 m.
- * Never over or in a flight, or where there is no ceiling to hang from.
+ * Never over or in a flight, or where there is no ceiling to hang from. The first one hangs over the table, where there is one to eat at.
  */
 function pendantSpots(level, room) {
   const { roomId, above, storey } = level, tall = level.props.filter(p => PROPS[p.type].h > 1.5 && p.type !== 'cupboard'), hall = room.kind === 'hall' || room.kind === 'landing', far = hall ? 3.4 : 4.2, cells = [];
@@ -29,6 +30,7 @@ function pendantSpots(level, room) {
   };
   const free = m => cells.filter(c => above[c.i] && !flights.some(b => near(c, b, m)) && !tall.some(p => Math.hypot(p.x - c.x, p.z - c.z) < 1.1)), out = [];
   let spots = free(0.45), dark = cells; if (!spots.length) spots = free(0.1);
+  if (room.kind === 'dining' || room.kind === 'kitchen') for (const p of level.props) if (p.type === 'table' && inRoom(p.x, p.z) && spots.some(s => Math.hypot(s.x - p.x, s.z - p.z) < 0.4)) { out.push([p.x, p.z, true]); dark = dark.filter(c => !reaches(p, c)); break; }
   while (out.length < 6 && dark.length > Math.min(8, cells.length * (hall ? 0.06 : 0.12))) {
     let best = null, score = 0;
     for (const s of spots) {
@@ -49,9 +51,9 @@ export function planLamps(slices, surveys, tags) {
     const survey = surveys[k], y0 = k * STOREY_H, on = tags.slice(k), add = (kind, x, y, z, color, power, range, extra) => lamps.push({ kind, x, y: y + y0, z, color, power, range, storey: k, space: -1, tag: 0, ...extra });
     for (const room of level.rooms) if (room.storey === k) {
       const [color, power] = ROOM_LIGHT[room.kind] ?? ROOM_LIGHT.hall, spots = pendantSpots(level, room);
-      for (const [x, z] of spots) add('pendant', x, 2.28, z, color, power * (spots.length > 1 ? 0.8 : 1), 8.5, { room: room.kind, space: room.id, tag: tags.any(MOUNT.map(([a, b]) => on.ceilingPoint(x + a, z + b))) });
+      for (const [x, z, table] of spots) add('pendant', x, table && room.kind === 'dining' ? 1.95 : room.kind === 'laundry' ? 2.55 : 2.28, z, color, power * (spots.length > 1 ? 0.8 : 1), 8.5, { room: room.kind === 'dining' && !table ? 'bedroom' : room.kind, space: room.id, tag: tags.any(MOUNT.map(([a, b]) => on.ceilingPoint(x + a, z + b))) });
     }
-    for (const [x, z, id] of lampCorners(level)) add('floor', x, 1.45, z, ROOM_LIGHT[level.rooms[id].kind][0], 1.5, 4.5, { space: id, tag: tags.any([tags.slabPoint(x, z, k)]) });
+    for (const [x, z, id] of lampCorners(level)) add('floor', x, 1.45, z, (ROOM_LIGHT[level.rooms[id].kind] ?? ROOM_LIGHT.hall)[0], 1.5, 4.5, { space: id, tag: tags.any([tags.slabPoint(x, z, k)]) });
     for (const d of level.doors) {
       const out = d.exterior ? outerSide(survey, d) : 0;
       if (!out) continue;
@@ -63,6 +65,7 @@ export function planLamps(slices, surveys, tags) {
     for (const p of level.props) {
       const tag = tags.tag(tags.prop[p.id]);
       if (p.type === 'lamp') add('post', p.x, LANTERN_Y, p.z, lampHue(p.id), 3.8, 10, { tag });
+      if (p.type === 'nightstand') add('bedside', p.x, LAMP_AT, p.z, ROOM_LIGHT.bedroom[0], 0.8, 3.2, { tag });
       if (p.type === 'tv') add('tv', p.x, 1, p.z, [0.3, 0.55, 1], 1.1, 4, { tag });
     }
     if (k) return;

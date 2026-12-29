@@ -37,3 +37,13 @@ export function beside(level, i) {
   }
   return [...out];
 }
+
+/** The children's rooms, a set of room ids: bedrooms upstairs without a bathroom of their own; in a big house the last one is kept for guests. */
+export function kidRooms(level) {
+  if (!level.doors) return new Set();
+  const leads = level.rooms.map(() => new Set()), own = new Set();
+  for (const d of level.doors) { const [a, b] = beside(level, Math.floor(d.x / CELL - 1e-6) + Math.floor(d.z / CELL - 1e-6) * N + (d.storey ?? 0) * A); if (a >= 0 && b >= 0) { leads[a].add(b); leads[b].add(a); } }
+  level.rooms.forEach((r, i) => { if (r.kind === 'bathroom' && leads[i].size === 1) own.add([...leads[i]][0]); });
+  const kids = level.rooms.flatMap((r, i) => (r.kind === 'bedroom' && (r.storey ?? 0) > 0 && !own.has(i) ? [i] : []));
+  return new Set(kids.length > 3 ? kids.slice(0, -1) : kids);
+}

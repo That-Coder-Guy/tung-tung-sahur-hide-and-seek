@@ -3,6 +3,7 @@ import { LAYER as L } from './world-textures.js';
 import { STRIDE, rgb } from './world-geo.js';
 import { BULBS, WOOD, METAL, CERAMIC, RUBBER, TERRACOTTA, SOIL, PAPER } from './world-look.js';
 import { pick, DEEP } from './props-kit.js';
+import { shoeBench } from './props-home.js';
 
 function tree(g, { rnd }) {
   const bark = pick(rnd, ['#6f5644', '#7a6350', '#5f4c3f']), apples = rnd() < 0.25, tall = 0.9 + rnd() * 0.25, lean = (rnd() - 0.5) * 0.3, S = g.simple;
@@ -44,7 +45,8 @@ function car(g, { rnd, glow, halo }) {
   g.paint(dark); g.box(0, 0.5, -1.925, 0.8, 0.15, 0.03, 0); g.paint(METAL.chrome); for (let i = 0; i < 3; i++) g.box(0, 0.525 + i * 0.045, -1.945, 0.78, 0.012, 0.012, 0, 'k');
   g.paint(METAL.steel); for (const s of [-1, 1]) g.box(0, 0.33, s * 1.94, 1.62, 0.12, 0.09, 0.025); g.paint(CERAMIC); for (const s of [-1, 1]) { g.box(0, s < 0 ? 0.335 : 0.54, s * (s < 0 ? 1.99 : 1.935), 0.36, 0.11, 0.014, 0); } g.paint(dark); g.box(-0.45, 0.27, 1.92, 0.06, 0.06, 0.14, 0);
 }
-function bench(g) {
+function bench(g, o) {
+  if (o.room && o.room !== 'shed') return shoeBench(g, o);
   const w = '#a67c50'; g.paint(w, L.GRAIN); for (const z of [-0.18, -0.06, 0.06]) g.box(0, 0.42, z, 1.42, 0.03, 0.1, 0); for (const y of [0.55, 0.67, 0.79]) g.at(0, y, 0.165 + (y - 0.5) * 0.18, { rx: 0.18 }, () => g.box(0, 0, 0, 1.42, 0.09, 0.025, 0));
   g.paint(METAL.iron); for (const s of [-1, 1]) { const x = s * 0.6; g.tube([[x, 0, -0.22], [x, 0.2, -0.17], [x, 0.4, -0.2]], 0.02, 5); g.tube([[x, 0, 0.23], [x, 0.4, 0.13], [x, 0.9, 0.24]], 0.02, 5); g.tube([[x, 0.4, -0.2], [x, 0.405, 0.13]], 0.018, 4); g.tube([[x, 0.4, -0.2], [x, 0.6, -0.2], [x, 0.63, -0.14], [x, 0.63, 0.16]], 0.017, 5); }
 }

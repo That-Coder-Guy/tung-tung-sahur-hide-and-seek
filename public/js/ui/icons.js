@@ -11,6 +11,7 @@ export const ICONS = {
   // the hiding places, by type
   bed: line('<path d="M3 5v15M3 16.500h18V20M21 16.500V13a2.500 2.500 0 0 0-2.500-2.500H11v6" fill="currentColor" fill-opacity=".2"/><circle cx="7" cy="12" r="1.700" fill="currentColor"/>'),
   wardrobe: line('<rect x="5" y="3" width="14" height="17" rx="1.200" fill="currentColor" fill-opacity=".2"/><path d="M12 3v17M9.500 11v2M14.500 11v2M7 20v1.500M17 20v1.500"/>'),
+  closet: line('<path d="M3 21V3h18v18M3 6.500h18" /><path d="M5 6.500h8.500V21H5z" fill="currentColor" fill-opacity=".2"/><path d="M13.500 9.500h5V21h-5M11 13v2.200M16 13v2.200"/>'),
   bathtub: line('<path d="M3 12h18v1.500c0 3.500-2 5.500-5.500 5.500h-7C5 19 3 17 3 13.500z" fill="currentColor" fill-opacity=".2"/><path d="M6 12V6a2.300 2.300 0 0 1 4.500-.7M7.500 19 6.500 21M16.500 19l1 2"/>'),
   laundry: line('<path d="M4.500 9.500h15L17.800 20H6.200z" fill="currentColor" fill-opacity=".2"/><path d="M3.500 9.500h17M5.200 13.200h13.600M5.800 16.600h12.400M9 9.500V20M15 9.500V20"/><path d="M8.500 9.500c0-3.500 1.500-5 3.500-5s3 1.200 3 3 1.200 2 2.500 2" fill="currentColor" fill-opacity=".35"/>'),
   cupboard: line('<path d="M3 21V17h4.500V13H12V9h4.500V5H21v16z" fill="currentColor" fill-opacity=".2"/><path d="M13.500 21v-8.500h4.500V21M15 17v.5"/>'),

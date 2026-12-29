@@ -1,9 +1,10 @@
 // Decodes one storey of the level (sliceStorey) into geometry: floors, wallpapered walls, skirting, trims, windows, door frames, ceilings. The
 // builders work in the storey's own frame, floor at y = 0, and say for every face which space it is seen from and which piece it goes with.
 // Stairs, rails, slab edges and roofs, which belong to no single storey, are in world-structure.js.
-import { CELL, GRID, WALL_H, DOOR_H, SILL_H, WINDOW_TOP, FLOOR, STRUCT, rng } from '../shared/constants.js';
+import { CELL, GRID, WALL_H, DOOR_H, PROPS, SILL_H, WINDOW_TOP, FLOOR, STRUCT, rng } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
 import { TRIM, DOORWAY, METAL, SHED, SOFFIT, ATTIC, CEILING, WALL_CORE, FURNISH, HOUSE_PAINT, ROOM_PAINT, FLOOR_PAINT, FLOOR_CHOICE } from './world-look.js';
+import { kidRooms } from './storeys.js';
 import { DRAPES, sash, shutter, blind, flowerBox, doorMat, doorHood, wallThing, wallCabinet, tilesBehind } from './house-parts.js';
 
 const N = GRID, S = STRUCT, A = N * N, V = WALL_H / 16;
@@ -15,9 +16,9 @@ export const sidingV = v => v / V / 5;
 
 /** What the builders need to know about the whole house: its colours, and per storey (storeys[k]) which cells are outdoors and which belong to the shed. */
 export function surveyLevel(level) {
-  const { rooms } = level, seenKinds = {}, variant = rooms.map(r => (seenKinds[r.kind] = (seenKinds[r.kind] ?? -1) + 1));
+  const { rooms } = level, seenKinds = {}, kids = kidRooms(level), look = id => (kids.has(id) ? 'kids' : rooms[id].kind), variant = rooms.map((_, id) => (seenKinds[look(id)] = (seenKinds[look(id)] ?? -1) + 1));
   const rnd = rng(level.seed ^ 0x51ed), paint = HOUSE_PAINT[Math.floor(rnd() * HOUSE_PAINT.length)], shift = Math.floor(rnd() * 4), out = [];
-  const roomPaint = id => { const set = ROOM_PAINT[rooms[id].kind] ?? ROOM_PAINT.hall; return set[(variant[id] + shift) % set.length]; };
+  const roomPaint = id => { const set = ROOM_PAINT[look(id)] ?? ROOM_PAINT.hall; return set[(variant[id] + shift) % set.length]; };
   const facade = [0, 1].map(up => (up ? { bands: [[WALL_H, LAYER.SIDING, paint.wall]], out: true, trim: TRIM } : { bands: [[PLINTH, LAYER.BRICK, paint.base], [WALL_H, LAYER.SIDING, paint.wall]], out: true, rail: PLINTH, trim: TRIM }));
   const shedOut = { bands: [[WALL_H, LAYER.PLANKS, SHED.wall]], out: true, trim: SHED.post }, isShed = id => rooms[id]?.kind === 'shed';
   const self = {
@@ -106,7 +107,7 @@ export function buildWalls(g, level, survey, tags) {
         if (k < N && isWallish(struct[i])) {
           const X = x + dx, Z = z + dz, j = X + Z * N, inside = X >= 0 && Z >= 0 && X < N && Z < N;
           segs = extents(struct[i]);
-          if (inside && isWallish(struct[j])) { space = survey.beside(i); segs = subtract(segs, extents(struct[j])); }
+          if (inside && isWallish(struct[j])) { space = struct[j] === S.WALL ? survey.beside(i) : survey.beside(j); segs = subtract(segs, extents(struct[j])); }          // a wall may end here on another one and know only one of the two rooms: the opening knows both
           else { space = inside ? roomId[j] : -1; look = lookId(survey.wallPaint(space, level.storey, space < 0 && survey.shed(i))); }
         }
         const tag = k < N ? tags.tag(tags.at[i]) : 0, key = segs?.length ? `${look}|${segs}|${tag}|${space}` : '';
@@ -225,7 +226,8 @@ export function buildWindows(g, glass, level, survey, tags, rnd) {
       if (shed) return;
       tags.use(dressing); g.space = room;
       const cloth = DRAPES[level.rooms[room]?.kind], c = cloth?.[(room + level.seed) % cloth.length];
-      if (!cloth) blind(g, w, 0.32); else {        // curtains gathered to the sides on a rod
+      const beside = [-1, 1].some(s => { const t = s * (w / 2 + 0.15), x = o.x + (alongX ? t : -out * 0.45), z = o.z + (alongX ? -out * 0.45 : t); return level.props.some(p => { const q = PROPS[p.type], turn = p.rot & 1; return q.h > 1.3 && Math.abs(p.x - x) < (turn ? q.d : q.w) / 2 + 0.1 && Math.abs(p.z - z) < (turn ? q.w : q.d) / 2 + 0.1; }); });
+      if (!cloth || beside) blind(g, w, 0.32); else {        // a bookcase right beside a window leaves no room for cloth
         g.paint(METAL.iron); g.tube([[-w / 2 - 0.3, WINDOW_TOP + 0.13, 0.36], [w / 2 + 0.3, WINDOW_TOP + 0.13, 0.36]], 0.014, 5);
         for (const s of [-1, 1]) {
           g.ball(s * (w / 2 + 0.32), WINDOW_TOP + 0.13, 0.36, 0.028, 0.028, 0.028, 6);
@@ -285,9 +287,9 @@ export function buildCeilings(g, level, survey, tags) {
 
 /** Kitchen cabinets over the counters, pictures and the like on free stretches of inner wall. */
 export function buildWallArt(g, level, tags, rnd) {
-  const { struct, roomId, rooms } = level, blocked = new Uint8Array(N * N), paint = FURNISH.kitchen.paint, front = paint[(level.seed >>> 3) % paint.length];
+  const { struct, roomId, rooms } = level, kids = kidRooms(level.whole ?? level), blocked = new Uint8Array(N * N), paint = FURNISH.kitchen.paint, front = paint[(level.seed >>> 3) % paint.length];
   for (const p of level.props) {
-    const own = roomId[Math.floor(p.x / CELL) + Math.floor(p.z / CELL) * N], tall = own >= 0 && !['rug', 'table', 'bed', 'sofa', 'armchair', 'plant', 'bathtub', 'laundry', 'toilet', 'cupboard'].includes(p.type);
+    const own = roomId[Math.floor(p.x / CELL) + Math.floor(p.z / CELL) * N], tall = own >= 0 && !['rug', 'table', 'bed', 'sofa', 'armchair', 'plant', 'bathtub', 'laundry', 'toilet', 'cupboard', 'nightstand', 'chair', 'coffeetable', 'washer'].includes(p.type);
     if (tall) for (let z = -3; z <= 2; z++) for (let x = -3; x <= 2; x++) { const i = Math.floor(p.x / CELL) + x + (Math.floor(p.z / CELL) + z) * N; if (roomId[i] === own) blocked[i] = 1; }
     if (!['counter', 'stove', 'sink'].includes(p.type) || rooms[own]?.kind !== 'kitchen') continue;
     const a = p.rot * Math.PI / 2, [bx, bz] = [Math.round(Math.sin(a)), Math.round(Math.cos(a))], w = p.type === 'stove' ? 1 : 0.5;       // towards the wall behind it
@@ -314,7 +316,7 @@ export function buildWallArt(g, level, tags, rnd) {
     used.push([x, z, id]);
     g.space = id; g.tag = tags.any([-0.5, 0, 0.5].flatMap(t => [1.95, 1.4].map(y => tags.wallPoint(x + dx * 0.5 + (dx ? 0 : t), y, z + dz * 0.5 + (dx ? t : 0)))));
     const ry = dz < 0 ? 0 : dz > 0 ? Math.PI : dx < 0 ? Math.PI / 2 : -Math.PI / 2;       // local +z = into the room
-    g.at(x + dx * 0.25, 1.62, z + dz * 0.25, { ry }, () => { if (wallThing(g, rooms[id].kind, rnd, timed.has(id))) timed.add(id); });
+    g.at(x + dx * 0.25, 1.62, z + dz * 0.25, { ry }, () => { if (wallThing(g, kids.has(id) ? 'kids' : rooms[id].kind, rnd, timed.has(id))) timed.add(id); });
   }
   g.tag = 0; g.space = -1;
 }

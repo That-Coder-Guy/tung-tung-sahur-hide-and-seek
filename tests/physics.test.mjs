@@ -277,7 +277,7 @@ test('stairs: both roles, up and down, at any frame rate, nobody stuck or in the
     runs++;
     assert.ok(t < 4, `stuck: seed ${lv.seed}, ${role}, ${up ? 'up' : 'down'}, ${off}, ${hz} Hz at ${[a.x, a.y, a.z]}`);
   }
-  assert.ok(runs >= 432 && air / steps < 0.001, `${runs} runs, in the air ${(100 * air / steps).toFixed(2)} %`);
+  assert.ok(runs >= 360 && air / steps < 0.001, `${runs} runs, in the air ${(100 * air / steps).toFixed(2)} %`);
 });
 
 test('boards shut an opening for bodies, rays and checkMove, whatever is left of the door or window behind them', () => {

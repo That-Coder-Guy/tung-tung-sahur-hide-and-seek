@@ -4,7 +4,7 @@ import { CELL, GRID as N, STOREY_H, rng } from '../shared/constants.js';
 import { U, V, F, hash } from '../shared/fracture.js';
 import { Geo, STRIDE, rgb } from './world-geo.js';
 import { HOUSE_PAINT, INNER_DOOR, DOOR_GLASS, PATIO_GLASS, DOORWAY, SHED, KNOB, METAL } from './world-look.js';
-import { CHROME, roomStyle, backed } from './props-kit.js';
+import { CHROME, roomStyle, around } from './props-kit.js';
 import { HOME_MODELS } from './props-home.js';
 import { YARD_MODELS, lampHue } from './props-yard.js';
 import { SPOT_MODELS, SPOT_MOVERS } from './props-spots.js';
@@ -132,7 +132,7 @@ export function hedgeRemains(g, p, detail) {
 // ---- furniture ----------------------------------------------------------------------------------------------------
 const MODELS = { ...SPOT_MODELS, ...HOME_MODELS, ...YARD_MODELS }, WOOD = '#d8b98c';
 /** What one sees where a thing has snapped: [colour of the inside, splinters?]. */
-const INNARDS = { sofa: ['#e8dcbc'], armchair: ['#e8dcbc'], fridge: ['#c9d2d6'], bathtub: ['#c4c2bc'], toilet: ['#e6e3dc'], sink: ['#e6e3dc'], stove: ['#4a4c50'], tv: ['#2b2d31'], bin: ['#6d7276'], laundry: ['#b98a55'], rock: ['#a9a59d'], car: ['#5c5f64'], lamp: ['#4a4c50'], crate: ['#b98f5e'], plant: ['#6e4a38'] };
+const INNARDS = { sofa: ['#e8dcbc'], armchair: ['#e8dcbc'], fridge: ['#c9d2d6'], bathtub: ['#c4c2bc'], toilet: ['#e6e3dc'], sink: ['#e6e3dc'], stove: ['#4a4c50'], tv: ['#2b2d31'], bin: ['#6d7276'], laundry: ['#b98a55'], rock: ['#a9a59d'], car: ['#5c5f64'], lamp: ['#4a4c50'], crate: ['#b98f5e'], plant: ['#6e4a38'], washer: ['#c4cacd'] };
 export const innards = type => ({ inside: INNARDS[type]?.[0] ?? WOOD, wood: !INNARDS[type] });
 const swirl = (g, r, h, turns) => { const p = [], n = turns * (g.simple ? 5 : 8); for (let i = 0; i <= n; i++) { const a = i / n * turns * 6.283; p.push([Math.cos(a) * r, h * i / n, Math.sin(a) * r]); } g.paint(CHROME); g.tube(p, 0.011, 3); };
 /** What comes to light when a thing breaks: springs, supper, somebody's coins. In the frame of the model. */
@@ -147,6 +147,9 @@ const HIDDEN = {
     g.at(0.05, 1.35, 0.1, () => { g.paint('#e3bd62'); g.box(0, 0, 0, 0.2, 0.08, 0.1, 0); });      // cheese
   },
   tv(g) { g.at(0.1, 0.8, 0, () => { g.paint('#3f6b4c'); g.box(0, 0, 0, 0.34, 0.24, 0.012, 0); g.paint(METAL.steel); for (const x of [-0.1, 0, 0.09]) g.box(x, 0.06 + x, -0.012, 0.05, 0.05, 0.02, 0, 'k'); }); g.at(-0.3, 0.7, 0, () => swirl(g, 0.05, 0.1, 2)); },
+  washer(g) { for (const [x, y, z, q] of [[0.3, 0.4, 0, '#5f7c9c'], [0.45, 0.35, 0.1, '#f4f1ea'], [-0.3, 0.45, 0, '#c99a94'], [-0.42, 0.35, -0.1, '#c89a44']]) g.at(x, y, z, () => { g.paint(q, L.FABRIC); g.ball(0, 0, 0, 0.12, 0.06, 0.1, 6); }); g.at(0.36, 0.6, 0.1, () => swirl(g, 0.06, 0.16, 3)); },
+  dresser(g) { for (const [x, y, q] of [[-0.4, 0.75, '#f4f1ea'], [0.3, 0.72, '#5f7c9c'], [-0.3, 0.45, '#c89a44'], [0.4, 0.42, '#c99a94'], [0, 0.18, '#8fa287']]) g.at(x, y, 0, { ry: x }, () => { g.paint(q, L.FABRIC); g.box(0, 0, 0, 0.28, 0.06, 0.22, 0.018); }); },
+  nightstand(g) { g.at(0, 0.4, 0, { ry: 0.4 }, () => { g.paint('#7a3530'); g.box(0, 0, 0, 0.16, 0.035, 0.12, 0); }); },
   stove(g) { g.at(0, 0.3, 0, () => { g.paint('#e8a457'); g.ball(0, 0, 0, 0.2, 0.08, 0.11, 8); }); g.at(0.2, 0.6, 0, () => swirl(g, 0.06, 0.05, 2)); },
 };
 const quarter = new THREE.Matrix4(), dummy = new THREE.Object3D();
@@ -158,9 +161,9 @@ export function furniture(level, p, g, whole = true) {
   const q = level.props[p.prop], storey = q.storey ?? 0, model = MODELS[q.type]; if (!model) return false;
   const rnd = rng(level.seed * 31 + q.id * 977 + 5), space = level.roomId[Math.floor(q.x / CELL) + Math.floor(q.z / CELL) * N + storey * N * N] ?? -1, room = level.rooms[space]?.kind, style = roomStyle(level, space), rest = [], none = () => {};
   const base = new THREE.Matrix4().makeRotationY(q.rot * Math.PI / 2).setPosition(q.x, q.y ?? storey * STOREY_H, q.z), was = g.m, put = (m, fn) => { g.m = base.clone().multiply(m); fn(); g.m = was; };
-  put(quarter, () => model(g, { rnd, room, style, glow: g, halo: none, outdoor: !room, hue: lampHue(q.id), wall: backed(level, q) }));
+  put(quarter, () => model(g, { rnd, room, style, glow: g, halo: none, outdoor: !room, hue: lampHue(q.id), ...around(level, q) }));
   (SPOT_MOVERS[q.type] ?? []).forEach((part, i) => {
-    dummy.position.set(...part.at); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); part.pose(dummy, 0, 0); dummy.updateMatrix(); rest[i] = dummy.matrix.clone();
+    dummy.position.set(...part.at); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); part.pose(dummy, 0, 0); dummy.scale.x *= part.wide?.(style) ?? 1; dummy.updateMatrix(); rest[i] = dummy.matrix.clone();
     const c = rgb(part.tint(rnd, style)), from = g.n; put(rest[i], () => part.build(g)); for (let k = from; k < g.n; k++) for (let j = 0; j < 3; j++) g.v[k * STRIDE + 6 + j] *= c[j];
   });
   if (!whole) put(quarter, () => HIDDEN[q.type]?.(g));

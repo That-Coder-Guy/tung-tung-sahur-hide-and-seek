@@ -207,7 +207,7 @@ function cut(tris, n, d, color, rnd) {
     const m = [0, 1, 2].map(k => loop.reduce((a, v) => a + v[k], 0) / loop.length), e = Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
     const u = [e[1] * n[2] - e[2] * n[1], e[2] * n[0] - e[0] * n[2], e[0] * n[1] - e[1] * n[0]], w = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
     let ring = loop.map(v => { const r = [0, 1, 2].map(k => v[k] - m[k]); return [Math.atan2(r[0] * w[0] + r[1] * w[1] + r[2] * w[2], r[0] * u[0] + r[1] * u[1] + r[2] * u[2]), v]; }).sort((a, b) => a[0] - b[0]); ring = ring.filter((r, i) => !i || r[0] - ring[i - 1][0] > 1e-4).map(r => r[1]);
-    const mk = (v, s) => [v[0], v[1], v[2], n[0] * s, n[1] * s, n[2] * s, ...c, v[0], v[1], L.GRAIN, 0, 0], tip = (p, q, s) => { const k = 0.3 + 0.4 * rnd(), l = (0.03 + 0.1 * rnd()) * s; return [0, 1, 2].map(i => p[i] + (q[i] - p[i]) * k + (m[i] - p[i]) * 0.12 + n[i] * l); };
+    const mk = (v, s) => [v[0], v[1], v[2], n[0] * s, n[1] * s, n[2] * s, ...c, v[0], v[1], rnd ? L.GRAIN : 0, 0, 0], tip = (p, q, s) => { const k = 0.3 + 0.4 * rnd(), l = (0.03 + 0.1 * rnd()) * s; return [0, 1, 2].map(i => p[i] + (q[i] - p[i]) * k + (m[i] - p[i]) * 0.12 + n[i] * l); };
     for (let i = 0; i < ring.length; i++) {
       const p = ring[i], q = ring[(i + 1) % ring.length], wide = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) > 0.03;
       for (const s of [1, -1]) {

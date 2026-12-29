@@ -113,6 +113,7 @@ test('a host with a clock pays for a slam in portions, one per tick, and ends wi
     assert.deepEqual(nav.refresh(w).free, before, 'once per tick');
     changed++;
   }
+  applyChange(w, w.ruin.slamTo(code, 9));                                         // (fifteen times 0.6 is a hair less than 9)
   let ticks = 0;
   while (nav.refresh(w).version !== w.ruin.version) { w.now += 50; ticks++; assert.ok(ticks < 30, 'never catches up'); }
   applyChange(now, now.ruin.slamTo(code, 9));

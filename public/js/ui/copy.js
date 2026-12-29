@@ -55,7 +55,7 @@ export const lobbyHint = ({ solo, bot, alone, link }) => (solo ? (bot ? 'A bot i
 /** What the rounds setting means at 0. */
 export const roundsText = ({ solo, bot }) => (solo ? (bot ? 'Two rounds' : 'One as each role') : bot ? 'One per player' : 'Everyone is Tung Tung once');
 
-export const SPOT_NAMES = { bed: 'under the bed', wardrobe: 'in the wardrobe', bathtub: 'in the bathtub', laundry: 'in the laundry basket', bush: 'in the bush', bin: 'in the bin', cupboard: 'in the cupboard', doghouse: 'in the doghouse' };
+export const SPOT_NAMES = { bed: 'under the bed', wardrobe: 'in the wardrobe', closet: 'in the closet', bathtub: 'in the bathtub', laundry: 'in the laundry basket', bush: 'in the bush', bin: 'in the bin', cupboard: 'in the cupboard', doghouse: 'in the doghouse' };
 export const REASON_TEXT = {
   all_caught: ['Everybody got *bonked*', 'Tung Tung sent every last kid to bed.'],
   time: ['Still *awake*', 'The time ran out before Tung Tung found everyone.'],

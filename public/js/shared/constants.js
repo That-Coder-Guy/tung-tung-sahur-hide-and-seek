@@ -63,6 +63,12 @@ export const PROPS = {
   tv:        { w: 1.5, d: 0.5, h: 0.6 },
   plant:     { w: 0.5, d: 0.5, h: 0.9 },
   rug:       { w: 2.0, d: 1.5, h: 0,    solid: false },
+  closet:    { w: 2.0, d: 1.0, h: 2.4,  spot: true },
+  nightstand:{ w: 0.5, d: 0.5, h: 0.55 },
+  dresser:   { w: 1.5, d: 0.5, h: 0.95 },
+  chair:     { w: 0.5, d: 0.5, h: 0.85 },
+  coffeetable: { w: 1.0, d: 0.5, h: 0.45 },
+  washer:    { w: 1.5, d: 1.0, h: 0.95 },
   // yard
   bush:      { w: 1.5, d: 1.5, h: 1.3,  spot: true },
   bin:       { w: 1.0, d: 1.0, h: 1.2,  spot: true },

@@ -65,12 +65,12 @@ export class Geo {
     this.layer = layer; this.size = LAYER_SIZE[layer]; this.sway = sway;
     return this;
   }
-  /** Run fn with a nested transform: translate, then rotate Y, X, Z, then scale. */
+  /** Run fn with a nested transform: translate, then rotate Y, X, Z, then scale (s, a number or [x, y, z]). */
   at(x, y, z, opt, fn) {
     if (typeof opt === 'function') { fn = opt; opt = {}; }
     const { ry = 0, rx = 0, rz = 0, s = 1 } = opt;
     const local = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ')), new THREE.Vector3(s, s, s));
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ')), typeof s === 'number' ? new THREE.Vector3(s, s, s) : new THREE.Vector3(...s));
     this.stack.push(this.m); this.m = this.m.clone().multiply(local);
     fn(this);
     this.m = this.stack.pop();

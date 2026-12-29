@@ -17,7 +17,8 @@ const r3 = v => Math.round(v * 1000) / 1000;
 
 // ---- the letters -----------------------------------------------------------------------
 const STRUCT_OF = { W: STRUCT.WALL, O: STRUCT.WINDOW, D: STRUCT.DOOR, F: STRUCT.FENCE, H: STRUCT.HEDGE, N: STRUCT.STAIR, v: STRUCT.VOID, '^': STRUCT.VOID };
-const ROOM_OF = { L: 'living', K: 'kitchen', B: 'bedroom', A: 'bathroom', h: 'hall', S: 'study', s: 'shed' };
+const ROOM_OF = { L: 'living', K: 'kitchen', B: 'bedroom', A: 'bathroom', h: 'hall', S: 'study', s: 'shed', p: 'dining', f: 'laundry' };
+const GARDEN_TOO = 'pf';                          // letters that are a path or flowers outdoors and a room indoors
 const FLOOR_OF = {
   '.': FLOOR.GRASS, p: FLOOR.PATH, t: FLOOR.PATIO, '~': FLOOR.WATER, c: FLOOR.CONCRETE, s: FLOOR.CONCRETE,
   L: FLOOR.WOOD, h: FLOOR.WOOD, S: FLOOR.WOOD, K: FLOOR.TILE, A: FLOOR.TILE, B: FLOOR.CARPET,
@@ -30,10 +31,10 @@ const SHAPES = {
   laundry: 'YY/ZZ', armchair: 'YY/XX', fridge: 'ZZ/XX', crate: 'XX/XX', rock: 'ZZ/ZZ', bin: 'XX/GG',
   bookshelf: 'XXX', tv: 'XZX', bench: 'XYX', stove: 'ZZ', toilet: 'Y', sink: 'Z', plant: 'G',
   doghouse: 'XYX/XXX/XXX', bush: 'GGG/GGG/GGG', tree: 'GGG/GXG/GGG',
+  closet: 'XZZX/XXXX', dresser: 'ZXZ', coffeetable: 'XX', washer: 'ZZZ/XXX', shelves: 'XXXXXX',
   car: 'XXXX/XXXX/ZZZZ/XXXX/XXXX/XXXX/ZZZZ/XYYX', bookcase: 'XXX/XXX',   // bookcase = two shelves back to back
 };
-const SINGLES = { C: 'counter', f: 'flowers' };    // one cell = one prop
-const FLAT = new Set(['bookshelf', 'table', 'tv', 'bench', 'stove', 'toilet', 'sink', 'plant', 'counter']);   // facing read off the wall behind
+const FLAT = new Set(['bookshelf', 'shelves', 'dresser', 'coffeetable', 'nightstand', 'chair', 'table', 'tv', 'bench', 'stove', 'toilet', 'sink', 'plant', 'counter']);   // facing read off the wall behind
 
 /** Quarter-turns a pattern the way object.rotation.y = +90 deg turns a prop (front -z becomes -x). */
 function turn(rows) {
@@ -78,11 +79,15 @@ function decode(cells, seed, attempt) {
     return out;
   };
 
+  // outdoors on the ground: whatever one gets to from the fence without a door
+  const out = new Uint8Array(TOTAL); flood(N + 1, out, j => j < SIZE && !(L[j] in STRUCT_OF && L[j] !== 'H'));
+  const garden = i => i < SIZE && out[i];
+
   // rooms: connected cells of one floor letter, plus the furniture standing on it (halls: plus stairs and stairwell)
-  const inRoom = new Uint8Array(TOTAL), isProp = i => 'XYZGCR'.includes(L[i]);
+  const inRoom = new Uint8Array(TOTAL), isProp = i => !garden(i) && 'XYZGCR'.includes(L[i]);
   for (let i = 0; i < TOTAL; i++) {
     const kind = ROOM_OF[L[i]];
-    if (!kind || inRoom[i]) continue;
+    if (!kind || inRoom[i] || (GARDEN_TOO.includes(L[i]) && garden(i))) continue;
     const letter = L[i], block = flood(i, inRoom, j => L[j] === letter || isProp(j) || (letter === 'h' && (L[j] === 'N' || L[j] === 'v')));
     const id = rooms.length, box = { x0: N, z0: N, x1: 0, z1: 0 }, storey = at(i)[2];
     for (const j of block) {
@@ -126,11 +131,17 @@ function decode(cells, seed, attempt) {
     return rots.reduce((best, r) => (score(r) > score(best) ? r : best), rots[0]);
   };
   for (let i = 0; i < TOTAL; i++) {
-    if (SINGLES[L[i]]) { addProp(SINGLES[L[i]], i, FLAT.has(SINGLES[L[i]]) ? facing([i], [0, 1, 2, 3]) : 0); continue; }
+    if (L[i] === 'C' || (L[i] === 'f' && garden(i))) {
+      const kind = rooms[roomId[i]]?.kind, type = L[i] === 'f' ? 'flowers' : { bedroom: DIRS.some(d => L[i + d] === 'Z') ? 'nightstand' : 'chair', dining: 'chair', study: 'chair' }[kind] ?? 'counter';
+      let rot = 0;
+      if (type === 'chair') rot = [0, 1, 2, 3].find(r => L[i - BACK[r]] === 'X') ?? 0;           // looks at its table
+      else if (FLAT.has(type)) rot = facing([i], [0, 1, 2, 3]);
+      addProp(type, i, rot); continue;
+    }
     if (L[i] === 'R') {                            // rug: 4 x 3 of its own letter, first cell = top left corner
       if (seen[i]) continue;
       const block = flood(i, seen, j => L[j] === 'R');
-      if (block.length !== 12) problems.push(`rug of ${block.length} cells`);
+      if (block.length !== 12 && block.length !== 10) problems.push(`rug of ${block.length} cells`);      // 10: the coffee table stands on it
       addProp('rug', i, L[i + 3] === 'R' ? 0 : 1);
       continue;
     }
@@ -146,14 +157,18 @@ function decode(cells, seed, attempt) {
       else { addProp('bookshelf', corner, 0); addProp('bookshelf', corner + N, 2); }
       continue;
     }
+    if (type === 'shelves') {
+      const r = facing(block, [rot, rot + 2]); addProp('bookshelf', corner, r); addProp('bookshelf', corner + 3 * (rot & 1 ? N : 1), r); continue;
+    }
     if (type === 'sink' && roomId[i] < 0) type = 'lamp';                   // the same letter, but in the garden
-    else if (FLAT.has(type)) rot = facing(block, block.length === 1 ? [0, 1, 2, 3] : [rot, rot + 2]);
+    else if (FLAT.has(type) || type === 'washer') rot = type === 'washer' ? rot : facing(block, block.length === 1 ? [0, 1, 2, 3] : [rot, rot + 2]);
     addProp(type, corner, rot);
   }
 
   // floor kinds: cells under props and structures inherit from the nearest bare floor of the same area
   const known = new Uint8Array(TOTAL);
-  for (let i = 0; i < TOTAL; i++) if (L[i] in FLOOR_OF) { floor[i] = i >= SIZE && L[i] === 't' ? FLOOR.DECK : FLOOR_OF[L[i]]; known[i] = 1; }
+  for (let i = 0; i < TOTAL; i++) if (L[i] in FLOOR_OF) { floor[i] = i >= SIZE && L[i] === 't' ? FLOOR.DECK : L[i] === 'p' && !garden(i) ? FLOOR.WOOD : L[i] === 'f' ? FLOOR.TILE : FLOOR_OF[L[i]]; known[i] = 1; }
+    else if (L[i] === 'f' && !garden(i)) { floor[i] = FLOOR.TILE; known[i] = 1; }
     else if (L[i] === '^' && slab[i]) { floor[i] = FLOOR.GRAVEL; known[i] = 1; }
   for (const pass of [i => !isStruct(i) || struct[i] === STRUCT.STAIR, i => L[i] !== '^' && L[i] !== 'v']) {     // props and flights first, then run floors under walls and doors
     const queue = Array.from(known.keys()).filter(i => known[i]).sort((a, b) => (roomId[b] >= 0) - (roomId[a] >= 0) || a - b);
@@ -212,7 +227,7 @@ function decode(cells, seed, attempt) {
     props.push({ id: props.length, type: 'cupboard', storey: 0, y: 0, x: s.x + fx * 4, z: s.z + fz * 4, rot: s.dir, spot: -1 });
   }
 
-  const strays = [...new Set(L)].filter(c => !(c in STRUCT_OF || c in FLOOR_OF || c in SINGLES || 'XYZGR'.includes(c)));
+  const strays = [...new Set(L)].filter(c => !(c in STRUCT_OF || c in FLOOR_OF || c === 'C' || c === 'f' || 'XYZGR'.includes(c)));
   if (strays.length) problems.push(`marker letters left over: ${strays.join('')}`);
   return { seed, attempt, size: N, storeys: K, cells, letters: L, struct, floor, roomId, slab, cover, rise, rooms, props, spots: [], doors, windows, stairs, links, problems };
 }
@@ -263,7 +278,7 @@ function findRails(level) {
     if (!stands(i)) continue;
     for (const d of DIRS) {
       const j = i + d;
-      if (slab[j] || linked.has(`${j},${i}`)) continue;                    // the flight from below arrives here
+      if (slab[j] && !(L[j] === '^' && struct[j] === STRUCT.VOID) || linked.has(`${j},${i}`)) continue;      // a sloping roof is no place to walk to; the flight from below arrives here
       if (rise[j] && rise[j] <= 3) continue;                               // first treads of the next flight: open to both sides
       const [x, z, k] = at(i), axis = d === N || d === -N ? 'x' : 'z', line = axis === 'x' ? z + (d > 0 ? 1 : 0) : x + (d > 0 ? 1 : 0);
       const outdoors = roomId[i] < 0, below = L[i - SIZE], kind = !outdoors ? 'well' : roomId[i - SIZE] >= 0 || 'WOD'.includes(below) ? 'terrace' : 'balcony';
@@ -471,8 +486,7 @@ function placeSpawns(level) {
   }
   if (spawn < 0) { level.problems.push('gate is blocked'); return; }
   // the front door: where the garden path ends at the hall
-  const pathDoor = d => { const i = cellAt(d.x, d.z), s = d.axis === 'x' ? N : 1; return level.letters[i - s] === 'p' || level.letters[i + s] === 'p'; };
-  const front = level.doors.filter(d => d.exterior && d.storey === 0 && doorSides(level, d).some(id => halls.has(id)) && pathDoor(d))[0];
+  const front = level.doors.filter(d => d.exterior && d.storey === 0 && doorSides(level, d).some(id => halls.has(id)))[0];
   if (!front) { level.problems.push('no front door'); return; }
   level.frontDoor = front.id;
   level.seekerSpawn = { ...centre(spawn), yaw: 0 };
@@ -498,7 +512,7 @@ function placeSpawns(level) {
 }
 
 // ---- validation ------------------------------------------------------------------------
-export const TARGETS = { rooms: [8, 16], windows: 10, spots: [20, 36], spotsInside: 9, spotsOutside: 6, upstairs: 3, exterior: 2 };
+export const TARGETS = { rooms: [8, 16], windows: 10, spots: [20, 36], spotsInside: 9, spotsOutside: 6, spotsOn: [3, 4, 1], upstairs: 3, exterior: 2 };
 
 /** Everything a playable map must satisfy; returns a list of complaints (empty = good). */
 export function validateLevel(level) {
@@ -512,6 +526,7 @@ export function validateLevel(level) {
   const inside = spots.filter(s => s.storey || roomId[cellAt(s.x, s.z)] >= 0).length;
   if (inside < T.spotsInside) bad.push(`${inside} spots inside`);
   if (spots.length - inside < T.spotsOutside) bad.push(`${spots.length - inside} spots outside`);
+  for (let k = 0; k < storeys; k++) { const n = spots.filter(s => s.storey === k && roomId[cellAt(s.x, s.z, k)] >= 0 && rooms[roomId[cellAt(s.x, s.z, k)]].kind !== 'shed').length; if (n < T.spotsOn[k]) bad.push(`${n} spots on storey ${k}`); }
   for (const kind of ['living', 'kitchen', 'shed']) if (count(kind) !== 1) bad.push(`${count(kind)} x ${kind}`);
   for (let k = 0; k < storeys; k++) if (count('hall', k) !== 1) bad.push(`${count('hall', k)} halls on storey ${k}`);
   if (!rooms.some(r => r.kind === 'bathroom' && r.storey)) bad.push('no bathroom upstairs');
@@ -523,8 +538,13 @@ export function validateLevel(level) {
   // furniture that makes a room what it is
   const has = (type, kind) => props.some(p => p.type === type && (!kind || rooms[roomId[cellAt(p.x, p.z, p.storey)]]?.kind === kind));
   for (const [type, kind] of [['fridge', 'kitchen'], ['stove', 'kitchen'], 
-    ['toilet', 'bathroom'], ['sofa', 'living'], ['car'], ['doghouse']]) if (!has(type, kind)) bad.push(`no ${type}`);
-  for (const r of rooms) if (r.kind === 'bedroom' && !props.some(p => p.type === 'bed' && roomId[cellAt(p.x, p.z, p.storey)] === r.id)) bad.push(`bedroom without a bed at ${r.storey}:${r.x0},${r.z0}`);
+    ['sofa', 'living'], ['car'], ['doghouse']]) if (!has(type, kind)) bad.push(`no ${type}`);
+  if (!has('bathtub')) bad.push('no tub in the house');
+  for (const r of rooms) {
+    const need = { bedroom: 'bed', bathroom: 'toilet', dining: 'table' }[r.kind];
+    if (need && !props.some(p => p.type === need && roomId[cellAt(p.x, p.z, p.storey)] === r.id)) bad.push(`${r.kind} without a ${need} at ${r.storey}:${r.x0},${r.z0}`);
+    if (r.kind === 'dining' && props.filter(p => p.type === 'chair' && roomId[cellAt(p.x, p.z, p.storey)] === r.id).length < 2) bad.push('dining table without chairs');
+  }
 
   // connectivity: one walkable component over all storeys that covers every room, door and exit
   if (!level.seekerSpawn) return bad;
@@ -568,13 +588,21 @@ function clearView(level, front, reach) {
     }
     return true;
   };
+  // the camera hangs 2 m behind his right shoulder: a post there would hide him
+  const isTight = (p, yaw) => {
+    const [fx, fz] = fwd(yaw), hits = (px, pz) => near.some(s => s.y1 > 1.2 && Math.max(s.x0 - px, px - s.x1, s.z0 - pz, pz - s.z1) < 0.25);
+    for (let d = 0; d <= 2; d += 0.2) if (hits(p.x - fz * 0.6 - fx * d, p.z + fx * 0.6 - fz * d)) return true;
+    return hits(p.x - fz * 0.3, p.z + fx * 0.3);
+  };
   let best = null, bestCost = Infinity;
   for (const dz of [0, -1]) for (const dx of [0, -1, 1, -2, 2]) {
     const p = { x: x + dx * CELL, z: z + dz * CELL };
     if (reach[cellAt(p.x, p.z)] < 0 || level.hiderSpawns.some(h => sq(h.x - p.x, h.z - p.z) < SEEKER_GAP ** 2)) continue;
     for (let turn = -12; turn <= 12; turn++) {
       const yaw = Math.round((look(p, front) + turn * 0.12) * 1000) / 1000, cost = Math.abs(turn) * 0.12 + Math.abs(dx) * 0.2 + Math.abs(dz) * 0.2;
-      if (cost < bestCost - 1e-9 && isClear(p, yaw)) { best = { x: p.x, y: 0, z: p.z, yaw }; bestCost = cost; }
+      if (cost >= bestCost - 1e-9 || !isClear(p, yaw)) continue;
+      const all = cost + (isTight(p, yaw) ? 1.5 : 0);
+      if (all < bestCost - 1e-9) { best = { x: p.x, y: 0, z: p.z, yaw }; bestCost = all; }
     }
   }
   if (best) level.seekerSpawn = best;

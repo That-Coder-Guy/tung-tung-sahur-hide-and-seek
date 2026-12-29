@@ -2,7 +2,8 @@
 import { rng, PROPS, STRUCT } from '../shared/constants.js';
 import { LAYER as L } from './world-textures.js';
 import { rgb } from './world-geo.js';
-import { LOUD, WHITE, INK, CHROME, FURNISH, METAL, PAPER } from './world-look.js';
+import { LOUD, WHITE, INK, CHROME, FURNISH, METAL, PAPER, KID_CLOTH, KID_WOOD } from './world-look.js';
+import { kidRooms } from './storeys.js';
 
 export { LOUD, WHITE, INK, CHROME };
 export const pick = (rnd, a) => a[Math.floor(rnd() * a.length)];
@@ -10,13 +11,15 @@ export const LIGHT = (c, k = 1.12) => rgb(c).map(v => Math.min(1, v * k + 0.02))
 
 /**
  * What everything in room number id (-1 = outdoors) is made of, so that a room looks bought together: one wood, one cabinet paint, one worktop,
- * one metal, cloth and accents in the order in which they are used, dice = 0..1 for variants that should match (two armchairs).
+ * one metal, cloth and accents in the order in which they are used, dice = 0..1 for variants that should match (two armchairs), kind = that of the room, dines = has this house a dining room?,
+ * kid = does a child sleep here?
  */
 export function roomStyle(level, id = -1) {
   const F = FURNISH[level.rooms[id]?.kind ?? 'yard'] ?? FURNISH.hall, r = rng((level.seed * 7919 + (id + 2) * 104729) >>> 0);
   const mix = a => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const k = Math.floor(r() * (i + 1)); [b[i], b[k]] = [b[k], b[i]]; } return b; };
+  if (kidRooms(level).has(id)) { const c = KID_CLOTH[(level.seed + id) % KID_CLOTH.length]; return { wood: pick(r, KID_WOOD), paint: WHITE, top: F.top[0], cloth: [...c], accent: [c[2], c[1], c[0]], metal: F.metal, dice: r(), kind: 'bedroom', dines: false, kid: true }; }
   const kitchen = F === FURNISH.kitchen;                                     // its paint is also on the cabinets that world-house.js hangs on the wall
-  return { wood: pick(r, F.wood), paint: kitchen ? F.paint[(level.seed >>> 3) % F.paint.length] : pick(r, F.paint), top: pick(r, F.top), cloth: mix(F.cloth), accent: mix(F.accent), metal: F.metal, dice: r() };
+  return { wood: pick(r, F.wood), paint: kitchen ? F.paint[(level.seed >>> 3) % F.paint.length] : pick(r, F.paint), top: pick(r, F.top), cloth: mix(F.cloth), accent: mix(F.accent), metal: F.metal, dice: r(), kind: level.rooms[id]?.kind ?? null, dines: level.rooms.some(q => q.kind === 'dining') };
 }
 
 /** Front of a drawer or cabinet door that faces -Z: a flat frame round a sunk panel. z = its front; back = depth of the sides, 0 = flush. */
@@ -51,6 +54,23 @@ export function backed(level, p) {
   const { w, d } = PROPS[p.type], up = (p.storey ?? 0) * level.size ** 2, [dx, dz] = SIDE[p.rot], k = d / 2 + 0.25;
   for (let t = 0.25 - w / 2; t < w / 2; t += 0.5) if (level.struct?.[Math.floor((p.x + dx * k + dz * t) * 2) + Math.floor((p.z + dz * k - dx * t) * 2) * level.size + up] !== STRUCT.WALL) return false;
   return true;
+}
+const RUN = new Set(['counter', 'sink', 'stove', 'fridge']);
+/**
+ * What a model has to know of its neighbours, in its own frame (x along its front, -z in front of it): wall = is it backed by plain wall,
+ * left / right = the kind of kitchen or bathroom unit that joins it at -x / +x, nth = how many counters of its room come before it, seats = [[x, z], ...] of the chairs at a table.
+ */
+export function around(level, p) {
+  const a = p.rot * Math.PI / 2, c = Math.round(Math.cos(a)), s = Math.round(Math.sin(a)), { w, d } = PROPS[p.type], out = { wall: backed(level, p), storey: p.storey ?? 0, left: null, right: null, nth: 0, seats: [] };
+  const run = RUN.has(p.type), table = p.type === 'table'; if (!run && !table) return out;
+  const room = q => level.roomId?.[Math.floor(q.x * 2) + Math.floor(q.z * 2) * level.size + (q.storey ?? 0) * level.size ** 2];
+  for (const q of level.props) {
+    if (p.type === 'counter' && q.type === 'counter' && q.id < p.id && room(q) === room(p)) out.nth++;
+    if (q === p || (q.storey ?? 0) !== out.storey || (run ? !RUN.has(q.type) : q.type !== 'chair')) continue;
+    const X = q.x - p.x, Z = q.z - p.z, x = X * c - Z * s, z = X * s + Z * c, W = PROPS[q.type].w, turned = q.type !== 'counter' && (q.rot - p.rot) & 1;
+    if (table) { if (Math.abs(x) < w / 2 + 0.6 && Math.abs(z) < d / 2 + 0.6) out.seats.push([x, z]); } else if (!turned && Math.abs(z) < 0.3 && Math.abs(Math.abs(x) - (w + W) / 2) < 0.1) out[x < 0 ? 'left' : 'right'] = q.type;
+  }
+  return out;
 }
 /** Square scatter cushion that leans back; (x, y, z) = its middle, rx = how far. */
 export function pillow(g, x, y, z, rx, rz, size, color, layer = L.FABRIC) {

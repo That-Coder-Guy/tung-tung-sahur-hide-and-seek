@@ -50,9 +50,12 @@ const tiled = (h, tile, color) => ({ bands: [[h, LAYER.WALLTILE, tile], [WALL_H,
 export const ROOM_PAINT = {
   living: [drywall('#d3c7b1'), drywall('#a9b9a6'), drywall('#a7bccb'), drywall('#e0d2b4')],
   kitchen: [drywall('#e9d9a8'), drywall('#bfccc0'), drywall('#ecdfc2'), drywall('#b3c9d4')],
-  bedroom: [drywall('#9fb7d2', LAYER.STARS), drywall('#d9bdb4', LAYER.SPRIGS), drywall('#afc3a8'), drywall('#d8cdb8', LAYER.STRIPES)],
+  bedroom: [drywall('#9fb7c6'), drywall('#d9c3b4', LAYER.SPRIGS), drywall('#afc3a8'), drywall('#d8cdb8', LAYER.STRIPES)],
+  kids: [drywall('#9fb7d2', LAYER.STARS), drywall('#e6bfc4'), drywall('#b3d2ae'), drywall('#efdc9f', LAYER.STARS), drywall('#c4b7dc')],
   bathroom: [tiled(1.4, '#f5f3ee', '#b4cdd3'), tiled(1.4, '#f5f3ee', '#c3d0b8'), tiled(1.7, '#eef2f1', '#e2d3b0'), tiled(1.4, '#f5f3ee', '#c9d3e0')],
   hall: [panelled('#f3f0e8', '#d8c9a9', LAYER.PLASTER), panelled('#f3f0e8', '#b7c2b0', LAYER.STRIPES), panelled('#f3f0e8', '#b2c6d6', LAYER.PLASTER), panelled('#f3f0e8', '#e0cba0', LAYER.STRIPES)],
+  dining: [panelled('#f3f0e8', '#a9b7a0', LAYER.PLASTER), panelled('#f3f0e8', '#8fa6b8', LAYER.PLASTER), panelled('#f3f0e8', '#c9a58a', LAYER.PLASTER), panelled('#f3f0e8', '#d8c48e', LAYER.STRIPES)],
+  laundry: [drywall('#a9c4d2'), drywall('#e0cf9f'), drywall('#b3c9b6'), drywall('#bcc3da')],
   study: [panelled('#846650', '#8fa08a', LAYER.PLASTER), panelled('#735644', '#c9b48e', LAYER.PLASTER), panelled('#f3f0e8', '#7f95a8', LAYER.PLASTER), panelled('#846650', '#c4b08f', LAYER.STRIPES)],
   shed: [{ bands: [[WALL_H, LAYER.PLANKS, '#c2a47c']], bare: true }],
 };
@@ -64,9 +67,9 @@ export const FLOOR_PAINT = {
 /** Floors to choose from per kind of floor and room, in the order of the walls: [layer, colour]. */
 const some = (layer, ...colors) => colors.map(c => [layer, c]), oakBoards = some(LAYER.FLOORBOARDS, '#cba577', '#b98e61', '#a07a54', '#d3b084');
 export const FLOOR_CHOICE = {
-  [FLOOR.WOOD]: { living: oakBoards, kitchen: oakBoards, bedroom: oakBoards, hall: oakBoards, study: oakBoards, bathroom: oakBoards },
+  [FLOOR.WOOD]: { living: oakBoards, kitchen: oakBoards, bedroom: oakBoards, hall: oakBoards, study: oakBoards, bathroom: oakBoards, dining: oakBoards },
   [FLOOR.CARPET]: { bedroom: some(LAYER.CARPET, '#cbbfa6', '#d8cbb4', '#c2b59d', '#b9b6ae'), study: some(LAYER.CARPET, '#8d7f6a', '#a3957c', '#7f8a92', '#94806a'), living: some(LAYER.CARPET, '#d3c5aa', '#bfb39c') },
-  [FLOOR.TILE]: { kitchen: some(LAYER.TILES, '#e6dcc9', '#d9cdb8', '#c9a98a', '#d5d8d6'), bathroom: some(LAYER.MOSAIC, '#f3f1ec', '#e3e9ea', '#f3f1ec', '#dfe3e6') },
+  [FLOOR.TILE]: { kitchen: some(LAYER.TILES, '#e6dcc9', '#d9cdb8', '#c9a98a', '#d5d8d6'), bathroom: some(LAYER.MOSAIC, '#f3f1ec', '#e3e9ea', '#f3f1ec', '#dfe3e6'), laundry: some(LAYER.TILES, '#e4e6e4', '#c9d0d2', '#e9e4d8', '#d2d6cd') },
 };
 
 // ---- what things in and around the house are made of. Matt paint, satin wood, a little shine on metal and ceramic. ----
@@ -92,17 +95,21 @@ export const FURNISH = {
   bathroom: { wood: [WOOD.oak, WOOD.painted], cloth: [white, sky, sage], accent: [denim, sage, oatmeal], metal: METAL.chrome, paint: ['#f2eee5', '#8fa3ad'], top: [STONE.marble] },
   hall: { wood: [WOOD.walnut, WOOD.oak, WOOD.cherry], cloth: [navy, brick, forest], accent: [mustard, white, rust], metal: METAL.brass, paint: [WOOD.painted], top: [WOOD.walnut] },
   study: { wood: [WOOD.walnut, WOOD.cherry, WOOD.oak], cloth: [leather, forest, charcoal], accent: [brick, navy, mustard], metal: METAL.brass, paint: [WOOD.painted], top: [WOOD.walnut] },
+  dining: { wood: [WOOD.walnut, WOOD.cherry, WOOD.oak, WOOD.honey], cloth: [oatmeal, sage, navy, denim, greige], accent: [brick, sky, mustard, white], metal: METAL.brass, paint: [WOOD.painted], top: [WOOD.oak] },
+  laundry: { wood: [WOOD.painted, WOOD.oak], cloth: [denim, sky, sage], accent: [white, rose, mustard], metal: METAL.chrome, paint: ['#f2eee5'], top: [STONE.marble] },
   shed: { wood: [WOOD.pine, WOOD.oak], cloth: [charcoal, forest], accent: [brick, METAL.steel, forest], metal: METAL.steel, paint: ['#8b9298'], top: [WOOD.pine] },
   yard: { wood: [WOOD.oak, WOOD.honey, WOOD.painted], cloth: [forest, navy], accent: [brick, white, forest], metal: METAL.iron, paint: ['#f0ece3', '#4a664f'], top: [WOOD.oak] },
 };
+/** Children's rooms: bright quilt, rug and toys, the first colour also on the headboard. */
+export const KID_CLOTH = [['#3f75ad', '#d9503f', '#e9bd42'], ['#d9839c', '#9382bd', '#f0d27c'], ['#4f9e68', '#e58a3a', '#86b9dc'], ['#e2ac35', '#39959a', '#d9634f']], KID_WOOD = ['#f0ece3', '#dcb27c', '#d2a26a'];
 /** Three calm colours of cloth and paint per room kind, for things that only want [main, second, third]. */
 export const FURNITURE = {
   living: [navy, sage, greige], kitchen: ['#f2eee5', brick, denim], bedroom: [denim, sage, rose], bathroom: [white, sky, sage],
-  hall: [navy, mustard, brick], study: [leather, forest, navy], shed: [forest, brick, charcoal], yard: [forest, brick, white],
+  hall: [navy, mustard, brick], study: [leather, forest, navy], dining: [oatmeal, sage, navy], laundry: [denim, sky, sage], shed: [forest, brick, charcoal], yard: [forest, brick, white],
 };
 /** Lamp colour and strength per room kind. */
 export const ROOM_LIGHT = {
-  living: [[1, 0.8, 0.58], 5.2], kitchen: [[1, 0.88, 0.7], 5.4], bedroom: [[1, 0.8, 0.6], 4.8], bathroom: [[1, 0.94, 0.84], 5], hall: [[1, 0.82, 0.62], 4.8], study: [[1, 0.8, 0.56], 4.7], shed: [[1, 0.74, 0.46], 3.9],
+  living: [[1, 0.8, 0.58], 5.2], kitchen: [[1, 0.88, 0.7], 5.4], bedroom: [[1, 0.8, 0.6], 4.8], bathroom: [[1, 0.94, 0.84], 5], hall: [[1, 0.82, 0.62], 4.8], study: [[1, 0.8, 0.56], 4.7], dining: [[1, 0.8, 0.56], 5], laundry: [[1, 0.95, 0.86], 5.4], shed: [[1, 0.74, 0.46], 3.9],
 };
 /** Colours of rubble per prop: [block colours, blocks, flake colours, flakes, plank share]. */
 const P = [CERAMIC, '#dcd8cf'], C = [navy, white, denim, brick], B = [brick, navy, forest, mustard, PAPER], G = ['#3f6b3a', '#5a8748', '#78a058'];
@@ -112,5 +119,7 @@ export const PROP_RUBBLE = {
   stove: [[METAL.steel, METAL.iron, METAL.chrome], 7, [METAL.iron], 3, 0.3], fridge: [[METAL.steel, METAL.chrome, METAL.iron], 9, [white, METAL.steel], 8, 0.3], toilet: [P, 8, P, 3, 0], sink: [P, 7, ['#d8e6ec'], 5, 0], bookshelf: [[WOOD.oak, WOOD.walnut], 9, B, 26, 0.9],
   tv: [[SCREEN, WOOD.walnut], 7, [SCREEN, METAL.iron], 9, 0.5], plant: [[TERRACOTTA, SOIL], 6, G, 10, 0], bush: [['#5a4636'], 4, G, 34, 1], bin: [[METAL.bin, '#6d747a', RUBBER], 8, [PAPER, white, WICKER], 10, 0.3],
   doghouse: [[WOOD.painted, WOOD.oak, '#5b5753'], 13, ['#5b5753'], 3, 0.9], tree: [['#6f5644', '#5c4738'], 14, G, 60, 0.8], car: [['#8c2f2b', RUBBER, METAL.chrome, '#8c2f2b'], 18, ['#a9bccb', METAL.steel], 16, 0.3],
+  closet: [[WOOD.painted, TRIM, WOOD.painted], 16, C, 12, 0.9], nightstand: [[WOOD.honey, WOOD.oak], 4, B, 5, 0.9], dresser: [[WOOD.honey, WOOD.oak], 9, C, 10, 0.9], chair: [[WOOD.oak, WOOD.honey], 5, [WOOD.maple], 4, 1],
+  coffeetable: [[WOOD.oak, WOOD.walnut], 5, B, 6, 0.9], washer: [['#eef0f0', METAL.steel, RUBBER], 10, [white, sky, denim], 10, 0.2],
   bench: [[WOOD.oak, METAL.iron], 8, [], 0, 1], rock: [['#8d8a85', '#a19d96', '#75736f'], 14, ['#6d8a55'], 3, 0], lamp: [[METAL.iron, '#4a4c52'], 5, ['#fff0c9'], 7, 0.8], crate: [['#c39a66', '#a37c4c'], 10, [PAPER], 5, 1],
 };

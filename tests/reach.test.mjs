@@ -6,7 +6,7 @@ import { generateLevel } from '../public/js/shared/level.js';
 import { floorUnder } from '../public/js/shared/physics.js';
 import { PHASE } from '../public/js/shared/constants.js';
 
-const PERCHES = [['lamp', 9, 18.25, 3, 13], ['rail', 6, 27.75, 4, 28.5], ['rail of a ledge', 19, 18.5, 6.9, 26.25], ['rail of a ledge', 22, 17.5, 6.9, 29.25], ['sill', 27, 17.5, 3.84, 13]];
+const PERCHES = [['lamp', 9, 13.25, 3, 14.75], ['rail', 6, 31, 3.9, 24], ['rail of a terrace', 19, 24.5, 6.9, 15.5], ['rail of a balcony', 22, 26.5, 6.9, 29.5], ['sill', 27, 23.75, 3.84, 16.75]];
 
 for (const [name, seed, x, y, z] of PERCHES) test(`a bot Sahur gets a kid off a ${name} on map ${seed}`, () => {
   const level = generateLevel(seed);

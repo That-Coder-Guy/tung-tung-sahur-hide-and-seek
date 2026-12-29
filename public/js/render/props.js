@@ -2,11 +2,11 @@
 // props-spots.js, each written in local space at rot 0: front = -Z, back (wall side) = +Z, y = 0 on the ground, inside the footprint of
 // its PROPS entry. Fixed parts go to the shared static builder; moving parts (doors, lids, blanket, flap ...) are built once per kind and
 // drawn as instanced meshes: pose(o, open 0..1, shake -1..1 wobble) sets the local transform of a part on a dummy Object3D that starts
-// reset at `at`. Their geometry is tinted per instance, so tintable surfaces are painted near-white. thin = made of leaves or cloth.
+// reset at `at`; wide(style) makes it narrower on some. Their geometry is tinted per instance, so tintable surfaces are painted near-white. thin = made of leaves or cloth.
 import * as THREE from '../../vendor/three.module.min.js';
 import { rng, PROPS } from '../shared/constants.js';
 import { Geo } from './world-geo.js';
-import { roomStyle, backed } from './props-kit.js';
+import { roomStyle, around } from './props-kit.js';
 import { HOME_MODELS } from './props-home.js';
 import { YARD_MODELS, lampHue } from './props-yard.js';
 import { SPOT_MODELS, SPOT_MOVERS as MOVERS } from './props-spots.js';
@@ -31,7 +31,7 @@ export function buildProps(level, { g, glow, halo, tags, material, leafy, shadow
     tags.use(tags.tag(tags.prop[p.id])); g.stuff = true;
     for (const b of [g, glow]) { b.storey = p.storey; b.space = space; b.stack.push(b.m); b.m = base; }
     g.cast = !room && p.type !== 'flowers';
-    MODELS[p.type](g, { rnd, room, style, glow, halo: put, outdoor: !room, hue: lampHue(p.id), wall: backed(level, p) });
+    MODELS[p.type](g, { rnd, room, style, glow, halo: put, outdoor: !room, hue: lampHue(p.id), ...around(level, p) });
     for (const b of [g, glow]) b.m = b.stack.pop();
     g.cast = true; g.stuff = false;
     (MOVERS[p.type] ?? []).forEach((part, i) => {
@@ -41,7 +41,7 @@ export function buildProps(level, { g, glow, halo, tags, material, leafy, shadow
       if (p.spot >= 0) bySpot.set(p.spot, state);
       byProp.set(p.id, state);
       const kind = kinds.get(key); if (!room) kind.outdoor = true;
-      const item = { kind, state, tint: new THREE.Color(part.tint(rnd, style)), at: new THREE.Matrix4() }; kind.items.push(item); state.slots.push(item);
+      const item = { kind, state, tint: new THREE.Color(part.tint(rnd, style)), at: new THREE.Matrix4(), wide: part.wide?.(style) ?? 1 }; kind.items.push(item); state.slots.push(item);
       if (!i && p.spot >= 0) { state.spot = spots.length; spots.push({ x: p.x, y: p.y, z: p.z, ry: p.rot * Math.PI / 2, w: PROPS[p.type].w, d: PROPS[p.type].d }); }
     });
   }
@@ -58,9 +58,9 @@ export function buildProps(level, { g, glow, halo, tags, material, leafy, shadow
   if (lights) group.add(lights.mesh);
   const light = s => { if (s.spot >= 0) lights?.show(s.spot, s.shown && !s.broken); }, place = s => {
     const k = s.shakeT > 0 ? s.shakeT / s.shake.time : 0, wobble = k ? Math.sin((1 - k) * s.shake.time * 38) * k * s.shake.amp : 0, open = s.open * s.open * (3 - 2 * s.open);
-    for (const { kind, at } of s.slots) {
+    for (const { kind, at, wide } of s.slots) {
       dummy.position.set(...kind.part.at); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
-      kind.part.pose(dummy, open, wobble); dummy.updateMatrix();
+      kind.part.pose(dummy, open, wobble); dummy.scale.x *= wide; dummy.updateMatrix();
       at.copy(m.multiplyMatrices(s.base, dummy.matrix)); kind.stale = true;
     }
   };

@@ -1870,7 +1870,7 @@ for (const get of [getLevel, getHouse]) test(`random clients cannot break the ru
 });
 
 test('floor: nobody is left standing on the last splinters around the hole he has beaten', () => {
-  for (const [seed, x, z, k, pitch, yaw] of [[1, 22.89, 22.54, 2, -1.3, 3.4], [4, 24.57, 15.48, 1, -1.5, 1], [4, 24.16, 15.21, 1, -0.8, 3.7], [7, 27.09, 18.45, 1, -1.5, 0.5], [7, 26.22, 18.56, 1, -1.1, 4], [9, 16.96, 22.81, 2, -1.5, 3.9]]) {
+  for (const [seed, x, z, k, pitch, yaw] of [[1, 22.89, 22.54, 2, -1.3, 3.4], [4, 24.57, 15.48, 1, -1.5, 1], [4, 24.16, 15.21, 1, -0.8, 3.7], [7, 27.09, 18.45, 1, -1.5, 0.5], [7, 26.22, 18.56, 1, -1.1, 4], [9, 14.75, 23.25, 2, -1.5, 3.9]]) {
     const sim = new Sim({ seed, getLevel: generateLevel }); for (const id of ['a', 'b']) sim.addPlayer(id, { name: id, color: 0 });
     sim.settings.bots = 0; sim.act(sim.players[0], [0, 'start']); sim.startSeeking(); sim.place(sim.players.find(p => p.role === 'hider'), 1, 0, 1); sim.step(50);
     const { seeker, world } = sim, stands = () => floorUnder(world, x, k * 3 + 0.05, z, ROLE.seeker.radius) > k * 3 - 0.1; sim.place(seeker, x, k * 3, z); Object.assign(seeker, { yaw, pitch }); assert.ok(stands(), `seed ${seed}: a floor to stand on`);

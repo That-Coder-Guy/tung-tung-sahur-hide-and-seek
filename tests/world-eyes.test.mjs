@@ -11,7 +11,7 @@ import { SPOT_SIGNS, SPOT_MODELS, SPOT_MOVERS } from '../public/js/render/props-
 import { ICONS } from '../public/js/ui/icons.js';
 import { SPOT_NAMES } from '../public/js/ui/copy.js';
 
-const TYPES = ['bathtub', 'bed', 'bin', 'bush', 'cupboard', 'doghouse', 'laundry', 'wardrobe'];
+const TYPES = ['bathtub', 'bed', 'bin', 'bush', 'closet', 'cupboard', 'doghouse', 'laundry', 'wardrobe'];
 
 test('every kind of hiding place has a sign, a moving part, a name and a picture of its own', () => {
   for (const table of [SPOT_SIGNS, SPOT_MODELS, SPOT_MOVERS, SPOT_NAMES]) assert.deepEqual(Object.keys(table).sort(), TYPES);

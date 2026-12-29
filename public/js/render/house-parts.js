@@ -80,7 +80,7 @@ export function blind(g, w, drop) {
 /** What hangs at the windows of each kind of room: colours of curtains, or null for a blind. */
 export const DRAPES = {
   living: [CLOTH.oatmeal, CLOTH.sage, CLOTH.navy, '#e9e2d2'], bedroom: ['#e9e2d2', CLOTH.sky, CLOTH.rose, CLOTH.denim], study: [CLOTH.forest, CLOTH.brick, CLOTH.oatmeal], hall: ['#e9e2d2', CLOTH.oatmeal],
-  kitchen: null, bathroom: null, shed: null,
+  dining: [CLOTH.oatmeal, '#e9e2d2', CLOTH.sage, CLOTH.denim], kitchen: null, bathroom: null, laundry: null, shed: null,
 };
 /** Window box with geraniums. */
 export function flowerBox(g, w, rnd) {
@@ -94,12 +94,24 @@ export function flowerBox(g, w, rnd) {
 // ---- on the wall: origin on its surface, +z into the room ---------------------------------------------------------------
 /** Something for a free stretch of wall 1.8 m wide; the origin is at eye level. timed = this room has its clock already. Returns whether it is a clock. */
 export function wallThing(g, room, rnd, timed = false) {
+  if (room === 'kids') { posters(g, rnd); return false; }
   let k = rnd(); if (timed && (k < 0.16 || room === 'kitchen')) k = 0.5 + k / 2;
   if (k < 0.16 || (room === 'kitchen' && k < 0.4)) { wallClock(g, room); return true; }
   else if (room === 'hall' && k < 0.45) coatHooks(g, rnd);
-  else if (room === 'bathroom') { towels(g, rnd); } else if (room === 'kitchen' ? k > 0.7 : k < 0.62) picture(g, rnd, 0.86 + rnd() * 0.2, 0.6);
+  else if (room === 'laundry') { laundryShelf(g, rnd); } else if (room === 'bathroom') { towels(g, rnd); } else if (room === 'kitchen' ? k > 0.7 : k < 0.62) picture(g, rnd, 0.86 + rnd() * 0.2, 0.6);
   else { const n = 3; for (let i = 0; i < n; i++) g.at((i - 1) * 0.47, i === 1 ? 0.06 : 0, 0, () => picture(g, rnd, i === 1 ? 0.4 : 0.34, i === 1 ? 0.5 : 0.42, room === 'kitchen' || room === 'bathroom' ? 'plant' : null)); }
   return false;
+}
+/** Two posters, or one and the letters A B C, over a child's bed. */
+function posters(g, rnd) {
+  const kinds = ['rocket', 'dino', 'planet', 'whale'], k = Math.floor(rnd() * 4), n = rnd();
+  g.at(-0.36, 0.05, 0, { rz: 0.02 }, () => picture(g, rnd, 0.56, 0.76, kinds[k]));
+  if (n < 0.65) g.at(0.38, 0, 0, { rz: -0.03 }, () => picture(g, rnd, 0.62, 0.46, kinds[(k + 1 + Math.floor(rnd() * 3)) % 4]));
+  else for (const [i, c] of ['#d9503f', '#3f75ad', '#e2ac35'].entries()) g.at(0.12 + i * 0.27, i === 1 ? 0.1 : 0, 0.014, { rz: (i - 1) * -0.1 }, () => {
+    const b = (x, y, w, h, rz = 0) => g.at(x, y, 0, { rz }, () => g.box(0, -h / 2, 0, w, h, 0.026, 0, 'f')); g.paint(c);
+    if (i === 0) { b(-0.045, 0, 0.034, 0.21, -0.36); b(0.045, 0, 0.034, 0.21, 0.36); b(0, -0.03, 0.09, 0.03); }
+    else { b(-0.07, 0, 0.034, 0.2); for (const y of i === 1 ? [0.085, 0, -0.085] : [0.085, -0.085]) b(0, y, i === 1 ? 0.12 : 0.15, 0.03); if (i === 1) for (const y of [0.043, -0.043]) b(0.062, y, 0.03, 0.07); }
+  });
 }
 function wallClock(g, room) {
   const rim = room === 'kitchen' ? METAL.iron : WOOD.walnut;
@@ -115,13 +127,19 @@ function coatHooks(g, rnd) {
   const coats = [CLOTH.navy, '#b5482f', CLOTH.forest, CLOTH.mustard, CLOTH.charcoal];
   for (const i of [0, 2, 3]) if (rnd() < 0.8) { g.paint(pick(rnd, coats), L.FABRIC); g.loft(-0.44 + i * 0.22, -0.72, 0.085, [[0, 0.25, 0.13, 0.05], [0.5, 0.23, 0.13, 0.05], [0.7, 0.16, 0.11, 0.05], [0.77, 0.05, 0.05, 0.02]]); }
 }
+/** A board on two brackets with boxes, bottles and towels. */
+function laundryShelf(g, rnd) {
+  g.paint(WHITE); g.box(0, 0, 0.13, 1.2, 0.03, 0.26, 0, 'f'); for (const s of [-1, 1]) { g.box(s * 0.45, -0.16, 0.012, 0.03, 0.16, 0.024, 0, 'f'); g.at(s * 0.45, -0.15, 0.02, { rx: -0.9 + Math.PI / 2 }, () => g.box(0, 0, 0, 0.022, 0.2, 0.018, 0)); }
+  const y = 0.03, c = pick(rnd, [CLOTH.sky, CLOTH.sage, CLOTH.denim]); for (const [x, w, h, q] of [[-0.48, 0.16, 0.23, '#3f78a8'], [-0.28, 0.15, 0.2, '#d08a35'], [-0.1, 0.09, 0.17, '#f1f2f0']]) { g.paint(q); g.box(x, y, 0.13, w, h, 0.09, 0, 'b'); if (!g.simple) { g.paint('#f3efe4'); g.box(x, y + h * 0.3, 0.176, w * 0.7, h * 0.36, 0.002, 0, 'kbtlr'); } }
+  for (let i = 0; i < 3; i++) { g.paint(i % 2 ? CLOTH.white : c, L.FABRIC); g.box(0.27, y + i * 0.06, 0.13, 0.34 - i * 0.015, 0.056, 0.22, 0.018); }
+}
 function towels(g, rnd) {
   const c = pick(rnd, [CLOTH.white, CLOTH.sky, CLOTH.sage, CLOTH.denim]); g.paint(METAL.chrome); g.tube([[-0.36, -0.2, 0.07], [0.36, -0.2, 0.07]], 0.011, 5); for (const s of [-1, 1]) g.tube([[s * 0.35, -0.2, 0], [s * 0.35, -0.2, 0.07]], 0.013, 4);
   g.paint(c, L.FABRIC); g.box(-0.13, -0.72, 0.07, 0.34, 0.54, 0.045, 0.018); g.paint(CLOTH.white, L.FABRIC); g.box(0.2, -0.56, 0.07, 0.2, 0.38, 0.04, 0.018); g.paint(shade(c, 0.75)); g.box(-0.13, -0.66, 0.07, 0.342, 0.03, 0.05, 0);
 }
-/** Framed picture with a white mat: a landscape, a family photo or a botanical print. Flat shapes, one a hair in front of the other. */
+/** Framed picture with a white mat: a landscape, a family photo or a botanical print; or a poster for a child. Flat shapes, one a hair in front of the other. */
 export function picture(g, rnd, w, h, kind = null) {
-  const wide = w > h, f = pick(rnd, [WOOD.walnut, WOOD.oak, METAL.iron, '#f4f0e6', '#c0994f']), mat = wide ? 0.05 : 0.045, b = 0.03, iw = w - 2 * (b + mat), ih = h - 2 * (b + mat);
+  const wide = w > h, paper = ['rocket', 'dino', 'planet', 'whale'].includes(kind), f = paper ? '#f4f0e6' : pick(rnd, [WOOD.walnut, WOOD.oak, METAL.iron, '#f4f0e6', '#c0994f']), mat = paper ? 0 : wide ? 0.05 : 0.045, b = paper ? 0.02 : 0.03, iw = w - 2 * (b + mat), ih = h - 2 * (b + mat);
   kind ??= wide ? pick(rnd, ['lake', 'beach', 'barn', 'dusk', 'family']) : pick(rnd, ['family', 'family', 'child', 'plant', 'lake']);
   g.paint(f); g.box(0, -h / 2, 0.016, w, h, 0.032, 0, 'f'); g.paint('#f8f5ec'); plate(g, -w / 2 + b, w / 2 - b, -h / 2 + b, h / 2 - b, 0.0332);
   let layer = 0; const X = x => Math.max(-0.5, Math.min(0.5, x)) * iw, Y = y => Math.max(-0.5, Math.min(0.5, y)) * ih;
@@ -133,6 +151,10 @@ export function picture(g, rnd, w, h, kind = null) {
   else if (kind === 'beach') { band('#bcd7e4', -0.5, 0.5); band('#4f94ac', -0.5, 0.05); band('#8cc0c6', -0.5, -0.12); shape('#e3d0a4', [[-0.5, -0.5], [0.5, -0.5], [0.5, -0.24], [-0.5, -0.14]]); shape('#f5f1e6', [[0.08, 0], [0.24, 0], [0.16, 0.3]]); shape('#8a4a35', [[0.08, -0.06], [0.22, -0.06], [0.26, -0.015], [0.04, -0.015]]); }
   else if (kind === 'barn') { band('#b9cfdc', -0.5, 0.5); hill('#7f9c6b', -0.2, -0.1, 0.5, 0.24); hill('#94ab6c', 0.35, -0.1, 0.4, 0.16); band('#c7ad62', -0.5, -0.08); shape('#a5382c', [[0.05, -0.18], [0.32, -0.18], [0.32, 0.06], [0.05, 0.06]]); shape('#5b5350', [[0.02, 0.06], [0.35, 0.06], [0.27, 0.2], [0.1, 0.2]]); shape('#f1ebdf', [[0.14, -0.18], [0.23, -0.18], [0.23, -0.02], [0.14, -0.02]]); }
   else if (kind === 'dusk') { band('#e8b98a', -0.5, 0.5); band('#b98a93', 0.18, 0.5); oval('#fbe6b4', -0.12, 0.0, 0.12); hill('#7c6a80', -0.3, -0.12, 0.42, 0.18); hill('#62596f', 0.26, -0.12, 0.45, 0.24); band('#4b5148', -0.5, -0.12); for (const x of [-0.36, -0.28, 0.36]) shape('#33413a', [[x - 0.05, -0.2], [x + 0.05, -0.2], [x, 0.22]]); }
+  else if (kind === 'rocket') { band('#27375c', -0.5, 0.5); for (const [x, y] of [[-0.36, 0.36], [0.3, 0.4], [0.38, 0.02], [-0.38, -0.06], [-0.28, -0.36], [0.33, -0.3]]) oval('#f5e9b8', x, y, 0.022); shape('#e2ac35', [[-0.08, -0.26], [0, -0.44], [0.08, -0.26]]); shape('#d9503f', [[-0.24, -0.27], [0.24, -0.27], [0.12, 0], [-0.12, 0]]); shape('#f3f0e8', [[-0.12, -0.25], [0.12, -0.25], [0.14, 0.12], [0, 0.38], [-0.14, 0.12]]); shape('#d9503f', [[-0.095, 0.2], [0.095, 0.2], [0, 0.39]]); oval('#5f9ac4', 0, 0.06, 0.06); }
+  else if (kind === 'planet') { band('#3a2f5c', -0.5, 0.5); for (const [x, y] of [[-0.38, 0.3], [0.36, 0.36], [0.4, -0.3], [-0.3, -0.38]]) oval('#f5e9b8', x, y, 0.02); shape('#e9bd42', [[-0.46, -0.16], [-0.4, -0.2], [0.46, 0.14], [0.4, 0.19]]); oval('#e58a3a', 0, 0, 0.24); shape('#c96f2f', [[-0.2, -0.13], [0.22, 0.03], [0.21, 0.1], [-0.22, -0.06]]); oval('#86b9dc', 0.3, -0.26, 0.07); }
+  else if (kind === 'dino') { band('#f0dda0', -0.5, 0.5); band('#8fb56a', -0.5, -0.27); oval('#e58a3a', 0.3, 0.33, 0.09); const c = '#4f9e68'; shape(c, [[0.1, -0.16], [0.46, -0.24], [0.16, 0.02]]); shape(c, [[-0.24, 0], [-0.14, 0.02], [-0.22, 0.34], [-0.32, 0.34]]); oval(c, 0, -0.08, 0.17); oval(c, -0.29, 0.34, 0.07); for (const x of [-0.1, 0.08]) shape(c, [[x - 0.045, -0.32], [x + 0.045, -0.32], [x + 0.05, -0.14], [x - 0.05, -0.14]]); oval('#2b2d31', -0.31, 0.36, 0.014); }
+  else if (kind === 'whale') { band('#a9d2e0', -0.5, 0.5); band('#39859a', -0.5, -0.12); const c = '#3f5f93'; shape(c, [[0.18, -0.02], [0.4, 0.2], [0.26, 0.24], [0.1, 0.06]]); shape(c, [[0.34, 0.14], [0.47, 0.32], [0.33, 0.24], [0.2, 0.32]]); oval(c, -0.08, -0.04, 0.24, 0.8); oval('#f3f0e8', -0.12, -0.13, 0.15, 0.6); oval('#1d2430', -0.22, 0.0, 0.02); shape('#eef6f8', [[-0.11, 0.15], [-0.07, 0.15], [0, 0.36], [-0.18, 0.36]]); }
   else if (kind === 'plant') { band('#f3efe2', -0.5, 0.5); shape('#6d8a5a', [[-0.012, -0.4], [0.012, -0.4], [0.012, 0.3], [-0.012, 0.3]]); for (const [y, s] of [[-0.2, 1], [-0.08, -1], [0.04, 1], [0.16, -1]]) shape(s > 0 ? '#6d8a5a' : '#80996a', s > 0 ? [[0, y], [0.18, y + 0.04], [0.3, y + 0.17], [0.1, y + 0.13]] : [[0, y], [-0.1, y + 0.13], [-0.3, y + 0.17], [-0.18, y + 0.04]]); oval(pick(rnd, ['#c4785e', '#c9a24c', '#7f92b0']), 0, 0.33, 0.09); }
   else {                                           // people in front of a hedge, too small to have faces
     band('#b7c9b4', -0.5, 0.5); band('#86a077', -0.5, -0.14); const skin = pick(rnd, ['#e6b894', '#c68d63', '#8a5a3c', '#f0c9a8']), hair = pick(rnd, ['#4a3226', '#2b211d', '#a8743f']);
@@ -173,6 +195,11 @@ export function ceilingLamp(g, glow, room, x, y, z, hot) {
   } else if (room === 'bedroom') drum(0.23, 0.2, METAL.nickel);
   else if (room === 'kitchen') { stem(y + 0.2, METAL.nickel); g.paint(METAL.nickel); g.cyl(x, y + 0.13, z, 0.085, 0.05, 0.08, 12); glow.paint(warm(hot, 0.95)); glow.lathe(x, y, z, [[0.004, -0.09], [0.1, -0.075], [0.155, -0.01], [0.15, 0.06], [0.085, 0.135]], seg); }      // schoolhouse globe
   else if (room === 'bathroom') { stem(y + 0.17, METAL.chrome); g.paint(METAL.chrome); g.lathe(x, y + 0.1, z, [[0.2, 0], [0.2, 0.03], [0.05, 0.08]], seg); glow.paint(warm(hot, 0.95)); glow.lathe(x, y, z, [[0.004, 0], [0.11, 0.015], [0.18, 0.06], [0.195, 0.1]], seg); }
+  else if (room === 'dining') {                   // chandelier: five arms with small cloth shades, over the table
+    const m = METAL.brass, Y = y + 0.02, r = 0.3; stem(Y + 0.2, m); g.paint(m); g.lathe(x, Y - 0.1, z, [[0.004, 0], [0.03, 0.025], [0.022, 0.06], [0.055, 0.11], [0.05, 0.17], [0.018, 0.22], [0.014, 0.32]], 10);
+    for (let i = 0; i < 5; i++) { const a = i / 5 * 6.283 + 0.3, c = Math.cos(a), s = Math.sin(a), X = x + c * r, Z = z + s * r; g.paint(m); g.tube([[x + c * 0.04, Y, z + s * 0.04], [x + c * 0.16, Y - 0.07, z + s * 0.16], [X - c * 0.03, Y - 0.03, Z - s * 0.03], [X, Y + 0.03, Z]], 0.009, 4); g.lathe(X, Y + 0.025, Z, [[0.012, 0], [0.034, 0.012], [0.03, 0.018]], 8, { capEnd: true });
+      glow.paint(warm(hot, 0.72)); glow.lathe(X, Y + 0.075, Z, [[0.075, 0], [0.045, 0.1]], 10, { capEnd: true }); glow.paint(warm(hot, 1.05)); glow.lathe(X, Y + 0.08, Z, [[0.072, 0], [0.002, 0.001]], 8, { flip: true }); }
+  } else if (room === 'laundry') { g.paint(WHITE); g.box(x, top - 0.035, z, 0.22, 0.035, 1.1, 0, 't'); glow.paint(warm(hot, 0.95)); glow.loft(x, top - 0.09, z, [[0, 0.1, 1.0, 0.03], [0.02, 0.17, 1.06, 0.03], [0.055, 0.17, 1.06, 0.03]], { capStart: true }); }          // a long flat light under the ceiling
   else if (room === 'hall') { stem(y + 0.22); lantern(g, glow, x, y - 0.06, z, 0.13, METAL.brass, warm(hot, 0.8)); }
   else { g.paint(INK); g.tube([[x, top, z], [x, y + 0.16, z]], 0.008, 4); g.paint('#4a664f'); g.lathe(x, y, z, [[0.24, 0.04], [0.1, 0.14], [0.05, 0.17], [0.03, 0.22]], 14); g.paint(WHITE); g.lathe(x, y, z, [[0.238, 0.038], [0.095, 0.135]], 14, { flip: true }); glow.paint(hot); glow.ball(x, y + 0.05, z, 0.045, 0.06, 0.045, 8); }          // enamel shade in the shed
 }

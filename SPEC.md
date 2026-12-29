@@ -63,6 +63,17 @@ Level { seed, attempt, size: 80, storeys: 2|3, cells (raw 80*80*6), letters,
   solids  AABB & { kind: wall post sill lintel fence hedge slab cap stair rail prop, storey }     links [[last tread, landing cell]]
   seekerSpawn, hiderSpawns { x, y, z, yaw } }
 ```
+**The houses** are American family houses of three types: centre hall (rooms on both sides of the stairs), open plan (kitchen and living room along the garden side) and townhouse
+(rooms on one side). Room `kind`: hall, living, kitchen, dining, study (at most one), laundry, bathroom, bedroom, shed. Every floor has a bathroom off its hall, the main bedroom
+has its own with the tub; bedrooms are upstairs, in some houses there is a guest room below. Many bedrooms have a second door, to a neighbour, a terrace or a deep hall bath, so that
+fewer hiders sit in a dead end. Without a laundry room the washing machines stand in a bathroom. Furniture comes in groups, the largest of a room first: bed, nightstands and
+closet; tv, rug, coffee table, sofa, armchair; dining table with chairs; desk with chair; fridge, stove and sink in one run. New prop types: `closet` (a hiding place), `nightstand`,
+`dresser`, `chair`, `coffeetable`, `washer`. In the model the letters p and f mean dining room and laundry indoors, path and flowers outdoors: `level.js` floods the garden from the fence.
+`kidRooms(level)` (`render/storeys.js`) names the children's rooms: bedrooms upstairs without a bathroom of their own. They get narrow beds, toys, posters and their own colours, which
+is a matter of pictures only: rules and boxes are the same. A terrace that meets a sloping roof has a rail there.
+Sahur starts where neither his view nor the camera behind his right shoulder has a lamp post, hedge or bush in it (`clearView`).
+`validateLevel` wants a toilet in every bathroom, a tub in the house, a table with two chairs at least in the dining room, and at least 3 / 4 / 1 hiding places on floors 1 / 2 / 3 (`TARGETS.spotsOn`).
+
 **Which floor.** `storeyAt(y)` for a body's feet; `ears(a, b)` = horizontal distance + 5 m per floor in between, used for calls, taunts and all noises. Code that has a body uses
 `cellOf(x, y, z)`, `roomAt(level, x, y, z)`, `floorAt(level, x, z, y)`: they cannot forget the storey. Hands (doors, spots, boards) reach only what is on their own floor (1.6 m up or down).
 
