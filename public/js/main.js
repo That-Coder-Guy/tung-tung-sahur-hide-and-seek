@@ -1,5 +1,5 @@
 // Page logic around the game: loading, title menu, lobby, dialogs, preferences, and joining or leaving sessions.
-import { PLAYER_COLORS, SETTING_LIMITS, MAX_PLAYERS, PHASE } from './shared/constants.js';
+import { PLAYER_COLORS, SETTING_LIMITS, MAX_PLAYERS, PHASE, PLAY_URL } from './shared/constants.js';
 import { h, ICONS } from './ui/icons.js';
 import { TUNG_FACE } from './ui/portraits.js';
 import { kidFace, kidName, shortName } from './ui/faces.js';
@@ -181,6 +181,9 @@ function buildTitle() {
   addEventListener('hashchange', () => { if (!session && hashCode()) $('code').value = hashCode(); });
 }
 
+/** Where friends without a Claude account or team can play too: the public server, with the code this visitor was invited with. */
+const playTogether = (before, after) => $('net-note').replaceChildren(before, h('a', { href: PLAY_URL + (hashCode() ? '#' + hashCode() : ''), target: '_blank', rel: 'noopener' }, 'Open the online game'), after);
+
 function announceBackend() {
   const online = !!backend && backend.kind !== 'none' && !backend.outdated;
   $('btn-create').disabled = $('btn-join').disabled = !online;
@@ -189,7 +192,8 @@ function announceBackend() {
   $('btn-join').classList.toggle('coral', invited); $('btn-create').classList.toggle('coral', online && !invited); $('btn-practice').classList.toggle('coral', !online);
   if (!backend) note(slowService ? 'The online game service has not answered yet. You can practise with bots meanwhile.' : 'Looking for the online game service. Practice is ready now.');
   else if (backend.outdated) note(JOIN_ERRORS.version);
-  else if (!online) note('Online play is not available on this page, but you can practise with bots.');
+  else if (!online) playTogether('Playing with friends? ', '. It can take a minute to wake up. Here you can practise with bots.');
+  else if (backend.kind === 'room' && !hashCode()) playTogether('Playing with friends? ', ', so that they can join you. It can take a minute to wake up.');
   else note(hashCode() ? `You were invited to game ${hashCode()}. Press Join to go in.` : 'Create a game and share its code. 2 to 10 players.');
   stopRooms?.(); stopRooms = null;
   if (online && !session) stopRooms = net.listRooms(backend, renderRooms);

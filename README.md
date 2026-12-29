@@ -23,7 +23,7 @@ nobody gets hurt, weapons only work on the log, and whoever is *bonked* is sent 
 
 ## Run it
 
-**Online with friends, for free.** [Deploy to Render](https://render.com/deploy?repo=https://github.com/That-Coder-Guy/tung-tung-sahur-hide-and-seek): sign in, press Apply, and share the address you get. `render.yaml` holds the settings. Nobody who plays needs an account. After 15 quiet minutes the free server sleeps and takes about a minute to wake up.
+**Online with friends:** https://tung-tung-sahur-hide-and-seek.onrender.com (nobody needs an account). For a server of your own: [deploy to Render](https://render.com/deploy?repo=https://github.com/That-Coder-Guy/tung-tung-sahur-hide-and-seek): sign in, press Apply, and share the address you get. `render.yaml` holds the settings. Nobody who plays needs an account. After 15 quiet minutes the free server sleeps and takes about a minute to wake up.
 
 ```
 npm install

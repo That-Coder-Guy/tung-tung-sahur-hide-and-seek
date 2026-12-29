@@ -6,6 +6,7 @@ export const STOREY_H = 3, SLAB_H = 0.3, STAIR_RISE = 0.3, TREAD_T = 0.35, RAIL_
 export const WALL_H = 2.7, DOOR_H = 2.19375, SILL_H = 0.84375, WINDOW_TOP = 2.19375, FENCE_H = 2.0;
 
 export const MAX_PLAYERS = 10, MIN_PLAYERS = 2;
+export const PLAY_URL = 'https://tung-tung-sahur-hide-and-seek.onrender.com';      // the public game server: whoever opens the page elsewhere is sent there to play together
 export const TICK_MS = 50;            // simulation step on the host
 export const SNAP_MS = 66;            // snapshot cadence
 export const SEND_MS = 66;            // client state cadence
