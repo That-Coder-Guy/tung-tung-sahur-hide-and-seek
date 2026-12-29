@@ -85,14 +85,34 @@ class Grid {
     return v;
   }
   wave(s) { let sum = 0; for (const c of s) sum += 1 << this.value(c); return sum; }
-  matches(rule, x, y, z) {
-    const { MX, MY, state } = this, { input, IMX, IMY, IMZ } = rule;
-    let di = 0;
-    for (let dz = 0; dz < IMZ; dz++) for (let dy = 0; dy < IMY; dy++) {
-      let i = x + (y + dy) * MX + (z + dz) * MX * MY;
-      for (let dx = 0; dx < IMX; dx++, di++, i++) if ((input[di] & (1 << state[i])) === 0) return false;
-    }
+  /** Does the rule fit with its corner at cell i? The tests stand in the order that fails soonest (see Rule.tests). */
+  fits(rule, i) {
+    const { state } = this, { offs, masks } = rule;
+    for (let n = 0; n < offs.length; n++) if ((masks[n] & (1 << state[i + offs[n]])) === 0) return false;
     return true;
+  }
+  matches(rule, x, y, z) {
+    return this.fits(rule, x + y * this.MX + z * this.MX * this.MY);
+  }
+  /**
+   * Where every letter is: count[c] of them, in where[c] in any order. Kept up to date from the list of changes: `seen` of them are in it.
+   */
+  byLetter(changes) {
+    const { state, C } = this;
+    if (!this.where) {
+      this.where = Array.from({ length: C }, () => new Uint32Array(state.length));
+      this.count = new Uint32Array(C); this.slot = new Uint32Array(state.length); this.letter = new Uint8Array(state.length); this.seen = -1;
+    }
+    const { where, count, slot, letter } = this, put = (i, c) => { letter[i] = c; slot[i] = count[c]; where[c][count[c]++] = i; };
+    if (this.seen < 0) { count.fill(0); for (let i = 0; i < state.length; i++) put(i, state[i]); }
+    else for (let n = this.seen; n < changes.length; n++) {
+      const i = changes[n], c = letter[i];
+      if (state[i] === c) continue;
+      const last = where[c][--count[c]];
+      where[c][slot[i]] = last; slot[last] = slot[i];
+      put(i, state[i]);
+    }
+    this.seen = changes.length;
   }
 }
 
@@ -100,16 +120,39 @@ class Grid {
 class Rule {
   constructor(input, IMX, IMY, IMZ, output, OMX, OMY, OMZ, C, p) {
     Object.assign(this, { input, IMX, IMY, IMZ, output, OMX, OMY, OMZ, C, p });
-    const shifts = test => {
-      const lists = Array.from({ length: C }, () => []);
-      for (let z = 0; z < IMZ; z++) for (let y = 0; y < IMY; y++) for (let x = 0; x < IMX; x++)
-        for (let c = 0; c < C; c++) if (test(x + y * IMX + z * IMX * IMY, c)) lists[c].push([x, y, z]);
-      return lists;
-    };
-    this.ishifts = shifts((i, c) => (input[i] >> c) & 1);
-    this.oshifts = shifts((i, c) => output[i] === ANY || output[i] === c);
+    this.ishifts = []; this.oshifts = [];          // filled on demand, see shifts()
     const wildcard = (1 << C) - 1;
+    this.kinds = [...new Map(input.map((mask, i) => [mask, i]))];      // one cell for each different set of letters
     this.binput = input.map(w => (w === wildcard ? ANY : 31 - Math.clz32(w & -w)));
+  }
+  /** Cells of the pattern that accept letter c, as x, y, z triples in one array. Made on first use: for all 30 letters of 1000 rules they take 200 MB. */
+  shifts(c) { return (this.ishifts[c] ??= this.cells(i => (this.input[i] >> c) & 1)); }
+  outShifts(c) { return (this.oshifts[c] ??= this.cells(i => this.output[i] === ANY || this.output[i] === c)); }
+  cells(test) {
+    const { IMX, IMY, IMZ } = this, out = [];
+    for (let z = 0, i = 0; z < IMZ; z++) for (let y = 0; y < IMY; y++) for (let x = 0; x < IMX; x++, i++) if (test(i)) out.push(x, y, z);
+    return Uint8Array.from(out);
+  }
+  /** Lists what to test, wildcards left out, the letters that are rarest right now first. Which order it is never changes a result. */
+  tests(g) {
+    const { MX, MY, count } = g, { IMX, IMY, input } = this, any = g.waves.get('*'), order = [];
+    const often = m => { let n = 0; for (let c = 0; c < g.C; c++) if ((m >> c) & 1) n += count[c]; return n; };
+    const freq = new Map(input.map(m => [m, 0]));
+    for (const m of freq.keys()) freq.set(m, often(m));
+    input.forEach((m, i) => { if (m !== any) order.push(i); });
+    order.sort((a, b) => freq.get(input[a]) - freq.get(input[b]) || a - b);
+    this.offs = Int32Array.from(order, i => (i % IMX) + (((i / IMX) | 0) % IMY) * MX + ((i / (IMX * IMY)) | 0) * MX * MY);
+    this.masks = Int32Array.from(order, i => input[i]);
+  }
+  /** The input cell that the fewest grid cells can satisfy. */
+  rarest(count) {
+    let best = Infinity, at = 0, mask = 0;
+    for (const [m, i] of this.kinds) {
+      let n = 0;
+      for (let c = 0; c < this.C; c++) if ((m >> c) & 1) n += count[c];
+      if (n < best) { best = n; at = i; mask = m; }
+    }
+    return { count: best, mask, x: at % this.IMX, y: ((at / this.IMX) | 0) % this.IMY, z: (at / (this.IMX * this.IMY)) | 0 };
   }
   _map(NIX, NIY, NIZ, NOX, NOY, NOZ, f) {
     const build = (src, X, Y, Z, NX, NY, NZ) => {
@@ -228,7 +271,8 @@ function backwardPotentials(potentials, future, g, rules) {
     const [v, i] = q[h], t = potentials[v][i];
     const x = i % MX, y = ((i / MX) | 0) % MY, z = (i / (MX * MY)) | 0;
     rules.forEach((rule, r) => {
-      for (const [ax, ay, az] of rule.oshifts[v]) {
+      for (let w = 0, list = rule.outShifts(v); w < list.length; w += 3) {
+        const ax = list[w], ay = list[w + 1], az = list[w + 2];
         const sx = x - ax, sy = y - ay, sz = z - az;
         if (sx < 0 || sy < 0 || sz < 0 || sx + rule.IMX > MX || sy + rule.IMY > MY || sz + rule.IMZ > MZ) continue;
         const si = sx + sy * MX + sz * MX * MY;
@@ -309,33 +353,51 @@ class RuleNode {
     if (this.steps > 0 && this.counter >= this.steps) return false;
     const { ip, grid: g, rules } = this, { MX, MY, MZ, state } = g;
     if (this.obs && !this.futureComputed) {
-      if (!computeFuture(this.future, state, this.obs)) return false;
+      const ready = computeFuture(this.future, state, this.obs);
+      g.seen = -1;                                                             // that changed the grid behind the list's back
+      if (!ready) return false;
       this.futureComputed = true;
       backwardPotentials(this.potentials, this.future, g, rules);
     }
-    const scan = (r, x, y, z, i, incremental) => {
+    const scan = (r, x, y, z, i) => {
       const rule = rules[r];
-      for (const [ax, ay, az] of rule.ishifts[state[i]]) {
-        const sx = x - ax, sy = y - ay, sz = z - az;
+      for (let q = 0, list = rule.shifts(state[i]); q < list.length; q += 3) {
+        const sx = x - list[q], sy = y - list[q + 1], sz = z - list[q + 2];
         if (sx < 0 || sy < 0 || sz < 0 || sx + rule.IMX > MX || sy + rule.IMY > MY || sz + rule.IMZ > MZ) continue;
-        if (incremental && this.masks && this.masks[r][sx + sy * MX + sz * MX * MY]) continue;
+        if (this.masks && this.masks[r][sx + sy * MX + sz * MX * MY]) continue;
         if (g.matches(rule, sx, sy, sz)) this.add(r, sx, sy, sz);
       }
     };
     // C# would dereference a null matchMask for an incremental prl; it never happens because
     // prl does not set lastMatchedTurn, so it always takes the full-scan branch.
+    g.byLetter(ip.changes);
+    for (const rule of rules) if (!rule.offs) rule.tests(g);
     if (this.lastMatchedTurn >= 0) {
-      const end = ip.changes.length;
+      const end = ip.changes.length, alive = [];                              // rules whose letters all occur somewhere
+      let present = 0;
+      for (let c = 0; c < g.C; c++) if (g.count[c]) present |= 1 << c;
+      rules.forEach((rule, r) => { if (rule.kinds.every(([mask]) => mask & present)) alive.push(r); });
       for (let n = ip.first[this.lastMatchedTurn]; n < end; n++) {
         const i = ip.changes[n], x = i % MX, y = ((i / MX) | 0) % MY, z = (i / (MX * MY)) | 0;
-        for (let r = 0; r < rules.length; r++) scan(r, x, y, z, i, true);
+        for (const r of alive) scan(r, x, y, z, i);
       }
     } else {
       this.matchCount = 0;
+      // The original tests every rule at the cells of a coarse raster, one pattern size apart. Here only the places are looked at where the
+      // rarest letter of the rule is; sorting by raster cell and shift gives the same matches in the same order.
+      const { where, count } = g, found = [];
       for (let r = 0; r < rules.length; r++) {
-        const { IMX, IMY, IMZ } = rules[r];
-        for (let z = IMZ - 1; z < MZ; z += IMZ) for (let y = IMY - 1; y < MY; y += IMY) for (let x = IMX - 1; x < MX; x += IMX)
-          scan(r, x, y, z, x + y * MX + z * MX * MY, false);
+        const rule = rules[r], { IMX, IMY, IMZ } = rule, rare = rule.rarest(count);
+        if (rare.count === 0) continue;                                       // a letter it needs is nowhere on the grid
+        found.length = 0;
+        for (let c = 0; c < g.C; c++) if ((rare.mask >> c) & 1) for (let n = 0; n < count[c]; n++) {
+          const i = where[c][n], sx = (i % MX) - rare.x, sy = (((i / MX) | 0) % MY) - rare.y, sz = ((i / (MX * MY)) | 0) - rare.z;
+          if (sx < 0 || sy < 0 || sz < 0 || sx + IMX > MX || sy + IMY > MY || sz + IMZ > MZ || !g.fits(rule, sx + sy * MX + sz * MX * MY)) continue;
+          const rx = ((sx / IMX) | 0) * IMX + IMX - 1, ry = ((sy / IMY) | 0) * IMY + IMY - 1, rz = ((sz / IMZ) | 0) * IMZ + IMZ - 1;      // the raster cell inside the pattern
+          found.push([(rx + ry * MX + rz * MX * MY) * rule.input.length + rx - sx + (ry - sy) * IMX + (rz - sz) * IMX * IMY, sx, sy, sz]);
+        }
+        if (found.length > 1) found.sort((a, b) => a[0] - b[0]);
+        for (const [, x, y, z] of found) this.add(r, x, y, z);
       }
     }
     if (this.fields) {
@@ -565,7 +627,7 @@ export class Interpreter {
   run(seed, steps = 0) {
     const g = this.grid;
     this.random = new DotNetRandom(seed);
-    g.state.fill(0);
+    g.state.fill(0); g.seen = -1;
     if (this.origin) g.state[(g.MX >> 1) + (g.MY >> 1) * g.MX + (g.MZ >> 1) * g.MX * g.MY] = 1;
     this.changes = []; this.first = [0]; this.counter = 0;
     this.root.reset();

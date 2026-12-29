@@ -3,7 +3,7 @@
 import { WALL_H, SILL_H, WINDOW_TOP } from '../shared/constants.js';
 import { LAYER as L } from './world-textures.js';
 import { rgb } from './world-geo.js';
-import { TRIM, WHITE, INK, METAL, WOOD, CLOTH, INNER_DOOR, DOOR_GLASS, KNOB, WALL_CORE } from './world-look.js';
+import { TRIM, WHITE, INK, METAL, WOOD, CLOTH, INNER_DOOR, DOOR_GLASS, PATIO_GLASS, KNOB, WALL_CORE } from './world-look.js';
 
 const shade = (c, k) => (typeof c === 'string' ? rgb(c) : c).map(v => v * k), pick = (rnd, a) => a[Math.floor(rnd() * a.length)];
 /** Upright rectangle at depth z, facing +z (s = 1) or -z (s = -1); fine = how many times smaller its texture is. */
@@ -18,6 +18,7 @@ function plate(g, x0, x1, y0, y1, z, s = 1, fine = 1) {
  * the hall behind them. Every colour is in the geometry.
  */
 export function doorLeaf(g, w, H, exterior, color = INNER_DOOR) {
+  if (exterior === 'patio') return patioLeaf(g, w, H);
   g.paint(color); g.box(0, 0, 0, w, H, 0.05, 0.016);
   const cx = w * 0.225, pw = w * 0.3, rows = [[0.2, 0.86], [1.04, 1.7], [1.82, H - 0.13]];
   for (const s of [-1, 1]) {
@@ -29,6 +30,16 @@ export function doorLeaf(g, w, H, exterior, color = INNER_DOOR) {
     });
     g.paint(KNOB); g.at(w / 2 - 0.09, 1.0, s * 0.025, { rx: s * Math.PI / 2 }, () => g.cyl(0, 0, 0, 0.034, 0.028, 0.018, 10)); g.ball(w / 2 - 0.09, 1.0, s * 0.072, 0.033, 0.033, 0.028, 8);
     if (exterior) { g.box(w / 2 - 0.09, 1.16, s * 0.032, 0.05, 0.07, 0.014, 0); g.box(0, 0.04, s * 0.028, w * 0.86, 0.12, 0.006, 0); }                     // bolt and kick plate
+  }
+}
+/** White door to a balcony or terrace: one large pane in fifteen lights. */
+function patioLeaf(g, w, H) {
+  const x = w * 0.355, y0 = 0.26, y1 = H - 0.13, bar = 0.022, cols = 3, rows = 5; g.paint(INNER_DOOR); g.box(0, 0, 0, w, H, 0.05, 0.016);
+  for (const s of [-1, 1]) {
+    g.paint(PATIO_GLASS); plate(g, -x, x, y0, y1, s * 0.0262, s); g.paint(INNER_DOOR);
+    for (let i = 1; i < cols; i++) g.box(-x + 2 * x * i / cols, y0, s * 0.028, bar, y1 - y0, 0.014, 0, `bt${s > 0 ? 'f' : 'k'}`);
+    for (let i = 1; i < rows; i++) g.box(0, y0 + (y1 - y0) * i / rows - bar / 2, s * 0.0285, 2 * x, bar, 0.012, 0, `lr${s > 0 ? 'f' : 'k'}`);
+    g.paint(KNOB); g.at(w / 2 - 0.08, 1.0, s * 0.025, { rx: s * Math.PI / 2 }, () => g.cyl(0, 0, 0, 0.03, 0.025, 0.018, 10)); g.box(w / 2 - 0.12, 0.99, s * 0.06, 0.12, 0.02, 0.02, 0);
   }
 }
 /** Gabled hood on two white brackets over a front door of width w; -z = outdoors, wall at z = -0.25. It starts above head height and stays under the eaves. */

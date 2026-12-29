@@ -2,19 +2,19 @@
 // anything is off. Snapshots are arrays of small integers: players are referenced by index, positions are in
 // centimetres, angles in 1/100 rad, and times are relative to the snapshot's own clock.
 import { MAX_PLAYERS, PHASE, PLAYER_COLORS, SEEKER_MODES, SETTING_LIMITS, DEFAULT_SETTINGS, NOISE, DECOY, BOARD, clamp } from './constants.js';
-import { encodeDamage, decodeDamage } from './breakables.js';
+import { MAX_LOG } from './fracture.js';
 
 export const SNAPSHOT_MAX_BYTES = 3000, CLIENT_MAX_BYTES = 700;
 export const MAX_EVENTS = 16;                 // events per snapshot
 export const MAX_ACTIONS = 8;                 // actions per uplink (oldest first; the rest follow once these are acked)
-const MAX_DOORS = 48, MAX_OPENINGS = 62, MAX_PIECES = 2000, NAME_LEN = 16, ID_LEN = 64;
+const MAX_DOORS = 48, MAX_OPENINGS = 96, NAME_LEN = 16, ID_LEN = 64;
 
 const PHASES = Object.values(PHASE);
 const ROLES = ['none', 'hider', 'seeker'];
 const STATUS = ['alive', 'caught', 'spectating'];
 const WINNERS = ['seeker', 'hiders'];
 const REASONS = ['all_caught', 'time', 'seeker_left', 'no_hiders'];
-const NOISES = ['step', 'land', 'cough', 'taunt', 'decoy', 'rustle', 'ping', 'hammer'];
+const NOISES = ['step', 'land', 'cough', 'taunt', 'decoy', 'rustle', 'ping', 'hammer', 'crash'];
 
 // ---- sanitising -------------------------------------------------------------------------
 
@@ -61,160 +61,154 @@ const age = (at, t) => (at > 0 ? Math.max(0, Math.round(t - at)) + 1 : 0);   // 
 const moment = at => (at > 0 ? at : fail());                    // sim time starts above 0
 const fromAge = (v, t) => (int(v, 0, MAX_AGE) ? moment(t - (v - 1)) : 0);
 
+// ---- bits: everything but names and ids travels as one string, six bits per character ------------------------------
+const DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_', VALUE = new Int8Array(128).fill(-1);
+[...DIGITS].forEach((c, i) => { VALUE[c.charCodeAt(0)] = i; });
+class Writer {
+  text = ''; acc = 0; n = 0;
+  /** An integer in `bits` bits; out of range is clamped, never wrapped into a neighbour. */
+  put(v, bits) {
+    v = clamp(Math.round(v) || 0, 0, 2 ** bits - 1);
+    while (bits > 0) {
+      const take = Math.min(6 - this.n, bits), part = Math.floor(v / 2 ** (bits - take)) % 2 ** take;
+      this.acc = this.acc * 2 ** take + part; this.n += take; bits -= take;
+      if (this.n === 6) { this.text += DIGITS[this.acc]; this.acc = this.n = 0; }
+    }
+  }
+  /** Any whole number >= 0: five bits at a time. */
+  big(v) { v = Math.max(0, Math.round(v) || 0); for (; v > 31; v = Math.floor(v / 32)) this.put(32 + v % 32, 6); this.put(v, 6); }
+  signed(v) { v = Math.round(v); this.big(v < 0 ? -2 * v - 1 : 2 * v); }
+  /** One bit if it is 0. */
+  maybe(v) { this.put(v > 0 ? 1 : 0, 1); if (v > 0) this.big(v - 1); }
+  end() { if (this.n) this.put(0, 6 - this.n); return this.text; }
+}
+class Reader {
+  constructor(text) { if (typeof text !== 'string') fail(); this.text = text; this.at = 0; this.acc = 0; this.n = 0; }
+  get(bits) {
+    let v = 0;
+    while (bits > 0) {
+      if (!this.n) { this.acc = VALUE[this.text.charCodeAt(this.at++)] ?? -1; if (this.acc < 0) fail(); this.n = 6; }
+      const take = Math.min(this.n, bits); this.n -= take; bits -= take;
+      v = v * 2 ** take + (this.acc >> this.n & 2 ** take - 1);
+    }
+    return v;
+  }
+  big(max = MAX_T) { let v = 0; for (let k = 1; ; k *= 32) { const d = this.get(6); v += d % 32 * k; if (v > max) fail(); if (d < 32) return v; } }
+  signed(max = MAX_T) { const v = this.big(2 * max); return v % 2 ? -(v + 1) / 2 : v / 2; }
+  maybe(max) { return this.get(1) ? this.big(max) + 1 : 0; }
+  below(n, bits) { const v = this.get(bits); return v < n ? v : fail(); }
+  end() { if (this.at < this.text.length) fail(); }
+}
+const XZ = 12, Y = 11;                        // centimetres: 40.95 m and 20.47 m (0.5 m of it below ground)
+const putPos = (w, p) => { w.put(p.x * 100, XZ); w.put(p.y * 100 + 50, Y); w.put(p.z * 100, XZ); };
+const getPos = r => ({ x: r.get(XZ) / 100, y: (r.get(Y) - 50) / 100, z: r.get(XZ) / 100 });
+
 // ---- events -----------------------------------------------------------------------------
 
 const EVENT_FIELDS = {
-  swing: ['by'], hit: ['by', 'target', 'x', 'z'], whiff: ['by'], search: ['by', 'spot', 'found'],
-  door: ['door', 'open', 'by', 'x', 'z'], enter: ['by', 'spot'], leave: ['by', 'spot'], noise: ['x', 'z', 'r', 'kind', 'by'],
-  call: ['by', 'x', 'z'], reveal: ['target', 'x', 'z'], answer: ['by'], taunt: ['by', 'points'], decoy: ['by', 'x', 'z'],
-  slam: ['by', 'x', 'z'], impact: ['by', 'x', 'z'], break: ['piece', 'by'], crack: ['piece', 'by'], knock: ['target'], dodge: ['by'],
+  swing: ['by'], hit: ['by', 'target', 'pos'], whiff: ['by'], search: ['by', 'spot', 'found'],
+  door: ['door', 'open', 'by', 'pos'], enter: ['by', 'spot'], leave: ['by', 'spot'], noise: ['pos', 'r', 'kind', 'by'],
+  call: ['by', 'pos'], reveal: ['target', 'pos'], answer: ['by'], taunt: ['by', 'points'], decoy: ['by', 'pos'],
+  slam: ['by', 'pos'], impact: ['by', 'pos'], break: ['piece', 'by'], crack: ['piece', 'by'], knock: ['target'], dodge: ['by'],
   boardUp: ['op', 'by'], boardHit: ['op', 'by', 'left'], boardOff: ['op', 'by'],
   phase: ['phase'], join: ['by'], left: ['name'],
 };
 const EVENT_TYPES = Object.keys(EVENT_FIELDS);
-
-const player = { enc: (id, idx) => idx(id), dec: (v, ids) => ids[int(v, -1, ids.length - 1)] ?? '' };
-const metres = { enc: cm, dec: v => int(v, -MAX_COORD, MAX_COORD) / 100 };
-const small = { enc: Math.round, dec: v => int(v, -1, MAX_PIECES) };
-const flag = { enc: v => (v ? 1 : 0), dec: v => int(v, 0, 1) === 1 };
-const oneOf = list => ({ enc: v => list.indexOf(v), dec: v => pick(list, v) });
+const who = { put: (w, v, c) => w.put(c.ids.indexOf(v) + 1, 4), get: (r, c) => c.ids[r.get(4) - 1] ?? '' };
+const upTo = bits => ({ put: (w, v) => w.put(v, bits), get: r => r.get(bits) });
+const flag = { put: (w, v) => w.put(v ? 1 : 0, 1), get: r => r.get(1) === 1 };
+const oneOf = (list, bits) => ({ put: (w, v) => w.put(list.indexOf(v), bits), get: r => list[r.below(list.length, bits)] });
 const FIELD = {
-  by: player, target: player, x: metres, z: metres, r: small, spot: small, door: small, piece: small, points: small, op: small, left: small,
-  found: flag, open: flag, kind: oneOf(NOISES), phase: oneOf(PHASES), name: { enc: cleanName, dec: cleanName },
+  by: who, target: who, r: upTo(6), spot: upTo(7), door: upTo(6), piece: upTo(11), points: upTo(6), op: upTo(7), left: upTo(2), found: flag, open: flag,
+  kind: oneOf(NOISES, 4), phase: oneOf(PHASES, 2), name: { put: (w, v, c) => w.put(c.names.push(cleanName(v)) - 1, 4), get: (r, c) => cleanName(c.names[r.get(4)]) },
 };
-
-const MAX_LEFT = 6;                           // `left` is the only event with a long text: a mass exodus must not blow the size limit
+const MAX_LEFT = 4;                           // `left` is the only event with a long text: a mass exodus must not blow the size limit
 function packable(events) {
   let extra = events.reduce((n, e) => n + (e.type === 'left'), -MAX_LEFT);
   return events.filter(e => !(extra > 0 && e.type === 'left' && extra--)).slice(-MAX_EVENTS);
 }
 
 // ---- snapshot ---------------------------------------------------------------------------
+export const VERSION = 2;                     // part of the room name and of /api/info: other versions never meet
+const G = Object.entries(SETTING_LIMITS);
 
+/** { v, i: [id, name, ...], n: [names in `left` events], b: everything else }. The order of the fields below IS the format. */
 export function encodeSnapshot(S) {
-  const ids = S.players.map(p => p.id);
-  const idx = id => ids.indexOf(id);
-  const t = Math.round(S.t);
-  const rel = at => Math.round(at - t);
-  const c = S.call, r = S.results, w = S.slam, g = S.settings;
-  const here = list => (list ?? []).map(idx).filter(i => i >= 0);      // players who left drop out
-  const lastId = S.events.length ? S.events[S.events.length - 1].id : 0;
-  return {
-    v: 1, m: S.term, q: S.seq, t,
-    h: [PHASES.indexOf(S.phase), S.phaseStart ? rel(S.phaseStart) : 1, S.phaseEnd ? rel(S.phaseEnd) : -MAX_AGE, S.round, S.rounds, S.seed,
-      idx(S.seekerId), idx(S.leaderId), S.eid ?? lastId],
-    g: [g.hideSec, g.seekSec, g.rounds, g.bots, SEEKER_MODES.indexOf(g.seekerMode)],
-    d: S.doors.map(o => (o ? 1 : 0)).join(''),
-    b: [S.damage.length, encodeDamage(S.damage), S.boards.join('')],
-    w: w ? [age(w.at, t), cm(w.x), cm(w.z), idx(w.by)] : 0,
-    p: S.players.map(p => [
-      p.id, p.name, p.color,
-      bits(p.bot, p.crouch, p.sprint, p.air, p.moving) + ROLES.indexOf(p.role) * 32 + STATUS.indexOf(p.status) * 128,
-      p.ep, cm(p.x), cm(p.y), cm(p.z), angle(p.yaw), angle(p.pitch), p.spot, Math.round(p.breath * 100),
-      t - p.swingAt < SWING_MEMORY ? age(p.swingAt, t) : 0,          // an old swing is of no interest to anyone
-      until(p.swingReadyAt, t), until(p.callReadyAt, t), until(p.tauntReadyAt, t),
-      p.decoys + p.planks * 10 + (p.boardOp + 1) * 100, until(p.revealUntil, t), p.score, p.roundScore, p.seeks, p.catches, age(p.caughtAt, t), p.ack, until(p.noSpotUntil, t),
-      Math.floor(p.ult * 100 + 1e-6), age(p.slamAt, t),       // ult rounds down: 1 means ready
-      p.boardOp >= 0 ? age(p.boardAt, t) : until(p.stunUntil, t),       // nobody hammers while knocked down
-    ]),
-    c: c ? [age(c.at, t), idx(c.by), cm(c.x), cm(c.z), here(c.answered), here(c.failed), here(c.targets), c.done ? 1 : 0] : 0,
-    k: S.decoys.map(d => [d.id, cm(d.x), cm(d.z), rel(d.ringAt), idx(d.by)]),
-    e: packable(S.events).map(e => [lastId - e.id, age(e.t, t), EVENT_TYPES.indexOf(e.type),
-      ...EVENT_FIELDS[e.type].map(f => FIELD[f].enc(e[f], idx))]),
-    l: lastId,
-    r: r ? [WINNERS.indexOf(r.winner), REASONS.indexOf(r.reason), r.final ? 1 : 0] : 0,
-  };
-}
-
-function decodePlayer(a, t) {
-  arr(a, 28, 28);
-  const id = typeof a[0] === 'string' && a[0].length > 0 && a[0].length <= ID_LEN ? a[0] : fail();
-  if (typeof a[1] !== 'string') fail();
-  const f = int(a[3], 0, 511), kit = int(a[16], 0, MAX_OPENINGS * 100 + 99), boardOp = Math.floor(kit / 100) - 1, building = boardOp >= 0;
-  return {
-    id, name: cleanName(a[1]), color: int(a[2], 0, PLAYER_COLORS.length - 1),
-    bot: !!(f & 1), role: pick(ROLES, (f >> 5) & 3), status: pick(STATUS, f >> 7),
-    ep: int(a[4], 0, 1e9), x: metres.dec(a[5]), y: metres.dec(a[6]), z: metres.dec(a[7]),
-    yaw: int(a[8], -315, 315) / 100, pitch: int(a[9], -315, 315) / 100,
-    crouch: !!(f & 2), sprint: !!(f & 4), air: !!(f & 8), moving: !!(f & 16),
-    spot: int(a[10], -1, 1000), breath: int(a[11], 0, 100) / 100,
-    swingAt: fromAge(int(a[12], 0, SWING_MEMORY), t), swingReadyAt: fromNow(a[13], t), callReadyAt: fromNow(a[14], t), tauntReadyAt: fromNow(a[15], t),
-    decoys: kit % 10, planks: Math.floor(kit / 10) % 10, boardOp, boardAt: building ? moment(fromAge(a[27], t)) : 0, revealUntil: fromNow(a[17], t),
-    score: int(a[18], 0, 1e7), roundScore: int(a[19], 0, 1e7), seeks: int(a[20], 0, 1e4), catches: int(a[21], 0, 1e4),
-    caughtAt: fromAge(a[22], t), ack: int(a[23], 0, 1e9), noSpotUntil: fromNow(a[24], t),
-    ult: int(a[25], 0, 100) / 100, slamAt: fromAge(a[26], t), stunUntil: building ? 0 : fromNow(a[27], t),
-  };
-}
-
-function decodeEvent(a, t, lastId, ids) {
-  arr(a, 3, 8);
-  const type = pick(EVENT_TYPES, a[2]), fields = EVENT_FIELDS[type];
-  if (a.length !== 3 + fields.length) fail();
-  const e = { id: int(lastId - int(a[0], 0, 1e6), 1, 2e9), t: fromAge(a[1], t), type };
-  fields.forEach((f, i) => { e[f] = FIELD[f].dec(a[3 + i], ids); });
-  if (type === 'door') e.r = NOISE.doorRadius;
-  return e;
+  const w = new Writer(), t = Math.round(S.t), ctx = { ids: S.players.map(p => p.id), names: [] }, idx = id => ctx.ids.indexOf(id) + 1;
+  const events = packable(S.events), lastId = events.at(-1)?.id ?? S.eid ?? 0, list = ids => { let m = 0; for (const id of ids ?? []) { const i = idx(id); if (i) m |= 1 << i - 1; } w.put(m, 10); };
+  w.big(S.term); w.big(S.seq); w.big(t);
+  w.put(PHASES.indexOf(S.phase), 2); w.maybe(age(S.phaseStart, t)); w.put(S.phaseEnd ? 1 : 0, 1); if (S.phaseEnd) w.signed(S.phaseEnd - t);
+  w.big(S.round); w.big(S.rounds); w.put(S.seed, 32); w.put(idx(S.seekerId), 4); w.put(idx(S.leaderId), 4); w.big(S.eid ?? lastId);
+  for (const [key, [lo, hi]] of G) w.put(S.settings[key] - lo, Math.ceil(Math.log2(hi - lo + 1)));
+  w.put(SEEKER_MODES.indexOf(S.settings.seekerMode), 1);
+  w.put(S.doors.length, 6); for (const o of S.doors) w.put(o ? 1 : 0, 1);
+  w.put(S.boards.length, 7); for (const n of S.boards) w.put(n, 2);
+  w.put(S.log.length, 9); for (const n of S.log) { w.put(n % 2 ** 18, 18); w.maybe(Math.floor(n / 2 ** 18)); }
+  w.put(S.slam ? 1 : 0, 1); if (S.slam) { w.big(age(S.slam.at, t)); putPos(w, S.slam); w.put(idx(S.slam.by), 4); }
+  for (const p of S.players) {
+    w.put(p.color, 4); w.put(bits(p.bot, p.crouch, p.sprint, p.air, p.moving), 5); w.put(ROLES.indexOf(p.role), 2); w.put(STATUS.indexOf(p.status), 2);
+    putPos(w, p); w.put(angle(p.yaw) + 315, 10); w.put(angle(p.pitch) + 158, 9);
+    w.big(p.ep); w.big(p.ack); w.put(p.spot + 1, 7); w.put(p.breath * 100, 7); w.put(p.decoys, 2); w.put(p.planks, 3); w.maybe(p.boardOp + 1);
+    w.put(Math.floor(p.ult * 100 + 1e-6), 7);                                   // rounds down: 1 means ready
+    for (const at of [t - p.swingAt < SWING_MEMORY ? p.swingAt : 0, p.caughtAt, p.slamAt, p.boardAt]) w.maybe(age(at, t));
+    for (const at of [p.swingReadyAt, p.callReadyAt, p.tauntReadyAt, p.revealUntil, p.noSpotUntil, p.stunUntil]) w.maybe(until(at, t));
+    w.big(p.score); w.big(p.roundScore); w.big(p.seeks); w.big(p.catches);
+  }
+  const c = S.call;
+  w.put(c ? 1 : 0, 1); if (c) { w.big(age(c.at, t)); w.put(idx(c.by), 4); putPos(w, c); list(c.answered); list(c.failed); list(c.targets); w.put(c.done ? 1 : 0, 1); }
+  w.put(S.decoys.length, 5); for (const d of S.decoys) { w.big(d.id); putPos(w, d); w.signed(d.ringAt - t); w.put(idx(d.by), 4); }
+  w.big(lastId); w.put(events.length, 5);
+  for (const e of events) { w.big(lastId - e.id); w.big(age(e.t, t)); w.put(EVENT_TYPES.indexOf(e.type), 5); for (const f of EVENT_FIELDS[e.type]) if (f === 'pos') putPos(w, e); else FIELD[f].put(w, e[f], ctx); }
+  const r = S.results;
+  w.put(r ? 1 : 0, 1); if (r) { w.put(WINNERS.indexOf(r.winner), 1); w.put(REASONS.indexOf(r.reason), 2); w.put(r.final ? 1 : 0, 1); }
+  return { v: VERSION, i: S.players.flatMap(p => [p.id, p.name]), n: ctx.names, b: w.end() };
 }
 
 /** @returns the Snapshot described in SPEC.md (plus `eid` and `call.targets`), or null if anything is malformed. */
 export function decodeSnapshot(o) {
   return attempt(() => {
-    if (!o || typeof o !== 'object' || o.v !== 1) fail();
-    const t = int(o.t, 0, MAX_T);
-    const h = arr(o.h, 9, 9), g = arr(o.g, 5, 5);
-    const players = arr(o.p, 0, MAX_PLAYERS).map(a => decodePlayer(a, t));
-    const ids = players.map(p => p.id);
-    if (new Set(ids).size !== ids.length) fail();
-    const who = i => ids[int(i, -1, ids.length - 1)] ?? null;
-    const whoList = list => arr(list, 0, MAX_PLAYERS).map(i => ids[int(i, 0, ids.length - 1)]);
-    if (typeof o.d !== 'string' || o.d.length > MAX_DOORS || /[^01]/.test(o.d)) fail();
-    const limits = Object.entries(SETTING_LIMITS), settings = {};
-    limits.forEach(([key, [lo, hi]], i) => { settings[key] = int(g[i], lo, hi); });
-    settings.seekerMode = pick(SEEKER_MODES, g[limits.length]);
-
-    const lastId = int(o.l, 0, 2e9);
-    const events = arr(o.e, 0, MAX_EVENTS).map(a => decodeEvent(a, t, lastId, ids));
-    if (events.some((e, i) => i && e.id <= events[i - 1].id)) fail();
-
-    let call = null;
-    if (o.c !== 0) {
-      const c = arr(o.c, 8, 8);
-      call = { at: fromAge(int(c[0], 1, MAX_AGE), t), by: who(c[1]) ?? '', x: metres.dec(c[2]), z: metres.dec(c[3]),
-        answered: whoList(c[4]), failed: whoList(c[5]), targets: whoList(c[6]), done: flag.dec(c[7]) };
-    }
-    const [pieces, damaged, nailed] = arr(o.b, 3, 3), damage = decodeDamage(damaged, int(pieces, 0, MAX_PIECES)) ?? fail();
-    if (typeof nailed !== 'string' || nailed.length > MAX_OPENINGS || /\D/.test(nailed)) fail();
-    const boards = Uint8Array.from(nailed, Number);
-    if (boards.some(n => n > BOARD.hp) || players.some(p => p.boardOp >= boards.length)) fail();
-    let slam = null;
-    if (o.w !== 0) {
-      const w = arr(o.w, 4, 4);
-      slam = { at: fromAge(int(w[0], 1, MAX_AGE), t), x: metres.dec(w[1]), z: metres.dec(w[2]), by: who(w[3]) ?? '' };
-    }
-    let results = null;
-    if (o.r !== 0) {
-      const r = arr(o.r, 3, 3);
-      results = { winner: pick(WINNERS, r[0]), reason: pick(REASONS, r[1]), final: flag.dec(r[2]) };
-    }
+    if (!o || typeof o !== 'object' || o.v !== VERSION) fail();
+    const i = arr(o.i, 0, 2 * MAX_PLAYERS), names = arr(o.n, 0, MAX_EVENTS), r = new Reader(o.b), ids = i.filter((_, k) => k % 2 === 0);
+    if (i.length % 2 || i.some(s => typeof s !== 'string') || names.some(s => typeof s !== 'string') || ids.some(s => !s || s.length > ID_LEN) || new Set(ids).size !== ids.length) fail();
+    const ctx = { ids, names }, one = () => { const k = r.below(ids.length + 1, 4); return k ? ids[k - 1] : null; }, list = () => { const m = r.get(10); if (m >> ids.length) fail(); return ids.filter((_, k) => m >> k & 1); };
+    const S = { v: VERSION, term: r.big(1e9), seq: r.big(2e9), t: r.big() }, { t } = S, past = max => { const a = r.maybe(max); return a ? moment(t - (a - 1)) : 0; }, since = () => moment(t - int(r.big(MAX_AGE), 1, MAX_AGE) + 1), ahead = () => { const a = r.maybe(MAX_AGE); return a ? t + a : 0; };
+    S.phase = PHASES[r.get(2)]; S.phaseStart = past(MAX_T); S.phaseEnd = r.get(1) ? moment(t + r.signed(MAX_AGE)) : 0;
+    S.round = r.big(1e4); S.rounds = r.big(1e4); S.seed = r.get(32); S.seekerId = one(); S.leaderId = one(); S.eid = r.big(2e9);
+    S.settings = {}; for (const [key, [lo, hi]] of G) S.settings[key] = int(r.get(Math.ceil(Math.log2(hi - lo + 1))) + lo, lo, hi);
+    S.settings.seekerMode = SEEKER_MODES[r.get(1)];
+    S.doors = Array.from({ length: r.below(MAX_DOORS + 1, 6) }, () => r.get(1) === 1);
+    S.boards = Uint8Array.from({ length: r.below(MAX_OPENINGS + 1, 7) }, () => r.below(BOARD.hp + 1, 2));
+    S.log = Array.from({ length: r.below(MAX_LOG + 1, 9) }, () => { const n = r.get(18); return n + 2 ** 18 * r.maybe(63); });
+    S.slam = r.get(1) ? { at: since(), ...getPos(r), by: one() ?? '' } : null;
+    S.players = ids.map((id, k) => {
+      const p = { id, name: cleanName(i[2 * k + 1]), color: r.below(PLAYER_COLORS.length, 4) }, f = r.get(5);
+      Object.assign(p, { bot: !!(f & 1), crouch: !!(f & 2), sprint: !!(f & 4), air: !!(f & 8), moving: !!(f & 16), role: ROLES[r.below(3, 2)], status: STATUS[r.below(3, 2)] }, getPos(r));
+      p.yaw = (r.below(631, 10) - 315) / 100; p.pitch = (r.below(317, 9) - 158) / 100;
+      p.ep = r.big(1e9); p.ack = r.big(1e9); p.spot = r.get(7) - 1; p.breath = r.below(101, 7) / 100; p.decoys = r.get(2); p.planks = r.get(3); p.boardOp = int(r.maybe(MAX_OPENINGS) - 1, -1, S.boards.length - 1);
+      p.ult = r.below(101, 7) / 100;
+      for (const key of ['swingAt', 'caughtAt', 'slamAt', 'boardAt']) p[key] = past(key === 'swingAt' ? SWING_MEMORY - 1 : MAX_AGE);
+      if (p.boardOp >= 0 !== p.boardAt > 0) fail();
+      for (const key of ['swingReadyAt', 'callReadyAt', 'tauntReadyAt', 'revealUntil', 'noSpotUntil', 'stunUntil']) p[key] = ahead();
+      p.score = r.big(1e7); p.roundScore = r.big(1e7); p.seeks = r.big(1e4); p.catches = r.big(1e4);
+      return p;
+    });
+    S.call = r.get(1) ? { at: since(), by: one() ?? '', ...getPos(r), answered: list(), failed: list(), targets: list(), done: r.get(1) === 1 } : null;
+    S.decoys = Array.from({ length: r.below(21, 5) }, () => { const d = { id: r.big(1e9), ...getPos(r), ringAt: moment(t + r.signed(MAX_AGE)) }; return { ...d, until: d.ringAt + DECOY.ringMs, by: one() ?? '' }; });
+    const lastId = r.big(2e9);
+    S.events = Array.from({ length: r.below(MAX_EVENTS + 1, 5) }, () => {
+      const e = { id: int(lastId - r.big(1e6), 1, 2e9), t: since(), type: EVENT_TYPES[r.below(EVENT_TYPES.length, 5)] };
+      for (const f of EVENT_FIELDS[e.type]) if (f === 'pos') Object.assign(e, getPos(r)); else e[f] = FIELD[f].get(r, ctx);
+      if (e.type === 'door') e.r = NOISE.doorRadius;
+      return e;
+    });
+    if (S.events.some((e, k) => k && e.id <= S.events[k - 1].id)) fail();
+    S.results = r.get(1) ? { winner: WINNERS[r.get(1)], reason: REASONS[r.get(2)], final: r.get(1) === 1 } : null;
+    r.end();
     // An incoherent state must never become the start of a restored game.
-    const phase = pick(PHASES, h[0]), hidden = players.filter(p => p.spot >= 0).map(p => p.spot);
-    if (phase !== PHASE.LOBBY && h[2] === -MAX_AGE) fail();
-    if ((phase === PHASE.RESULTS) !== !!results) fail();
-    if (new Set(hidden).size !== hidden.length || players.filter(p => p.role === 'seeker').length > 1) fail();
-    return {
-      v: 1, term: int(o.m, 0, 1e9), seq: int(o.q, 0, 2e9), t,
-      phase, phaseStart: int(h[1], -MAX_T, 1) === 1 ? 0 : moment(t + h[1]),
-      phaseEnd: int(h[2], -MAX_AGE, MAX_AGE) === -MAX_AGE ? 0 : moment(t + h[2]),
-      round: int(h[3], 0, 1e4), rounds: int(h[4], 0, 1e4), seed: int(h[5], 0, 0xffffffff),
-      seekerId: who(h[6]), leaderId: who(h[7]), eid: int(h[8], 0, 2e9),
-      settings, doors: [...o.d].map(ch => ch === '1'), damage, boards, slam, players,
-      decoys: arr(o.k, 0, 20).map(d => {
-        arr(d, 5, 5);
-        const ringAt = moment(t + int(d[3], -MAX_AGE, MAX_AGE));
-        return { id: int(d[0], 0, 1e9), x: metres.dec(d[1]), z: metres.dec(d[2]), ringAt, until: ringAt + DECOY.ringMs, by: who(d[4]) ?? '' };
-      }),
-      call, events, results,
-    };
+    const hidden = S.players.filter(p => p.spot >= 0).map(p => p.spot);
+    if ((S.phase !== PHASE.LOBBY && !S.phaseEnd) || (S.phase === PHASE.RESULTS) !== !!S.results) fail();
+    if (new Set(hidden).size !== hidden.length || S.players.filter(p => p.role === 'seeker').length > 1) fail();
+    return S;
   });
 }
 
@@ -228,6 +222,7 @@ const ACTION_ARGS = {
   door: [integer], enter: [integer], board: [integer], boardStop: [],
   swing: [
     v => (Number.isFinite(v) && Math.abs(v) < 1e4 ? Math.round(Math.atan2(Math.sin(v), Math.cos(v)) * 1000) / 1000 : undefined),
+    v => (Number.isFinite(v) && Math.abs(v) < 2 ? Math.round(v * 100) / 100 : undefined),
     v => (Number.isFinite(v) && Math.abs(v) <= MAX_T ? Math.round(v) : undefined),
   ],
 };
@@ -260,7 +255,7 @@ export function decodeClient(o) {
     if (typeof a[0] !== 'string') fail();
     return {
       name: cleanName(a[0]), color: int(a[1], 0, PLAYER_COLORS.length - 1), ep: int(a[2], 0, 1e9),
-      x: metres.dec(a[3]), y: metres.dec(a[4]), z: metres.dec(a[5]),
+      x: int(a[3], 0, MAX_COORD) / 100, y: int(a[4], -50, 1200) / 100, z: int(a[5], 0, MAX_COORD) / 100,
       yaw: num(a[6], -315, 315) / 100, pitch: num(a[7], -315, 315) / 100,
       crouch: !!(f & 1), sprint: !!(f & 2), air: !!(f & 4), moving: !!(f & 8),
       t: int(a[9], 0, MAX_T), actions: arr(a[10], 0, 64).slice(0, MAX_ACTIONS).map(cleanAction).filter(Boolean),

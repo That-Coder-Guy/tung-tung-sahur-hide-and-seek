@@ -162,7 +162,7 @@ PAINT[LAYER.WICKER] = (u, v, o) => {         // over one, under one
   const x = u * 8, y = v * 12, over = (Math.floor(x) + Math.floor(y)) & 1, h = Math.sin(frac(y) * Math.PI), w = Math.sin(frac(x) * Math.PI);
   grey(o, 0.66 + (over ? 0.28 * h * (0.55 + 0.45 * w) : 0.2 * h * (1 - 0.6 * w)) + 0.08 * hash(Math.floor(x) & 7, Math.floor(y) % 12, 251));
 };
-PAINT[LAYER.BATT] = (u, v, o) => { const f = fbm(u, v, 6, 261) * 0.6 + noise(u, v, 40, 14, 262) * 0.4; tint(o, 1, 0.94 + 0.06 * f, 0.92 + 0.08 * f, 0.66 + 0.36 * f); };
+PAINT[LAYER.BATT] = (u, v, o) => { const f = fbm(u, v, 6, 261) * 0.6 + noise(u, v, 40, 14, 262) * 0.4; tint(o, 1, 0.95 + 0.05 * f, 0.93 + 0.07 * f, 0.78 + 0.24 * f); };
 
 const pixelCache = new Map();
 /** Paints all layers once per size, as a generator that pauses after every layer. createSurfaceTexture finds the result in the cache. */

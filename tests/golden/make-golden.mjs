@@ -27,11 +27,12 @@ const digest = ({ seed, counter, cells }) => ({ seed, counter, sha256: sha(cells
 
 const tmp = mkdtempSync(join(tmpdir(), 'golden-')), file = join(tmp, 'HouseYard.xml');
 writeFileSync(file, HOUSE_YARD_XML);
-const runs = reference(file, [80, 80, 1], 0, [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 777, 7920, 123456789, 2147483647]);
+const runs = reference(file, [80, 80, 6], 0, [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 777, 7920, 123456789, 2147483647]);
 rmSync(tmp, { recursive: true });
 writeFileSync(join(HERE, 'house-yard.json'), JSON.stringify({
   model: sha(rulesOnly(HOUSE_YARD_XML)), runs: runs.map(digest),
-  grids: runs.slice(1, 3).map(r => ({ seed: r.seed, rows: r.cells.match(/.{80}/g) })),
+  // one whole run, storey 0 first; rows that repeat the one before are "\""
+  grids: runs.slice(1, 2).map(r => ({ seed: r.seed, rows: r.cells.match(/.{80}/g).map((row, i, all) => (row === all[i - 1] ? '"' : row)) })),
 }, null, 1) + '\n');
 
 const STOCK = [                                     // name, size, steps: together they use every supported node type

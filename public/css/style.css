@@ -193,6 +193,10 @@ kbd { display: inline-block; font: 900 13px/1 var(--body); padding: 4px 7px 5px;
 .kids span { position: relative; width: 36px; height: 36px; } .kids svg { width: 36px; height: 36px; }
 .kids .out svg { filter: grayscale(1) brightness(.62); }       /* sent to bed */
 .kids .out::after { content: 'Zz'; position: absolute; z-index: 1; right: -4px; bottom: -4px; padding: 1px 4px 2px; border: 2px solid var(--ink); border-radius: 9px; background: var(--red); color: var(--white); font: 900 15px/1 var(--display); transform: rotate(9deg); }
+.floor-chip { display: flex; align-items: center; gap: 8px; padding-left: 8px; font: 900 15px/1 var(--body); transform-origin: 24px 50%; }
+.floor-chip:empty { display: none; } .floor-chip b, .floor-chip svg { display: block; width: 32px; height: 32px; }
+.floor-chip.moved { animation: floormoved .5s var(--pop) 2; }
+@keyframes floormoved { 40% { transform: scale(1.28); } }
 .hud-left { position: absolute; top: calc(12px + var(--sat)); left: calc(14px + var(--sal)); display: grid; gap: 6px; justify-items: start; }
 .role-chip { display: flex; align-items: center; gap: 9px; font: 900 17px/1.2 var(--display); }
 .role-chip svg { width: 48px; height: 50px; } .role-chip span { max-width: calc(50vw - 186px); }
@@ -250,6 +254,10 @@ body.is-full[data-screen=game] #btn-full, body[data-screen=loading] #btn-full { 
 .markers { position: absolute; inset: 0; }
 .marker { position: absolute; left: 0; top: 0; width: 40px; height: 40px; margin: -48px 0 0 -20px; display: grid; place-items: center; border: 3.500px solid var(--ink); border-radius: 50% 50% 50% 4px; color: var(--ink); background: var(--hot); transform-origin: 50% 48px; }
 .marker svg { width: 28px; height: 28px; transform: rotate(45deg); }
+/* the stairs lead to more of them */
+.stairpin { position: absolute; left: 0; top: 0; width: 84px; height: 36px; margin: -44px 0 0 -42px; display: flex; align-items: center; justify-content: center; gap: 4px; border: 3.500px solid var(--ink); border-radius: 18px; color: var(--ink); background: var(--turq); box-shadow: 0 4px 0 var(--ink); }
+.stairpin[hidden] { display: none; } .stairpin b, .stairpin b svg { display: block; width: 25px; height: 25px; } .stairpin span { font: 900 18px/1 var(--body); -webkit-text-stroke: 0; }
+.stairpin i, .stairpin i svg { display: block; width: 18px; height: 18px; } .stairpin path { stroke-linecap: round; stroke-linejoin: round; } .stairpin i path { fill: none; stroke: var(--ink); stroke-width: 5; }
 /* Tung Tung's slam */
 .slam { position: relative; width: 100%; height: 42px; padding: 0 46px 0 16px; border: 4px solid var(--ink); border-radius: 21px; display: grid; place-items: center; background: var(--grape); box-shadow: 0 4px 0 var(--ink); color: var(--white); }
 .slam span { position: absolute; inset: 0; border-radius: 17px; overflow: hidden; }
@@ -269,6 +277,12 @@ body.is-full[data-screen=game] #btn-full, body[data-screen=loading] #btn-full { 
 .pointer svg { width: 26px; height: 26px; }
 .pointer::before { content: ''; position: absolute; inset: -16px; transform: rotate(var(--a, 0rad)); background: var(--ink); clip-path: polygon(50% 0, 67% 16%, 33% 16%); }
 
+/* on another floor: a broken edge and arrows, straight above or below it has no direction */
+.pointer.floors { border-style: dashed; }
+.pointer.over::before { display: none; }
+.pointer .chev { position: absolute; left: 50%; translate: -50% 0; } .pointer .chev svg { display: block; width: 28px; height: auto; } .pointer .chev path { fill: none; stroke: var(--hot); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.pointer .chev svg { filter: drop-shadow(0 2px 0 var(--ink)) drop-shadow(0 -2px 0 var(--ink)) drop-shadow(2px 0 0 var(--ink)) drop-shadow(-2px 0 0 var(--ink)); }
+.pointer .chev.up { bottom: calc(100% + 6px); } .pointer .chev.down { top: calc(100% + 6px); }
 .vignette, .slitview, .hurt { position: absolute; inset: 0; pointer-events: none; }
 .vignette { background: radial-gradient(ellipse at center, transparent 45%, rgb(255 20 80 / .72) 118%); opacity: 0; }
 /* whoever hides looks out through a dark gap */
@@ -404,6 +418,8 @@ body.touch.lefty .abilities { right: auto; left: calc(12px + var(--sal)); direct
   .roles { grid-template-columns: 1fr; }
   .log { width: 178px; height: 48px; } .log-time { font-size: 27px; inset: 0 8px 2px 58px; } .log::before, .log::after { width: 28px; height: 28px; } .log::after { left: 32px; }
   .role-chip span { display: none; }
+  .floor-chip { flex-direction: column; align-items: flex-start; gap: 3px; font-size: 12px; }
+  .floor-chip span { opacity: 0; width: min-content; line-height: 1.05; } .floor-chip.moved span { animation: floorword 1.7s linear; } @keyframes floorword { 0%, 88% { opacity: 1; } }
   .feed { font-size: 14px; margin-top: 190px; }
   .net { position: fixed; top: calc(122px + var(--sat)); left: 50%; transform: translateX(-50%); white-space: nowrap; }
   .kids { max-width: 200px; } .banner { top: max(21%, calc(146px + var(--sat))); } .podium .p1 i { font-size: 25px; white-space: nowrap; }
@@ -466,3 +482,4 @@ body.touch.lefty .abilities { right: auto; left: calc(12px + var(--sal)); direct
 
 .noscript { position: fixed; inset: 0; z-index: 40; display: grid; place-content: center; background: var(--violet); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+@media (min-height: 521px) and (max-height: 680px) { .podium { margin: 0 0 6px; } .podium svg { width: 44px; height: 44px; } .podium .p1 svg { width: 58px; height: 58px; } .podium .p1 i { height: 44px; font-size: 26px; } .podium .p2 i { height: 34px; } .podium .p3 i { height: 28px; } .board { padding-block: 10px 8px; } .board td span svg { width: 32px; height: 32px; margin-block: -2px; } .board .foot { margin-top: 4px; min-height: 44px; } }

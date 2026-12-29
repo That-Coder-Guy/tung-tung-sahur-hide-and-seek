@@ -1,8 +1,9 @@
 // Tung Tung Tung Sahur, the seeker. No assets. His body is in sahur-model.js, the kids who hide are in kids.js.
-// He faces -Z at yaw 0. Limbs are solved with IK between joints, 10-11 draw calls (2 more during the slam).
-import { SWING, SLAM, CALL, clamp, angDiff } from '../shared/constants.js';
+// He faces -Z at yaw 0. Limbs are solved with IK between joints. 4 draw calls on phones, where everything small is one mesh, otherwise 10-11 (2 more during the slam).
+import { SWING, SLAM, CALL, STOREY_H, WORLD, clamp, angDiff } from '../shared/constants.js';
 import { applyLightGrid } from './lighting.js';
-import { TAU, clamp01, mix, smooth, easeOut, damp, gauss, acquire, release, idOf, lathe, bend, gait, canvas, canvasTexture } from './anim.js';
+import { TAU, clamp01, mix, smooth, easeOut, damp, gauss, acquire, release, idOf, lathe, bend, gait, fuse, canvas, canvasTexture } from './anim.js';
+import { simplify } from './clay.js';
 import { EYE, ORIGIN_Y, ANKLE, BAT_TIP, BAT_BUTT, BONES, skew, bendLimb, buildSeekerParts } from './sahur-model.js';
 
 /** Crisp text sprite. Dispose with sprite.userData.dispose(). */
@@ -35,15 +36,28 @@ function addRim(material, name) {
   material.customProgramCacheKey = () => 'rim';
 }
 
+/** Every part of a fused mesh glows in its own colour: a lean material with BONES reads its emissive colour per part. */
+function glowing(material, glow) {
+  const lean = material.onBeforeCompile, key = material.customProgramCacheKey();
+  material.onBeforeCompile = shader => {
+    lean(shader);
+    shader.uniforms.uGlow = { value: glow };
+    shader.vertexShader = shader.vertexShader.replace('void main() {', `uniform vec3 uGlow[${glow.length / 3}]; varying vec3 vGlow;\nvoid main() {\n  vGlow = uGlow[int(aBone + 0.5)];`);
+    shader.fragmentShader = shader.fragmentShader.replace('void main() {', 'varying vec3 vGlow;\nvoid main() {').replace('* sum + emissive;', '* sum + vGlow;');
+  };
+  material.customProgramCacheKey = () => `${key} glowing`;
+  return material;
+}
+
 /**
  * A character's materials. The opaque set is shared through `key`; fading or turning into a ghost swaps every
  * mesh to private transparent clones, so other characters are not affected.
- * bones = { name of the material whose mesh is fused, matrices: Float32Array } for the lean materials.
+ * bones = { name of the material whose mesh is fused, matrices: Float32Array, glow: Float32Array of a colour per part } for the lean materials.
  */
 function createSkin(key, define, opts, bones = null) {
   const patch = (material, name) => {
     if (key.startsWith('seeker')) addRim(material, name);
-    if (bones?.name === name) opts.lightGrid.lean(material, opts.lightGrid, { BONES: bones.matrices.length / 16 }, { uBones: { value: bones.matrices } });
+    if (bones?.name === name) glowing(opts.lightGrid.lean(material, opts.lightGrid, { RIM: '', BONES: bones.matrices.length / 16 }, { uBones: { value: bones.matrices } }), bones.glow);
     else if (opts.patchMaterial) opts.patchMaterial(material);
     else if (opts.lightGrid?.lean && material.userData.rim) opts.lightGrid.lean(material, opts.lightGrid, { RIM: '' });
     else if (opts.lightGrid) applyLightGrid(material, opts.lightGrid);
@@ -286,11 +300,17 @@ void main() {
 // Nothing in it runs outwards, so nobody mistakes it for the wave.
 const WARN_SIZE = SLAM.radius + 0.4;
 const WARN_VERT = `
-varying vec2 vP;
-void main() { vP = position.xy * ${(WARN_SIZE * 2).toFixed(2)}; gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); }`;
+varying vec2 vP; varying highp vec3 vOn;
+void main() { vP = position.xy * ${(WARN_SIZE * 2).toFixed(2)}; vec4 on = modelMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); vOn = vec3(on.xz / ${WORLD.toFixed(1)}, floor(on.y / ${STOREY_H.toFixed(1)} + 0.1)); gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); }`;
 const WARN_FRAG = `
-uniform float uBeat, uTime; varying vec2 vP;
+uniform float uBeat, uTime; varying vec2 vP; varying highp vec3 vOn;
+#ifdef FLOORS
+precision mediump sampler2DArray; uniform sampler2DArray uFloor;
+#endif
 void main() {
+#ifdef FLOORS
+  if (vOn.z > 0.5 && texture(uFloor, vOn).r < 0.5) discard;               // upstairs it ends where the floor does
+#endif
   float r = length(vP), R = ${SLAM.radius.toFixed(2)}, a = atan(vP.y, vP.x), soft = fwidth(r);
   float rim = smoothstep(0.13 + soft, 0.05, abs(r - R)) * (0.55 + 0.45 * step(0.0, sin(a * 36.0 + uTime * 2.5)));
   float inside = step(r, R) * uBeat * (0.26 + 0.34 * smoothstep(R * 0.2, R, r)) * (0.7 + 0.3 * sin(uBeat * uBeat * 40.0));
@@ -304,8 +324,29 @@ void main() {
   gl_FragColor = vec4(gl_FragColor.rgb, 0.6) * min(alpha, 1.0);              // premultiplied: part paint, part light, so it stays red on any floor
 }`;
 
+const WOOD_GLOW = { emissive: '#ffa85a', emissiveIntensity: 0.24 }, LID_GLOW = { emissive: '#5a2a1c', emissiveIntensity: 0.12 }, BAT_GLOW = '#ff4a10', PALE = [0.25, 0.5];
 /**
- * opts: { lightGrid, name, quality, detailed }. detailed (default: unless quality is 'low') = a finer mesh and large textures,
+ * Everything small on him in one mesh for phones: fist, bat, feet, open hand, lids, then the left fist and the blindfold, which are rarely there. The
+ * colours stay as they are: what is not made of wood is divided by the colour of the wood where its texture coordinates point.
+ */
+function fusedParts(THREE, geo, ember) {
+  const { width, height } = geo.wood.image, [r, g, b] = geo.wood.image.getContext('2d').getImageData(Math.floor(PALE[0] * width), Math.floor((1 - PALE[1]) * height), 1, 1).data, wood = new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+  const small = (name, most) => simplify(THREE, geo[name], () => [1, 1, 1], most), painted = (name, most) => {
+    const out = small(name, most), { color, uv } = out.attributes;
+    for (let i = 0; i < color.count; i++) { color.setXYZ(i, color.getX(i) / wood.r / ember.color.r, color.getY(i) / wood.g / ember.color.g, color.getZ(i) / wood.b / ember.color.b); uv.setXY(i, ...PALE); }
+    return out;
+  };
+  const fist = small('fist', 420), lid = painted('lid', 130), parts = [fist, geo.bat, small('footL', 560), small('footR', 560), small('hand', 440), lid, lid, fist, painted('blindfold', 320)], geometry = fuse(THREE, parts.map(g => ({ g })));
+  const glow = new Float32Array(parts.length * 3), c = new THREE.Color(), set = (i, { emissive, emissiveIntensity }, by) => { c.set(emissive).multiplyScalar(emissiveIntensity); glow.set(by ? [c.r / by.r, c.g / by.g, c.b / by.b] : [c.r, c.g, c.b], i * 3); };
+  for (const i of [0, 2, 3, 4, 7]) set(i, WOOD_GLOW);
+  for (const i of [5, 6]) set(i, LID_GLOW, wood);
+  const usual = parts.slice(0, 7).reduce((sum, p) => sum + p.index.count, 0);
+  for (const p of new Set(parts)) if (p !== geo.bat) p.dispose();
+  return { name: 'parts', geometry, matrices: new Float32Array(parts.length * 16), glow, usual, heat(k) { set(1, { emissive: BAT_GLOW, emissiveIntensity: k }); } };
+}
+
+/**
+ * opts: { lightGrid, name, quality, detailed, floors: fx.floors }. detailed (default: unless quality is 'low') = a finer mesh and large textures,
  * about 24400 triangles; otherwise about 8980, which looks the same from three metres away.
  */
 export function createSeeker(THREE, opts = {}) {
@@ -315,29 +356,43 @@ export function createSeeker(THREE, opts = {}) {
   torso.rotation.order = 'YXZ';
 
   const ember = { emissive: '#ffac5c', emissiveIntensity: 0.5, color: new THREE.Color(1.25, 1.2, 0.88) };      // his varnish keeps its warmth: lilac moonlight must not turn honey into brown
+  const fused = opts.lightGrid?.lean && !detailed && !opts.patchMaterial ? fusedParts(THREE, geo, ember) : null;
   // The eye glow is animated on the material, so every seeker owns its set (unique key).
   const skin = createSkin(`seeker${idOf(group)}`, () => ({
     log: new THREE.MeshStandardMaterial({ map: geo.logMap, emissiveMap: geo.logMap, ...ember, bumpMap: geo.logBump ?? null, bumpScale: 0.3, roughnessMap: geo.logBump ?? null, roughness: detailed ? 1 : 0.8 }),
-    wood: new THREE.MeshStandardMaterial({ map: geo.wood, emissiveMap: geo.wood, emissive: '#ffa85a', emissiveIntensity: 0.24, color: ember.color, vertexColors: true, roughness: 0.62 }),
-    lid: new THREE.MeshStandardMaterial({ vertexColors: true, emissive: '#5a2a1c', emissiveIntensity: 0.12, roughness: 0.85 }),
-    bat: new THREE.MeshStandardMaterial({ map: geo.wood, color: ember.color, vertexColors: true, emissiveMap: geo.wood, emissive: '#ff4a10', emissiveIntensity: 0, roughness: 0.56 }),
-    cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }),
+    wood: new THREE.MeshStandardMaterial({ map: geo.wood, emissiveMap: geo.wood, ...WOOD_GLOW, color: ember.color, vertexColors: true, roughness: 0.62 }),
     eye: new THREE.MeshStandardMaterial({ map: geo.eyeMap, emissiveMap: geo.eyeMap, emissive: '#ffffff', emissiveIntensity: 0.24, roughness: 0.8 }),
-  }), opts);
+    ...(fused ? { parts: new THREE.MeshStandardMaterial({ map: geo.wood, color: ember.color, vertexColors: true }) } : {
+      lid: new THREE.MeshStandardMaterial({ vertexColors: true, ...LID_GLOW, roughness: 0.85 }),
+      bat: new THREE.MeshStandardMaterial({ map: geo.wood, color: ember.color, vertexColors: true, emissiveMap: geo.wood, emissive: BAT_GLOW, emissiveIntensity: 0, roughness: 0.56 }),
+      cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }),
+    }),
+  }), opts, fused);
   const make = partFactory(THREE, skin, 2.2);
   make.mesh(geo.log, 'log', torso);
   const eyes = make.instanced(geo.eye, 'eye', 2, torso, false);
-  const lids = make.instanced(geo.lid, 'lid', 2, torso, false), blindfold = make.mesh(geo.blindfold, 'cloth', torso);
   const skinned = geo.limbs.clone(), limbs = make.mesh(skinned, 'wood', rig);           // arms and legs, bent on the CPU: every seeker has his own
   skinned.userData = geo.limbs.userData;
   for (const name of ['position', 'normal']) skinned.attributes[name].setUsage(THREE.DynamicDrawUsage);
   skinned.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.1, 0), 2.2);
-  const fist = make.mesh(geo.fist, 'wood', rig), hand = make.mesh(geo.hand, 'wood', rig);
-  const feet = [make.mesh(geo.footL, 'wood', rig), make.mesh(geo.footR, 'wood', rig)];
-  const fistL = make.mesh(geo.fist, 'wood', rig);              // replaces the open hand while both hands hold the bat
-  const bat = make.mesh(geo.bat, 'bat', fist);
+  if (fused) { fused.geometry.boundingSphere = skinned.boundingSphere; make.mesh(fused.geometry, 'parts', rig); }
+  // the fused mesh has only stand-ins here, whose places settle() hands to the shader
+  const single = (name, material, parent) => { if (!fused) return make.mesh(geo[name], material, parent); const o = new THREE.Object3D(); parent.add(o); return o; };
+  const lids = fused ? { visible: true, instanceMatrix: {}, at: [new THREE.Matrix4(), new THREE.Matrix4()], setMatrixAt(i, matrix) { this.at[i].copy(matrix); } } : make.instanced(geo.lid, 'lid', 2, torso, false);
+  const blindfold = single('blindfold', 'cloth', torso), fist = single('fist', 'wood', rig), hand = single('hand', 'wood', rig);
+  const feet = [single('footL', 'wood', rig), single('footR', 'wood', rig)];
+  const fistL = single('fist', 'wood', rig);                   // replaces the open hand while both hands hold the bat
+  const bat = single('bat', 'bat', fist);
   fistL.visible = false;
   blindfold.position.y = EYE.y - HIP_Y;
+  const place = new THREE.Matrix4(), settle = heat => {
+    const put = (i, visible, ...chain) => { if (!visible) { fused.matrices.fill(0, i * 16, i * 16 + 15); return; } place.copy(chain[0]); for (const next of chain.slice(1)) place.multiply(next); place.toArray(fused.matrices, i * 16); };
+    for (const o of [fist, hand, fistL, bat, blindfold, ...feet]) o.updateMatrix();
+    [[true, fist.matrix], [true, fist.matrix, bat.matrix], [true, feet[0].matrix], [true, feet[1].matrix], [hand.visible, hand.matrix], ...lids.at.map(at => [lids.visible, torso.matrix, at]), [fistL.visible, fistL.matrix], [blindfold.visible, torso.matrix, blindfold.matrix]]
+      .forEach((p, i) => put(i, ...p));
+    fused.heat(heat);
+    fused.geometry.setDrawRange(0, fistL.visible || blindfold.visible ? Infinity : fused.usual);      // most of the time neither is there
+  };
 
   const glowGeo = new THREE.InstancedBufferGeometry(), quad = new THREE.PlaneGeometry(1, 1), glowMax = 7 + GLOW_EMBERS + GLOW_DUST;
   glowGeo.index = quad.index; glowGeo.setAttribute('position', quad.attributes.position);
@@ -345,7 +400,7 @@ export function createSeeker(THREE, opts = {}) {
   const vec = () => new THREE.Vector3();
   const glowMat = new THREE.ShaderMaterial({ vertexShader: GLOW_VERT, fragmentShader: GLOW_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     uniforms: { uTime: { value: 0 }, uUlt: { value: 0 }, uBlaze: { value: 0 }, uGather: { value: 0 }, uBat: { value: [vec(), vec()] }, uEye: { value: [vec(), vec()] } } });
-  const warnMat = new THREE.ShaderMaterial({ vertexShader: WARN_VERT, fragmentShader: WARN_FRAG, transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, uniforms: { uBeat: { value: 0 }, uTime: { value: 0 } } });
+  const warnMat = new THREE.ShaderMaterial({ vertexShader: WARN_VERT, fragmentShader: WARN_FRAG, transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, defines: opts.floors ? { FLOORS: 1 } : {}, uniforms: { uBeat: { value: 0 }, uTime: { value: 0 }, ...(opts.floors && { uFloor: opts.floors }) } });
   const aura = new THREE.Mesh(glowGeo, glowMat), warn = new THREE.Mesh(quad, warnMat);
   warn.position.y = 0.045;
   aura.renderOrder = 7; warn.renderOrder = 3;
@@ -620,7 +675,7 @@ export function createSeeker(THREE, opts = {}) {
     // ---- slam glow: hot bat, eye flares, gathering dust and the warning on the ground ----
     const gather = slamming ? S * smooth(0.02, 0.2, beat) * (1 - smooth(0.85, 1, beat)) : 0;
     const heat = Math.max(w.ult * (0.75 + 0.25 * Math.sin(clock * 3.2)), S * 1.6 * smooth(0.1, 0.8, beat) * (1 - smooth(1.05, 1.7, beat)));
-    skin.solid.bat.emissiveIntensity = 0.45 * heat;
+    if (fused) settle(0.45 * heat); else skin.solid.bat.emissiveIntensity = 0.45 * heat;
     const u = glowMat.uniforms;
     u.uTime.value = warnMat.uniforms.uTime.value = clock;
     u.uUlt.value = alpha * heat; u.uBlaze.value = alpha * blaze * (covered ? 0 : 1); u.uGather.value = alpha * gather;
@@ -665,7 +720,7 @@ export function createSeeker(THREE, opts = {}) {
   return finishCharacter(THREE, group, opts, 2.3, () => '#ffb27a', {
     update,
     dispose() {
-      skin.dispose(); quad.dispose();
+      skin.dispose(); quad.dispose(); fused?.geometry.dispose();
       for (const item of [skinned, trailGeo, trailMat, glowGeo, glowMat, warnMat]) item.dispose();
       release(partsKey, set => { for (const key in set) set[key].dispose(); });
     },

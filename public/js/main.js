@@ -11,7 +11,9 @@ import { Narrator } from './voice.js';
 import { createCaptions } from './ui/captions.js';
 import { KIDS } from './shared/kids-data.js';
 import { Wake, buzz, canBuzz, canFill, isFull, isPhoneApple, toggleFull } from './ui/device.js';
-import { PageSim, prepareLevel } from './levels.js';
+import { PageSim, prepareLevel, onLevel } from './levels.js';
+import { hireHost, fireHost } from './workers.js';
+import { prepareNav } from './shared/nav.js';
 import { nextSeed } from './shared/sim.js';
 
 const $ = id => document.getElementById(id);
@@ -23,8 +25,8 @@ const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(p
 
 let game = null, session = null, backend = null, net = null, stopRooms = null, joining = false, slowService = false, lobbyKey = '';
 let expecting = false;                                           // came with a code and has not met anybody yet
-// houses that look good behind the title: made at the first try, a lamp close to Tung Tung and lit windows behind him
-const TITLE_SEEDS = [252, 145, 86, 141, 183, 119, 204, 154, 51, 172, 47, 223, 62, 164, 187, 69, 167, 175, 192, 38, 207, 163, 74];
+// the houses that look best behind the title, by the score of ui/stage.js
+const TITLE_SEEDS = [66, 57, 15, 4, 39, 69, 27, 30, 26, 45, 53, 1, 9, 10, 64, 42, 48, 5, 24, 19, 12, 70, 28];
 let newSeed = TITLE_SEEDS[Math.floor(Math.random() * TITLE_SEEDS.length)];       // also the first house played in, if this page hosts
 prepareLevel(newSeed);                                           // starts while the rest of the game is still loading
 const canvas = $('view'), hudRoot = $('hud');
@@ -93,9 +95,13 @@ function note(text, trouble = false) { $('net-note').textContent = text; if (tro
 
 const playerName = () => prefs.name.trim() || shortName(prefs.color);
 const JOIN_ERRORS = {
+  version: 'This page is out of date. Please reload it.',
   bad_code: 'That code does not look right. Codes are 3 to 12 letters or digits.', full: 'That game is full.', server_full: 'The server is busy right now. Please try again in a minute.',
   unreachable: 'The game server did not answer. Please try again.', limit_reached: 'Too many games are open right now. Please try again in a minute.', no_backend: 'Online play is not available here.',
 };
+
+/** Practice runs in a worker, which gets its maps from here. Tests that want to look into the rules keep it in the page. */
+const practiceHost = window.__hostInPage ? null : { hire: hireHost, fire: fireHost, supply: worker => onLevel((seed, level) => worker.postMessage(['level', seed, level, prepareNav(level)])) };
 
 async function enter(mode, code) {
   if (joining || !game) return;
@@ -104,7 +110,7 @@ async function enter(mode, code) {
   audio.unlock(); audio.play('click'); voice.say('hello');
   setLoading(mode === 'solo' ? 'Setting up practice' : code ? 'Joining the game' : 'Opening a new game');
   try {
-    const next = await net.createSession({ backend: mode === 'solo' ? { kind: 'none' } : backend, mode, code, name: playerName(), color: prefs.color, seed: newSeed, SimClass: PageSim, visible: () => document.visibilityState !== 'hidden' });
+    const next = await net.createSession({ backend: mode === 'solo' ? { kind: 'none' } : backend, mode, code, name: playerName(), color: prefs.color, seed: newSeed, SimClass: PageSim, host: practiceHost, visible: () => document.visibilityState !== 'hidden' });
     session = next;
     expecting = !!code && !back;
     session.on('error', e => { leave(JOIN_ERRORS[e.code] ?? `The connection was closed (${e.message}).`); });
@@ -176,12 +182,13 @@ function buildTitle() {
 }
 
 function announceBackend() {
-  const online = !!backend && backend.kind !== 'none';
+  const online = !!backend && backend.kind !== 'none' && !backend.outdated;
   $('btn-create').disabled = $('btn-join').disabled = !online;
   const invited = online && !!hashCode();                       // the one button this visitor needs is red
   $('menu').classList.toggle('invited', invited);
   $('btn-join').classList.toggle('coral', invited); $('btn-create').classList.toggle('coral', online && !invited); $('btn-practice').classList.toggle('coral', !online);
   if (!backend) note(slowService ? 'The online game service has not answered yet. You can practise with bots meanwhile.' : 'Looking for the online game service. Practice is ready now.');
+  else if (backend.outdated) note(JOIN_ERRORS.version);
   else if (!online) note('Online play is not available on this page, but you can practise with bots.');
   else note(hashCode() ? `You were invited to game ${hashCode()}. Press Join to go in.` : 'Create a game and share its code. 2 to 10 players.');
   stopRooms?.(); stopRooms = null;
@@ -444,6 +451,7 @@ async function boot() {
   setLoading(null);
   show('title');
   findBackend();
+  if (practiceHost) hireHost();
 }
 
 /** The page was reloaded in the middle of a game on a server that still knows this tab. */

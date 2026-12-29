@@ -1,5 +1,5 @@
-// A hand-built Level that honours the full SPEC contract: 20 x 16 m house (6 rooms + shed), yard, 11 doors,
-// 8 windows, 17 hiding spots. Used wherever a test wants a known map instead of a generated one.
+// A hand-built Level that honours the full SPEC contract: one storey, 20 x 16 m house (6 rooms + shed), yard, 11 doors,
+// 8 windows, 17 hiding spots; no stairs, no rails. Used wherever a test wants a known map instead of a generated one.
 //   import { miniLevel } from './fixtures/mini-level.mjs';  const level = miniLevel();
 import {
   CELL, GRID, WORLD, WALL_H, DOOR_H, SILL_H, WINDOW_TOP, FENCE_H, HEDGE_H, PROPS, FLOOR, STRUCT,
@@ -50,7 +50,7 @@ export function miniLevel() {
   const rooms = ROOMS.map(([kind, x0, z0, x1, z1, fl], id) => {
     rect(x0 - 1, z0 - 1, x1 + 1, z1 + 1, i => { if (roomId[i] < 0) { struct[i] = S.WALL; floor[i] = fl; } });
     rect(x0, z0, x1, z1, i => { struct[i] = S.OPEN; roomId[i] = id; });
-    return { id, kind, cells: (x1 - x0 + 1) * (z1 - z0 + 1), x: (x0 + x1 + 1) * CELL / 2, z: (z0 + z1 + 1) * CELL / 2,
+    return { id, storey: 0, y: 0, kind, cells: (x1 - x0 + 1) * (z1 - z0 + 1), x: (x0 + x1 + 1) * CELL / 2, z: (z0 + z1 + 1) * CELL / 2,
       x0: x0 * CELL, z0: z0 * CELL, x1: (x1 + 1) * CELL, z1: (z1 + 1) * CELL };
   });
 
@@ -66,17 +66,17 @@ export function miniLevel() {
     solids.push({ kind: 'lintel', ...r, y0: DOOR_H, y1: WALL_H });
     const box = axis === 'x' ? { x0: r.x0, y0: 0, z0: z - t, x1: r.x1, y1: DOOR_H, z1: z + t }
       : { x0: x - t, y0: 0, z0: r.z0, x1: x + t, y1: DOOR_H, z1: r.z1 };
-    return { id, x, z, axis, w: 1, box, exterior: !!d[3] };
+    return { id, x, z, y: 0, storey: 0, axis, w: 1, box, exterior: !!d[3] };
   });
   const windows = WINDOWS.map(w => {
     const r = opening(w, w[3], S.WINDOW);
     solids.push({ kind: 'sill', ...r, y0: 0, y1: SILL_H }, { kind: 'lintel', ...r, y0: WINDOW_TOP, y1: WALL_H });
-    return { ...mid(r), axis: w[2], w: w[3] * CELL };
+    return { ...mid(r), y: 0, storey: 0, axis: w[2], w: w[3] * CELL };
   });
   solids.push(...mergeCells(struct, S.WALL, 'wall', WALL_H), ...mergeCells(struct, S.FENCE, 'fence', FENCE_H),
     ...mergeCells(struct, S.HEDGE, 'hedge', HEDGE_H));
-  solids.push({ kind: 'roof', x0: 10, z0: 9, x1: 30.5, z1: 25.5, y0: WALL_H, y1: WALL_H + 0.2 },
-    { kind: 'roof', x0: 32.5, z0: 30, x1: 37.5, z1: 35, y0: WALL_H, y1: WALL_H + 0.2 });
+  solids.push({ kind: 'cap', x0: 10, z0: 9, x1: 30.5, z1: 25.5, y0: WALL_H, y1: WALL_H + 0.2 },
+    { kind: 'cap', x0: 32.5, z0: 30, x1: 37.5, z1: 35, y0: WALL_H, y1: WALL_H + 0.2 });
 
   const props = PROP_LIST.map(([type, cx, cz, rot], id) => {
     const p = PROPS[type], w = rot % 2 ? p.d : p.w, d = rot % 2 ? p.w : p.d, x = cx * CELL + w / 2, z = cz * CELL + d / 2;
@@ -84,7 +84,7 @@ export function miniLevel() {
       const hw = (p.trunk ?? w) / 2, hd = (p.trunk ?? d) / 2;
       solids.push({ kind: 'prop', prop: id, x0: x - hw, y0: 0, z0: z - hd, x1: x + hw, y1: p.h, z1: z + hd });
     }
-    return { id, type, x, z, rot, spot: -1 };
+    return { id, type, x, z, y: 0, storey: 0, rot, spot: -1 };
   });
 
   // The ground is free at (x, z) for a disc of radius r (doors open).
@@ -104,13 +104,16 @@ export function miniLevel() {
     const exit = [0, 1, 3, 2].map(k => side(p.rot + k)).find(e => free(e.x, e.z, 0.33));
     if (!exit) throw new Error(`mini level: no exit for ${p.type} ${p.id}`);
     p.spot = spots.length;
-    spots.push({ id: p.spot, prop: p.id, type: p.type, x: p.x, z: p.z, y: 0, exit, box: { x0, y0: 0, z0, x1, y1: PROPS[p.type].h, z1 } });
+    spots.push({ id: p.spot, prop: p.id, type: p.type, x: p.x, z: p.z, y: 0, storey: 0, exit: { ...exit, y: 0 }, box: { x0, y0: 0, z0, x1, y1: PROPS[p.type].h, z1 } });
   }
 
   const cells = Array.from(struct, (s, i) => (s === S.OPEN && roomId[i] >= 0 ? 'abcdefg'[roomId[i]] : LETTER[s])).join('');
-  const hiderSpawns = Array.from({ length: 10 }, (_, i) => ({ x: 12.5 + (i % 5) * 1.25, z: i < 5 ? 21.6 : 22.9, yaw: 0 }));
-  return { seed: 0, attempt: 0, size: N, cells, struct, floor, roomId, rooms, props, spots, doors, windows, solids,
-    seekerSpawn: { x: 14.5, z: 37.5, yaw: 0 }, hiderSpawns, walkable };
+  const hiderSpawns = Array.from({ length: 10 }, (_, i) => ({ x: 12.5 + (i % 5) * 1.25, z: i < 5 ? 21.6 : 22.9, y: 0, storey: 0, yaw: 0 }));
+  for (const s of solids) s.storey = 0;
+  const slab = new Uint8Array(2 * N * N).fill(1, 0, N * N);
+  for (let i = 0; i < N * N; i++) if (roomId[i] >= 0) slab[N * N + i] = 1;
+  return { seed: 0, attempt: 0, size: N, storeys: 1, slab, cover: new Uint8Array(N * N), rise: new Uint8Array(N * N), stairs: [], links: [], rails: [], roofs: [], problems: [], cells, struct, floor, roomId, rooms, props, spots, doors, windows, solids,
+    seekerSpawn: { x: 14.5, z: 37.5, y: 0, storey: 0, yaw: 0 }, hiderSpawns, walkable };
 }
 
 /** Greedy rectangle merge of all cells of one structure kind into full-height solids. */

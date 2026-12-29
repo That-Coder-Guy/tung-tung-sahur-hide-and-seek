@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createSession, detectBackend, listRooms, normalizeCode, randomCode } from '../public/js/net/session.js';
 import { fitSnapshot, byteLength, ROOM } from '../public/js/net/room-transport.js';
 import { SimClock } from '../public/js/net/timer.js';
-import { encodeSnapshot, decodeSnapshot } from '../public/js/shared/protocol.js';
+import { encodeSnapshot, decodeSnapshot, VERSION } from '../public/js/shared/protocol.js';
 import { Sim, moveMods } from '../public/js/shared/sim.js';
 import { createActor, stepActor } from '../public/js/shared/physics.js';
 import { INTERP_MS, PLAYER_COLORS, SLAM, rng } from '../public/js/shared/constants.js';
@@ -86,10 +86,16 @@ test('detectBackend prefers whatever answers, never throws', async () => {
   const answer = (body, ok = true) => async () => ({ ok, json: async () => body });
   const never = () => assert.fail('must not ask for a server');
   const room = {};
-  assert.deepEqual(await detectBackend({ win: {}, fetchFn: answer({ tung: 1 }) }), { kind: 'ws' });
+  const here = { tung: 1, v: VERSION };
+  assert.deepEqual(await detectBackend({ win: {}, fetchFn: answer(here) }), { kind: 'ws' });
+  for (const v of [undefined, 1, VERSION + 1]) {                    // the server has been updated while this page was open, or the other way round
+    const backend = await detectBackend({ win: {}, fetchFn: answer({ tung: 1, v }) });
+    assert.deepEqual(backend, { kind: 'ws', outdated: true });
+    await assert.rejects(createSession({ backend, code: 'ABCD' }), { code: 'version', message: /reload/ });
+  }
   assert.deepEqual(await detectBackend({ win: {}, fetchFn: answer({}, false) }), { kind: 'none' });
   assert.deepEqual(await detectBackend({ win: {}, fetchFn: () => { throw new Error('CSP'); } }), { kind: 'none' });
-  assert.deepEqual(await detectBackend({ win: { claude: { use: async () => null } }, fetchFn: answer({ tung: 1 }) }), { kind: 'ws' });
+  assert.deepEqual(await detectBackend({ win: { claude: { use: async () => null } }, fetchFn: answer(here) }), { kind: 'ws' });
   assert.deepEqual(await detectBackend({ win: { origin: 'null', claude: { use: async () => null } }, fetchFn: never }), { kind: 'none' });
   assert.equal((await detectBackend({ win: { claude: { use: async () => room } }, fetchFn: never })).room, room);
   assert.deepEqual(await detectBackend({ win: { claude: { use: async () => { throw new Error('no'); } } }, fetchFn: answer('x', false) }), { kind: 'none' });
@@ -160,6 +166,31 @@ test('solo: the game runs in the page, actions apply at once', async () => {
 });
 
 // ---- rooms ----------------------------------------------------------------------------------
+
+test('solo in a worker: orders go out, snapshots come in, and if it dies the page goes on from the last one', async () => {
+  const clock = new VirtualClock(), sent = [];
+  const worker = { postMessage: m => sent.push(m) }, host = { hire: async () => worker, supply: w => { w.postMessage(['level']); return () => sent.push(['no more levels']); }, fire: () => sent.push(['fired']) };
+  const s = await createSession({ mode: 'solo', name: 'Solo', clock, seed: 5, SimClass: FakeSim, host });
+  const { runner } = s.transport, inside = new FakeSim({ seed: 5, term: 1 }), show = game => worker.onmessage({ data: ['snapshot', game, encodeSnapshot(inside.snapshot())] });
+  assert.deepEqual(sent.slice(0, 2).map(m => m[0]), ['level', 'start']);
+  inside.addPlayer('me', { name: 'Solo', color: 0 });
+  inside.player?.('me');
+  show(sent[1][1] + 1);
+  assert.equal(s.snapshot, null, 'from an earlier game');
+  show(sent[1][1]);
+  assert.equal(s.snapshot.players[0].id, 'me');
+  s.action('enter', 1);
+  await clock.run(100);
+  assert.ok(sent.some(m => m[0] === 'state'));
+  runner.setPaused(true); runner.setPaused(true); runner.setPaused(false); runner.endRound();
+  assert.deepEqual(sent.map(m => m[0]).filter(k => k !== 'state').slice(2), ['pause', 'pause', 'end']);
+  worker.onerror({});
+  assert.deepEqual(sent.slice(-2), [['no more levels'], ['fired']]);
+  const { t } = s.snapshot;
+  await clock.run(500);
+  assert.ok(s.snapshot.t > t && s.snapshot.players[0].id === 'me');
+  await s.leave();
+});
 
 test('the first peer founds a game after listening, with evenly spaced snapshots and no latency for itself', async () => {
   const { clock, players: [a] } = setup(1);
@@ -418,7 +449,7 @@ test('garbage from a hostile peer cannot crash or stop a game', async () => {
   await clock.until(() => together(players), 6000);
   const good = host(players).session.transport.runner.encoded;
   const evil = net.client('a-evil');
-  const joining = evil.room.join('g-test');
+  const joining = evil.room.join(`g-v${VERSION}-test`);
   await clock.run(500);
   const room = await joining;
   const deep = JSON.parse('{"a":{"a":{"a":{"a":{}}}}}');
@@ -430,8 +461,8 @@ test('garbage from a hostile peer cannot crash or stop a game', async () => {
       { j: pick(), c: pick(), h: pick(), vis: pick(), bye: null },
       { j: i, c: cs(), h: null, vis: true },
       { j: i, c: null, h: { term: pick(), s: pick(), resign: pick() } },
-      { j: -5, vis: true, h: { term: 9, s: { ...good, p: pick() } } },
-      { j: -5, vis: true, h: { term: 9, s: { ...good, t: pick(), h: pick() } } },
+      { j: -5, vis: true, h: { term: 9, s: { ...good, b: good.b.slice(0, Math.floor(rnd() * good.b.length)) + rnd() } } },
+      { j: -5, vis: true, h: { term: 9, s: { ...good, v: pick(), i: pick(), n: pick() } } },
       { j: -1e300, vis: true, h: { term: 1e9, s: good } },
       { j: 1, c: ['Evil', 1, 1, 0, 0, 0, 0, 0, 0, 0, [[1e9, 'call'], [5, 'enter', 1e9], [6, '__proto__']]], h: null },
     ][i % 7];
@@ -507,6 +538,38 @@ test('open games are listed with live numbers and vanish when they end', async (
   await clock.until(() => list.length === 1, 8000, 'the end of the other game');
   stop();
   assertBudget(players);
+});
+
+/** A peer that advertises a game under `code` in the lobby, as pages of another version do. */
+async function advertise(clock, net, key, code) {
+  const peer = net.client(), joining = peer.room.join('lobby');
+  await clock.run(500);
+  await Promise.all([(await joining).presence({ [key]: { code, n: 3, max: 10, phase: 'seeking', host: 'Old' } }), clock.run(200)]);
+  return peer;
+}
+
+test('games of other versions: not in the list, and their codes lead to a hint instead of an empty room', async () => {
+  for (const key of ['g', `g${VERSION + 1}`]) {
+    const { clock, net } = setup(0);
+    await advertise(clock, net, key, 'OLD1');
+    const watcher = net.client();
+    let list = null;
+    const stop = listRooms({ kind: 'room', room: watcher.room }, l => { list = l; }, { clock: watcher.clock });
+    await clock.run(4000);
+    assert.deepEqual(list, []);
+    stop();
+    const lost = new Player(net, 'Lost', { code: 'OLD1' });
+    await clock.until(() => lost.session?.status === 'closed', 9000, 'the refusal');
+    const [, err] = lost.log.find(([type]) => type === 'error');
+    assert.ok(err.code === 'version' && /reload/.test(err.message));
+    assert.equal(lost.S, null);
+    const other = new Player(net, 'Other', { code: 'NEW1' });
+    await clock.until(() => other.isHost, 9000, 'any other code to work');
+    // a game of this version under the same code wins over the foreign advert
+    await advertise(clock, net, key, 'NEW1');
+    const guest = new Player(net, 'Guest', { code: 'NEW1' });
+    await clock.until(() => together([other, guest]), 12000, 'the guest to be let in');
+  }
 });
 
 test('chaos: players join, leave, crash, hide, freeze and drop out at random; it always settles into one intact game', async () => {
@@ -632,12 +695,12 @@ test('real rules: a guest on a bad network who jumps when the wave is close on t
 
 test('real rules: a player who reloads the page, host or not, gets score and turns back; a stranger does not', async () => {
   const { clock, players, net } = await realGame('seeking', { seekerMode: 'rotate', bots: 0, rounds: 0 });
-  const row = (p, id) => p.S.players.find(q => q.id === id), watcher = players.find(p => !p.isHost);
+  const row = (p, id) => p.S.players.find(q => q.id === id), watcher = players.find(p => !p.isHost), roles = [];
   for (const old of [players.find(p => p !== watcher && !p.isHost), host(players)]) {
-    const { runner } = host(players).room, { score, seeks } = Object.assign(runner.sim.player(old.id), { score: 300 + players.length });
+    const { role, x, z } = row(watcher, old.id), { runner } = host(players).room, { score, seeks } = Object.assign(runner.sim.player(old.id), { score: 300 + players.length });
     await clock.run(1000);
     old.dead = true;
-    old.session.leave();                             // what a reload does
+    old.session.transport.unload();                  // what a reload does
     await clock.run(1500);
     const back = new Player(net, 'Back', { by: `by-${old.id}`, SimClass: Sim });
     players.push(back);
@@ -645,11 +708,27 @@ test('real rules: a player who reloads the page, host or not, gets score and tur
     await clock.run(500);
     const now = row(watcher, back.id);
     assert.ok(now.score >= score && now.score < score + 100 && now.seeks === seeks, `${now.score} points, ${now.seeks} turns instead of ${score}, ${seeks}`);
+    assert.deepEqual([now.role, now.status, watcher.S.phase, row(watcher, old.id)], [role, 'alive', 'seeking', undefined]);      // the very same seat
+    assert.ok(Math.hypot(now.x - x, now.z - z) < 1);
+    roles.push(role);
   }
+  assert.deepEqual(roles.sort(), ['hider', 'seeker']);
   const stranger = new Player(net, 'X', { SimClass: Sim });
   players.push(stranger);
   await clock.until(() => row(watcher, stranger.id), 9000, 'the stranger');
   assert.deepEqual([row(watcher, stranger.id).score, row(watcher, stranger.id).seeks], [0, 0]);
+});
+
+test('real rules: a seeker who says goodbye for good ends the round at once, one who closes the page after a while', async () => {
+  for (const [how, least, most] of [['leave', 0, 2500], ['unload', 7000, 13000]]) {
+    const { clock, players } = await realGame('seeking', { seekerMode: 'rotate', bots: 0 });
+    const seeker = players.find(p => p.id === p.S.seekerId), watcher = players.find(p => p !== seeker);
+    seeker.dead = true;
+    if (how === 'leave') seeker.session.leave(); else seeker.session.transport.unload();
+    const took = await clock.until(() => watcher.S.phase === 'results', 15000, 'the round to end');
+    assert.ok(took >= least && took <= most, `${how}: ended after ${took} ms`);
+    assert.equal(watcher.S.results.reason, 'seeker_left');
+  }
 });
 
 test('real rules: a short absence costs nothing, a missing seeker ends the round, and whoever returns has their score', async () => {

@@ -19,7 +19,7 @@ export const NIGHT = { fog: '#4b3a86', fogDensity: 0.0085, hemiSky: '#c3cae0', h
 export const SKY = { magenta: [0.84, 0.08, 0.38], turquoise: [0.02, 0.5, 0.56], between: [0.2, 0.09, 0.5], mid: [0.075, 0.026, 0.25], top: [0.012, 0.01, 0.075], halo: [0.95, 0.7, 0.18] };
 
 export const TRIM = '#f7f4ed', DOORWAY = '#fbf8f1';  // casings, skirting, cornices; those of doors are the brightest white in a room, so the ways out show
-export const CEILING = [1.3, 1.27, 1.19], INNER_DOOR = '#f4f1e9', DOOR_GLASS = [0.95, 0.72, 0.4], KNOB = '#c89d4f';
+export const CEILING = [1.3, 1.27, 1.19], INNER_DOOR = '#f4f1e9', DOOR_GLASS = [0.95, 0.72, 0.4], PATIO_GLASS = '#8d9cc0', KNOB = '#c89d4f';
 /** Siding, brick or concrete base, shingles, front door, shutters; `fence` = white pickets or cedar. */
 export const HOUSE_PAINT = [
   { wall: '#eeeae0', base: '#a87866', roof: '#85878d', door: '#a3271f', shutter: '#36424e', fence: '#efece4' },     // white, red door
@@ -27,15 +27,18 @@ export const HOUSE_PAINT = [
   { wall: '#d9c9a8', base: '#a5705c', roof: '#8f7863', door: '#1f4a3a', shutter: '#5c4435', fence: '#b59b78' },     // beige, green door
   { wall: '#a9b598', base: '#8f8c84', roof: '#7f766b', door: '#8c3a20', shutter: '#45523f', fence: '#b59b78' },     // sage, rust door
   { wall: '#8295a8', base: '#a4786a', roof: '#7c8087', door: '#c99a2e', shutter: '#f0ece3', fence: '#efece4' },     // slate blue, mustard door
+  { wall: '#e7d6a4', base: '#8d8b87', roof: '#7e7b78', door: '#2c4258', shutter: '#33373d', fence: '#efece4' },     // butter yellow, navy door
+  { wall: '#a4584a', base: '#8f8c84', roof: '#77736f', door: '#ece3cd', shutter: '#38424a', fence: '#efece4' },     // barn red, cream door
+  { wall: '#bcb4a6', base: '#a5705c', roof: '#6f747a', door: '#2f5a5c', shutter: '#4a4f4a', fence: '#b59b78' },     // greige, teal door
 ];
 export const SHED = { wall: '#bfa47e', door: '#b89a72', post: '#efeae0', roof: '#85796c', soffit: '#c3a883', ceiling: '#c4aa86' };
 
-/** Inside a broken wall: drywall skins, studs, insulation; what the outer wall adds; the slab under everything. */
-export const WALL_CORE = { drywall: '#ece8df', paper: '#c9b596', stud: '#dcb17a', batt: '#e6b3a8', sheathing: '#c49a62', brick: '#a87866', slab: '#a29e97' };
+/** Inside a broken wall: drywall skins, studs, insulation; what the outer wall adds; the slab under everything; `joist` and `ply` = the floor between two storeys. */
+export const WALL_CORE = { drywall: '#ece8df', paper: '#c9b596', stud: '#dcb17a', batt: '#f2c3bb', sheathing: '#c49a62', brick: '#a87866', slab: '#a29e97', joist: '#c49a68', ply: '#cda775' };
 /** Raw timber of the attic, rafters, floors between storeys; EAVES = the white board under the shingles, warm because only the blue sky lights it. */
 export const TIMBER = '#d9b487', ATTIC = '#c9a67c', SOFFIT = '#f2efe7', EAVES = '#fff1d8';
 /** Stairs: oak treads, white risers and balusters, an oak handrail. */
-export const STAIR = { tread: '#c08c53', side: '#f2efe7', rail: '#8a5a38', risers: ['#f2efe7'] };
+export const STAIR = { tread: '#b98350', side: '#f2efe7', rail: '#8a5a38', riser: '#f2efe7', closet: '#5b4c40' };
 
 const drywall = (color, top = LAYER.PLASTER) => ({ bands: [[WALL_H, top, color]] });
 const panelled = (low, color, top) => ({ bands: [[0.9, LAYER.WAINSCOT, low], [WALL_H, top, color]], rail: 0.9 });
@@ -56,9 +59,8 @@ export const ROOM_PAINT = {
 export const FLOOR_PAINT = {
   [FLOOR.WOOD]: [LAYER.FLOORBOARDS, '#c39a69'], [FLOOR.TILE]: [LAYER.TILES, '#e9e2d4'], [FLOOR.CARPET]: [LAYER.CARPET, '#d6c7ab'],
   [FLOOR.CONCRETE]: [LAYER.CONCRETE, '#a7a39b'], [FLOOR.PATIO]: [LAYER.PATIO, '#d2cabd'], [FLOOR.PATH]: [LAYER.PATIO, '#d2cabd'], [FLOOR.GRASS]: [LAYER.FLOORBOARDS, '#c39a69'],
+  [FLOOR.DECK]: [LAYER.PLANKS, '#b98d5e'], [FLOOR.GRAVEL]: [LAYER.CONCRETE, '#a5a29b'],
 };
-if (FLOOR.DECK !== undefined) FLOOR_PAINT[FLOOR.DECK] = [LAYER.PLANKS, '#b98d5e'];
-if (FLOOR.GRAVEL !== undefined) FLOOR_PAINT[FLOOR.GRAVEL] = [LAYER.CONCRETE, '#a5a29b'];
 /** Floors to choose from per kind of floor and room, in the order of the walls: [layer, colour]. */
 const some = (layer, ...colors) => colors.map(c => [layer, c]), oakBoards = some(LAYER.FLOORBOARDS, '#cba577', '#b98e61', '#a07a54', '#d3b084');
 export const FLOOR_CHOICE = {

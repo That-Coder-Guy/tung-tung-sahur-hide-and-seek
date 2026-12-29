@@ -2,7 +2,7 @@
 // sky light are worked out per vertex, the fragment only needs the surface texture and two lookups in the light grid, and
 // everything that can be is calculated in 16 bits. Tone mapping and fog are part of it, fitted to three's ACES + sRGB.
 import * as THREE from '../../vendor/three.module.min.js';
-import { WORLD } from '../shared/constants.js';
+import { STOREY_H, WORLD } from '../shared/constants.js';
 import { MOON_DIR, NIGHT, OFFSET } from './lighting.js';
 
 const vec3 = (c, k = 1) => `vec3(${[c.r, c.g, c.b].map(v => (v * k).toFixed(5)).join()})`;
@@ -26,6 +26,7 @@ vec3 tone(vec3 c) {
   return c * (5.2027 * c - 0.1655) / (c * (5.3907 * c - 0.8893) + 1.0) - 0.0034;
 }`;
 const LIGHT = `
+float layerAt(float y) { float h = max(y, 0.0) / STOREY; return min(floor(h) + smoothstep(0.85, 1.0, fract(h)), LAYERS - 1.0); }
 /** n is scaled by (0.95, 0.52, 0.95): lamps reach round corners, the more so from above and below. */
 vec3 light(vec4 rad, vec4 shape, vec3 n, vec3 lit) {
   float shade = mix(shape.a, 1.0, clamp(lit.y, 0.0, 1.0)), wrap = max(0.12, 0.86 + dot(n, shape.rgb * 2.0 - 1.0)) * lit.z;
@@ -39,14 +40,15 @@ vec3 shine(vec3 v) {
   return vec3(0.9 * smoothstep(0.962, 0.982, dot(v, vec3(-0.43, 0.6, 0.675))) + 0.12 * smoothstep(0.5, 1.0, dot(v, vec3(-0.43, 0.6, 0.675))) + 0.28 * smoothstep(0.975, 0.988, dot(v, vec3(0.56, 0.12, 0.82))))
     + mix(vec3(0.25, 0.95, 1.0), vec3(1.0, 0.35, 0.85), smoothstep(-0.5, 0.5, v.x)) * (rim * rim * rim * 0.75);
 }`;
-// SURF = made with Geo (texture array, wind, damage tags); otherwise a character or a thing. OPEN = above the light grid, moon and sky only.
+// The light grid has one layer per storey. What stands still knows its storey (aTag / 4096), what moves finds it by its height and changes over within
+// the top 45 cm of a storey, on the last treads.
+// SURF = made with Geo (texture array, wind, tags of what is gone); otherwise a character or a thing. OPEN = above the light grid, moon and sky only.
 // RIM = a warm line of light along one edge (a character with a map). GLOSS = shine() on top, as much as the attribute aGloss says.
 // PLAIN = colour as it is. GRASS and PLAIN are finished per vertex. BONES = one mesh of rigid parts, each with its own matrix.
 const VERT = `
 varying float vFog;
 #ifndef FLAT_COLOR
-  varying vec3 vN, vLit;
-  varying vec2 vGrid;
+  varying vec3 vN, vLit, vGrid;
   #if defined(SURF) || defined(USE_MAP)
     varying vec3 vSurf;
   #endif
@@ -68,7 +70,7 @@ varying vec3 vTint;
 #ifdef PLAIN
   uniform vec3 diffuse;
 #elif defined(FLAT_COLOR)
-  uniform mediump sampler2D uLgRadiance, uLgShape;
+  uniform mediump sampler2DArray uLgRadiance, uLgShape; uniform float uLgPower;
 #endif
 void main() {
   vec3 p = position, n = normal;
@@ -98,10 +100,8 @@ void main() {
   }
   #endif
   #ifndef USE_INSTANCING
-    int tag = int(aTag + 0.5);
-    float hurt = tag == 0 ? 0.0 : texelFetch(uDamage, ivec2(tag % 64, tag / 64), 0).r;
-    if (hurt > 0.25) surf = vec3((p.x + p.z) * 0.5, p.y * 0.5, CRACKS);             // a cracked wall shows cracks instead of its own pattern
-    if (hurt > 0.75) p = vec3(0.0, -60.0, 0.0);
+    int tag = int(aTag + 0.5) & 4095;
+    if (tag > 0 && texelFetch(uDamage, ivec2(tag % 64, tag / 64), 0).r > 0.75) p = vec3(0.0, -60.0, 0.0);
   #endif
 #else
   p = (modelMatrix * vec4(p, 1.0)).xyz; n = mat3(modelMatrix) * n;
@@ -112,8 +112,12 @@ void main() {
 #ifdef GLOSS
   vGloss = vec4(mat3(viewMatrix) * n, aGloss);
 #endif
-  vec3 lit = vec3(max(dot(n, TO_MOON), 0.0), p.y * 0.9, 1.0 - 0.75 * smoothstep(3.0, 5.5, p.y));
-  vec2 grid = (p.xz + n.xz * ${OFFSET.toFixed(2)}) * ${(1 / WORLD).toFixed(5)};
+#if defined(SURF) && !defined(USE_INSTANCING)
+  float layer = min(floor((aTag + 0.5) / 4096.0), LAYERS - 1.0), up = p.y - layer * STOREY;
+#else
+  float layer = layerAt(p.y), up = p.y - floor(layer + 0.5) * STOREY;
+#endif
+  vec3 lit = vec3(max(dot(n, TO_MOON), 0.0), up * 0.9, 1.0), grid = vec3((p.xz + n.xz * ${OFFSET.toFixed(2)}) * ${(1 / WORLD).toFixed(5)}, layer);
   #ifdef GROUND
     lit.y = aSurf.w;                                                               // share of the path; it lies at height 0
   #endif
@@ -123,7 +127,7 @@ void main() {
   #ifdef PLAIN
     vTint *= diffuse;
   #else
-    vTint *= light(textureLod(uLgRadiance, grid, 0.0), textureLod(uLgShape, grid, 0.0), n, lit);
+    vTint *= light(textureLod(uLgRadiance, vec3(grid.xy, floor(layer + 0.5)), 0.0), textureLod(uLgShape, vec3(grid.xy, floor(layer + 0.5)), 0.0), n, lit);
   #endif
   vTint = tone(vTint);
 #else
@@ -150,9 +154,9 @@ uniform float opacity;
 #endif
 #ifndef FLAT_COLOR
   uniform vec3 diffuse, emissive;
-  uniform mediump sampler2D uLgRadiance, uLgShape;
+  uniform mediump sampler2DArray uLgRadiance, uLgShape; uniform float uLgPower;
   varying vec3 vN, vLit;
-  varying highp vec2 vGrid;
+  varying highp vec3 vGrid;
   #ifdef SURF
     varying highp vec3 vSurf; uniform mediump sampler2DArray uSurf;
   #elif defined(USE_MAP)
@@ -175,7 +179,13 @@ void main() {
     #ifdef GROUND
       lit.y = 0.0;
     #endif
-    vec3 sum = light(texture(uLgRadiance, vGrid), texture(uLgShape, vGrid), vN, lit);
+    vec4 rad = texture(uLgRadiance, vec3(vGrid.xy, floor(vGrid.z + 0.001))), shp = texture(uLgShape, vec3(vGrid.xy, floor(vGrid.z + 0.001)));
+    #if !defined(SURF) || defined(USE_INSTANCING)
+      float between = fract(vGrid.z + 0.001);
+      if (between > 0.01) { vec3 top = vec3(vGrid.xy, ceil(vGrid.z)); rad = mix(rad, texture(uLgRadiance, top), between); shp = mix(shp, texture(uLgShape, top), between); }
+    #endif
+    rad.rgb *= uLgPower;
+    vec3 sum = light(rad, shp, vN, lit);
     #ifdef SURF
       c *= sum;
     #else
@@ -197,20 +207,20 @@ void main() {
 }`;
 
 let head = null;
-/** What every lean shader may use: AMB0, AMB1, MOONLIGHT, TO_MOON, FOG, FOG_K, SKY_GLOW, tone() and light(). */
-export const leanHead = () => (head ??= `${constants()}\n${TONE}\n${LIGHT}\n${SHINE}\n`);
+/** What every lean shader may use: AMB0, AMB1, MOONLIGHT, TO_MOON, FOG, FOG_K, SKY_GLOW, STOREY, LAYERS (of the light grid), layerAt(y), tone() and light(). */
+export const leanHead = (layers = 1) => `#define LAYERS ${layers}.0\n#define STOREY ${STOREY_H.toFixed(1)}\n${head ??= `${constants()}\n${TONE}\n${LIGHT}\n${SHINE}\n`}`;
 /**
  * Gives a built-in material the lean shaders; lightGrid.lean() is this function, so applyLightGrid does it by itself.
  * defines: any of SURF, GRASS, GROUND, OPEN, PLAIN, BONES, RIM (see above); uniforms: { uSurf, uTime, uDamage, uBones } as far as they are used.
  */
 export function leanMaterial(material, lightGrid, defines = {}, uniforms = {}) {
   const flat = 'GRASS' in defines || 'PLAIN' in defines, all = { ...defines, ...(flat && { FLAT_COLOR: '' }) };
-  const text = `${Object.entries(all).map(([k, v]) => `#define ${k} ${v}\n`).join('')}${leanHead()}`;
+  const text = `${Object.entries(all).map(([k, v]) => `#define ${k} ${v}\n`).join('')}${leanHead(lightGrid?.layers)}`;
   material.toneMapped = false;                    // done here
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, lightGrid?.uniforms, uniforms);
     shader.vertexShader = text + VERT; shader.fragmentShader = `precision mediump float;\nprecision mediump sampler2DArray;\n${text}${FRAG}`;
   };
-  material.customProgramCacheKey = () => `lean ${Object.keys(all)}`;
+  material.customProgramCacheKey = () => `lean ${Object.keys(all)}|${lightGrid?.layers ?? 0}`;
   return material;
 }

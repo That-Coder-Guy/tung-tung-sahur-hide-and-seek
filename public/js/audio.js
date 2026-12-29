@@ -15,7 +15,8 @@ export class AudioEngine {
     this.ctx = null;
     this.asleep = false;
     this.ear = { x: 0, y: 1.5, z: 0, yaw: 0 };
-    this.occluded = () => false;                             // (from, to) => bool, set by the game
+    /** (ear, at) => { d, x, z, wall, floors, dl }: the way a sound takes through the house (ui/floors.js route), set by the game. */
+    this.route = (ear, at) => ({ d: Math.hypot(at.x - ear.x, at.y - ear.y, at.z - ear.z), x: at.x, z: at.z, wall: false, floors: 0, dl: 0 });
     this.beat = new Beat();
     this.ducked = false;                                     // the narrator is talking
   }
@@ -83,17 +84,17 @@ export class AudioEngine {
     return this.ends.length < this.maxSources * (level > 0.5 ? 1.6 : level > 0.15 ? 1 : 0.6);
   }
 
-  /** Play a recipe. With at:{x,y,z} it is positional: full level up to `ref` metres, silent at `range`. */
-  play(name, { at, gain = 1, range = 22, ref = REF, delay = 0, ...opts } = {}) {
+  /** Play a recipe. With at:{x,y,z} it is positional: full level up to `ref` metres, silent at `range`. way = what route() said about it,
+      through = how much of its level one floor in between lets pass. */
+  play(name, { at, gain = 1, range = 22, ref = REF, delay = 0, way = null, through = 0.6, ...opts } = {}) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     let level = gain, place = null;
     if (at) {
-      const dx = at.x - this.ear.x, dz = at.z - this.ear.z, dist = Math.hypot(dx, dz, (at.y ?? 1) - this.ear.y);
-      if (dist > range) return;
-      const fade = (ref / Math.max(ref, dist)) * (1 - dist / range) ** 0.6, muffled = dist > 1.2 && this.occluded(this.ear, { x: at.x, y: at.y ?? 1, z: at.z });
-      level = gain * fade * (muffled ? 0.7 : 1);
-      const side = dist < 0.3 ? 0 : (dx * Math.cos(this.ear.yaw) - dz * Math.sin(this.ear.yaw)) / dist;
-      place = { frequency: muffled ? 750 : clamp(16000 - dist * 420, 3000, 16000), pan: clamp(side * 0.85, -1, 1) };
+      const from = { x: at.x, y: at.y ?? this.ear.y, z: at.z }, { d, x, z, wall, floors } = way ?? this.route(this.ear, from);
+      if (d > range) return;
+      const dx = x - this.ear.x, dz = z - this.ear.z, flat = Math.hypot(dx, dz), side = flat < 0.3 ? 0 : (dx * Math.cos(this.ear.yaw) - dz * Math.sin(this.ear.yaw)) / Math.max(flat, d);
+      level = gain * (ref / Math.max(ref, d)) * (1 - d / range) ** 0.6 * (floors ? through ** floors : wall ? 0.7 : 1);
+      place = { frequency: floors ? (floors > 1 ? 200 : 380) : wall ? 750 : clamp(16000 - d * 420, 3000, 16000), pan: clamp(side * (floors ? 0.42 : 0.85), -1, 1) };
     }
     if (!this.hasRoom(level)) return;
     const t = this.ctx.currentTime + 0.005 + Math.max(0, delay), out = new GainNode(this.ctx, { gain: level });
@@ -160,7 +161,7 @@ export class AudioEngine {
   }
 }
 
-const STEP_TONE = { [FLOOR.GRASS]: [1100, 0.5, 0.09], [FLOOR.PATH]: [2100, 0.7, 0.06], [FLOOR.PATIO]: [1700, 0.7, 0.05], [FLOOR.WATER]: [700, 1.1, 0.2], [FLOOR.WOOD]: [420, 1, 0.07], [FLOOR.TILE]: [2600, 0.6, 0.035], [FLOOR.CARPET]: [300, 0.7, 0.07], [FLOOR.CONCRETE]: [1500, 0.6, 0.04] };
+const STEP_TONE = { [FLOOR.GRASS]: [1100, 0.5, 0.09], [FLOOR.PATH]: [2100, 0.7, 0.06], [FLOOR.PATIO]: [1700, 0.7, 0.05], [FLOOR.WATER]: [700, 1.1, 0.2], [FLOOR.WOOD]: [420, 1, 0.07], [FLOOR.TILE]: [2600, 0.6, 0.035], [FLOOR.CARPET]: [300, 0.7, 0.07], [FLOOR.CONCRETE]: [1500, 0.6, 0.04], [FLOOR.DECK]: [520, 1.1, 0.06], [FLOOR.GRAVEL]: [2300, 0.5, 0.08] };
 // hollow log: inharmonic partials that die quickly over a longer round body
 const TUNG = [[1, 1, 0.34], [2.42, 0.42, 0.13], [4.05, 0.2, 0.06]];
 
@@ -187,10 +188,10 @@ const RECIPES = {
     RECIPES.tung(a, out, t, { pitch: 1.5, level: 1 });
     a.tone(out, t + 0.12, { type: 'triangle', f: 760, f2: 250, dur: 0.4, gain: 0.25, attack: 0.02 });   // comic falling "bonk"
   },
-  /** What the bat does to things. kind: wall | window | door | hedge | prop | roof. */
+  /** What the bat does to things. kind: wall | slab | window | door | hedge | prop | rail. */
   smash(a, out, t, { kind = 'prop' }) {
     if (kind === 'hedge') return RECIPES.rustle(a, out, t);
-    const stone = kind === 'wall' || kind === 'roof';
+    const stone = kind === 'wall' || kind === 'roof' || kind === 'slab';
     a.tone(out, t, { f: stone ? 95 : 150, f2: stone ? 36 : 62, dur: stone ? 0.4 : 0.25, gain: 1 });
     a.hiss(out, t, { type: 'lowpass', f: stone ? 1500 : 3200, f2: 260, dur: stone ? 0.55 : 0.28, gain: 1 });
     for (let i = 0; i < 7; i++) {                              // pieces landing
@@ -252,10 +253,25 @@ const RECIPES = {
     const [f, q, dur] = STEP_TONE[floor] ?? STEP_TONE[0], jitter = 0.88 + Math.random() * 0.24;
     a.hiss(out, t, { f: f * jitter * (heavy ? 0.65 : 1), q, dur: dur * (heavy ? 1.5 : 1), gain: 1.4 });
     if (heavy) RECIPES.tung(a, out, t, { pitch: 0.42 * jitter, level: 0.8 });
-    else if (floor === FLOOR.WOOD) a.tone(out, t, { f: 170 * jitter, f2: 95, dur: 0.07, gain: 0.7 });
+    else if (floor === FLOOR.WOOD || floor === FLOOR.DECK) a.tone(out, t, { f: 170 * jitter, f2: 95, dur: 0.07, gain: 0.7 });
     if (floor === FLOOR.WATER) a.hiss(out, t + 0.04, { f: 900, f2: 2200, q: 2, dur: 0.2, gain: 0.9 });
   },
-  land(a, out, t) { a.tone(out, t, { f: 120, f2: 55, dur: 0.14, gain: 0.8 }); a.hiss(out, t, { f: 500, dur: 0.1, gain: 0.5 }); },
+  land(a, out, t, { heavy = false }) {
+    a.tone(out, t, { f: 120, f2: 55, dur: 0.14, gain: 0.8 }); a.hiss(out, t, { f: 500, dur: 0.1, gain: 0.5 });
+    if (heavy) { a.tone(out, t, { f: 82, f2: 34, dur: 0.38, gain: 1.1 }); a.hiss(out, t + 0.02, { type: 'lowpass', f: 1200, f2: 240, dur: 0.3, gain: 0.8 }); }
+  },
+  /** Somebody comes down a whole storey: a thud and the boards complaining about it. */
+  crash(a, out, t) {
+    RECIPES.land(a, out, t, { heavy: true });
+    for (let i = 0; i < 5; i++) a.hiss(out, t + 0.05 + i * 0.06 + Math.random() * 0.04, { f: 700 + Math.random() * 1100, q: 5, dur: 0.05, gain: 0.7 - i * 0.1 });
+  },
+  /** Sahur walks about upstairs: a dull thud in the ceiling, then one of four boards creaks. */
+  stepAbove(a, out, t) {
+    const creak = 300 + 62 * (Math.random() * 4 | 0), up = Math.random() < 0.5 ? 1.22 : 0.86, at = t + 0.09 + Math.random() * 0.05;
+    a.tone(out, t, { f: 74, f2: 42, dur: 0.24, gain: 1.3 });
+    a.hiss(out, t, { type: 'lowpass', f: 240, dur: 0.1, gain: 1.1 });
+    a.voice(out, at, [[0, creak, creak * 1.5, creak * 3.1, 0], [0.03, creak, creak * 1.5, creak * 3.1, 0.5], [0.13, creak * (1 + up) / 2, creak * 1.6, creak * 3, 0.22], [0.2, creak * up, creak * 1.4, creak * 2.8, 0]], { gain: 0.55 });
+  },
   jump(a, out, t) { a.tone(out, t, { type: 'triangle', f: 330, f2: 560, dur: 0.12, gain: 0.3, attack: 0.02 }); },
   door(a, out, t, { open = true }) {
     const f = open ? [140, 230] : [230, 120];

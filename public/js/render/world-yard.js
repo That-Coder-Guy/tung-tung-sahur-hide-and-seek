@@ -1,4 +1,5 @@
-// Everything outside: blended grass and path, grass tufts, pond, boundary fence with a gate, clipped hedges.
+// Everything outside: blended grass and path, grass tufts, pond, boundary fence with a gate, clipped hedges. All of it takes the ground floor's
+// slice of the level (storeys.js) and its survey.
 import * as THREE from '../../vendor/three.module.min.js';
 import { CELL, GRID, WORLD, FLOOR, STRUCT, FENCE_H, HEDGE_H, PROPS, rng } from '../shared/constants.js';
 import { LAYER } from './world-textures.js';
@@ -27,7 +28,7 @@ export function buildGround(level, survey) {
   const B = 4, M = N / B, plain = new Uint8Array(M * M).fill(1), at = (x, z) => A[x + z * (N + 1)];
   for (let i = 0; i < N * N; i++) {
     const x = i % N, z = (i / N) | 0;
-    if (survey.comp[i] >= 0 || floor[i] !== FLOOR.GRASS) for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) if (x + a >= 0 && z + b >= 0 && x + a < N && z + b < N) plain[Math.floor((x + a) / B) + Math.floor((z + b) / B) * M] = 0;
+    if (!survey.outdoor(i) || floor[i] !== FLOOR.GRASS) for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) if (x + a >= 0 && z + b >= 0 && x + a < N && z + b < N) plain[Math.floor((x + a) / B) + Math.floor((z + b) / B) * M] = 0;
   }
   for (let z = 0; z < M; z++) for (let x = 0; x < M; x++) if (plain[x + z * M]) {
     const ring = [], fine = (a, b) => x + a >= 0 && z + b >= 0 && x + a < M && z + b < M && !plain[x + a + (z + b) * M];
@@ -36,7 +37,7 @@ export function buildGround(level, survey) {
   }
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     const i = x + z * N;
-    if (survey.comp[i] >= 0 || floor[i] === FLOOR.PATIO || plain[Math.floor(x / B) + Math.floor(z / B) * M]) continue;
+    if (!survey.outdoor(i) || floor[i] === FLOOR.PATIO || floor[i] === FLOOR.DECK || plain[Math.floor(x / B) + Math.floor(z / B) * M]) continue;
     g.tri(at(x, z), at(x, z + 1), at(x + 1, z + 1)); g.tri(at(x, z), at(x + 1, z + 1), at(x + 1, z));
   }
   // meadow beyond the fence, fading into the fog
@@ -55,7 +56,7 @@ const PLOT = 20;                 // cells per side of one culled chunk of grass
  * Returns { meshes, update(cameraPosition, detail) }.
  */
 export function buildGrass(level, survey, material, quality, rnd) {
-  const { struct, floor } = level, high = quality === 'high', plots = new Map(), perCell = high ? 1.6 : 0.75, reach = high ? 34 : 24, block = new Uint8Array(N * N);
+  const { struct, floor } = level, high = quality === 'high', plots = new Map(), perCell = high ? 1.6 : 0.38, reach = high ? 34 : 24, block = new Uint8Array(N * N);
   for (const p of level.props) {
     const k = PROPS[p.type], half = (k.trunk ?? Math.max(k.w, k.d)) / 2;
     if (p.type === 'bush' || p.type === 'flowers') continue;
@@ -64,7 +65,7 @@ export function buildGrass(level, survey, material, quality, rnd) {
       if (Math.abs((x + 0.5) * CELL - p.x) < (k.trunk ?? w) / 2 && Math.abs((z + 0.5) * CELL - p.z) < (k.trunk ?? d) / 2) block[x + z * N] = 1;
     }
   }
-  const open = (x, z) => x >= 0 && z >= 0 && x < N && z < N && struct[x + z * N] === S.OPEN && survey.comp[x + z * N] < 0 && floor[x + z * N] === FLOOR.GRASS;
+  const open = (x, z) => x >= 0 && z >= 0 && x < N && z < N && struct[x + z * N] === S.OPEN && survey.outdoor(x + z * N) && floor[x + z * N] === FLOOR.GRASS;
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!open(x, z) || block[x + z * N] || level.doors.some(d => d.exterior && Math.hypot((x + 0.5) * CELL - d.x, (z + 0.5) * CELL - d.z) < 1.1)) continue;
     const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => !open(x + a, z + b)).length;
@@ -173,7 +174,7 @@ export function buildFence(g, level, rnd) {
         let len = 1;
         while ((along + len) % run && next(along + len)) len++;
         const flip = (dir === 'x') === (s > 0) ? 1 : -1;
-        g.paint(post, LAYER.GRAIN); if (first) for (const y of [0.42, 1.45]) g.box(flip * (len - 1) * CELL / 2, y, 0.06, len * CELL, 0.1, 0.045, 0, open ? '' : 'f');
+        g.paint(post, LAYER.GRAIN); if (first) for (const y of [0.42, 1.45]) g.box(flip * (len - 1) * CELL / 2, y, 0.06, len * CELL, 0.1, 0.045, 0, open ? '' : g.simple ? 'fblr' : 'f');
       });
     }
   }
@@ -208,36 +209,38 @@ function mailbox(g, x, y, z) {
 const LO = rgb('#2c5236'), HI = rgb('#79a852'), shade = f => LO.map((c, k) => c + (HI[k] - c) * f);
 const bump = (x, y, z) => Math.sin(x * 5.1 + y * 3.3) * 0.5 + Math.sin(z * 4.7 - y * 4.1 + x) * 0.5;
 function place(x, y, z, nx, ny, nz) {             // soften the rim, wobble the faces
-  const k = bump(x, y, z) * 0.05 - (y > HEDGE_H - 0.01 && !ny ? 0.07 : 0) + 0.02;
-  return [x + nx * k, y + ny * k, z + nz * k];
+  const wave = bump(x, y, z) * 0.05 + 0.02, rim = y > HEDGE_H - 0.01 && !ny, k = wave - (rim ? 0.07 : 0);
+  return [x + nx * k, y + (rim ? wave : ny * k), z + nz * k];          // the upper edge of a side is as high as the top above it
 }
-function patch(g, o, u, v, n, nu, nv) {
+/** ends = which way else the first and the last column of points move: the face round the corner moves its own there the same way, so that no slit opens. */
+function patch(g, o, u, v, n, nu, nv, ends = null) {
   const ids = [];
   for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
-    const p = [0, 1, 2].map(k => o[k] + u[k] * i / nu + v[k] * j / nv), q = place(...p, ...n), b = bump(q[1] * 2, q[0], q[2]) * 0.35;
+    const p = [0, 1, 2].map(k => o[k] + u[k] * i / nu + v[k] * j / nv), q = place(...p, ...n), m = ends && (i === 0 ? ends[0] : i === nu ? ends[1] : null); if (m) { const w = place(...p, ...m); q[0] += w[0] - p[0]; q[2] += w[2] - p[2]; } const b = bump(q[1] * 2, q[0], q[2]) * 0.35;
     g.paint(shade(Math.max(0, p[1] / HEDGE_H) ** 1.5 * 0.7 + (n[1] ? 0.3 : 0)), LAYER.LEAVES);
     ids.push(g.vert(...q, n[0] + b * n[2], n[1] + 0.25 + b * 0.5, n[2] + b * n[0], n[0] ? p[2] : p[0], n[1] ? p[2] : p[1]));
   }
   for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) { const a = ids[j * (nu + 1) + i], b = ids[j * (nu + 1) + i + 1], c = ids[(j + 1) * (nu + 1) + i], d = ids[(j + 1) * (nu + 1) + i + 1]; g.tri(a, b, d); g.tri(a, d, c); }
 }
 /** Side face of hedge cell (x, z) towards (dx, dz), with loose leaves. */
-export function hedgeSide(g, x, z, dx, dz, rnd) {
+export function hedgeSide(g, x, z, dx, dz, rnd, is = null) {
   const X = x * CELL, Z = z * CELL, C = CELL, H = HEDGE_H;
   const [o, u] = dx > 0 ? [[X + C, 0, Z + C], [0, 0, -C]] : dx < 0 ? [[X, 0, Z], [0, 0, C]] : dz > 0 ? [[X, 0, Z + C], [C, 0, 0]] : [[X + C, 0, Z], [-C, 0, 0]];
-  patch(g, o, u, [0, H, 0], [dx, 0, dz], g.simple ? 1 : 2, g.simple ? 3 : 5);
-  for (let k = 0; k < (g.simple ? 3 : 5); k++) {
+  const tx = Math.sign(u[0]), tz = Math.sign(u[2]), round = s => (!is(x + tx * s, z + tz * s) ? [tx * s, 0, tz * s] : is(x + tx * s + dx, z + tz * s + dz) ? [-tx * s, 0, -tz * s] : null);
+  patch(g, o, u, [0, H, 0], [dx, 0, dz], g.simple ? 1 : 2, g.simple ? 2 : 5, is && [round(-1), round(1)]);
+  for (let k = 0; k < (g.simple ? 1 : 5); k++) {
     const t = rnd(), y = 0.15 + rnd() * (H - 0.15), p = place(o[0] + u[0] * t, y, o[2] + u[2] * t, dx, 0, dz);
     g.paint(shade(y / H * 0.8 + rnd() * 0.3), LAYER.FLAT, 0.02); g.leaf(...p, dx, 0.4, dz, 0.11 + rnd() * 0.06, rnd);
   }
 }
-export function buildHedges(g, level, damage, rnd) {
+export function buildHedges(g, level, tags, rnd) {
   const is = (x, z) => x >= 0 && z >= 0 && x < N && z < N && level.struct[x + z * N] === S.HEDGE;
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!is(x, z)) continue;
-    g.tag = damage.tag(damage.at[x + z * N]);
+    g.tag = tags.tag(tags.at[x + z * N]);
     patch(g, [x * CELL, HEDGE_H, (z + 1) * CELL], [CELL, 0, 0], [0, 0, -CELL], [0, 1, 0], g.simple ? 1 : 2, g.simple ? 1 : 2);
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!is(x + dx, z + dz)) hedgeSide(g, x, z, dx, dz, rnd);
-    for (let k = 0; k < (g.simple ? 2 : 4); k++) { g.paint(HI.map(c => c * (0.8 + rnd() * 0.4)), LAYER.FLAT, 0.025); g.leaf((x + rnd()) * CELL, HEDGE_H - 0.01, (z + rnd()) * CELL, rnd() - 0.5, 1, rnd() - 0.5, 0.11 + rnd() * 0.06, rnd); }
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!is(x + dx, z + dz)) hedgeSide(g, x, z, dx, dz, rnd, is);
+    for (let k = 0; k < (g.simple ? 1 : 4); k++) { g.paint(HI.map(c => c * (0.8 + rnd() * 0.4)), LAYER.FLAT, 0.025); g.leaf((x + rnd()) * CELL, HEDGE_H - 0.01, (z + rnd()) * CELL, rnd() - 0.5, 1, rnd() - 0.5, 0.11 + rnd() * 0.06, rnd); }
   }
   g.tag = 0;
 }

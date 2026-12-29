@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { Sim, moveMods } from '../public/js/shared/sim.js';
 import { encodeSnapshot, decodeSnapshot, encodeClient, decodeClient, SNAPSHOT_MAX_BYTES, CLIENT_MAX_BYTES, MAX_ACTIONS } from '../public/js/shared/protocol.js';
-import { createActor, stepActor, makeWorld, overlaps } from '../public/js/shared/physics.js';
+import { createActor, stepActor, makeWorld, overlaps, applyChange } from '../public/js/shared/physics.js';
 import { BotBrain } from '../public/js/shared/bots.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { WORLD, ROLE, SLAM, BOARD, rng } from '../public/js/shared/constants.js';
@@ -38,9 +38,9 @@ class Referee {
     }
     this.eventId = sim.eventId;
     const active = sim.phase === 'hiding' || sim.phase === 'seeking', taken = new Set();
-    if (this.round !== `${sim.seed}/${sim.phase === 'lobby'}`) { this.round = `${sim.seed}/${sim.phase === 'lobby'}`; this.damage = new Uint8Array(sim.pieces.length); }
-    assert.ok(sim.world.damage.every((d, i) => d >= this.damage[i]), 'nothing repairs itself');
-    this.damage = sim.world.damage.slice();
+    if (this.round !== `${sim.seed}/${sim.phase === 'lobby'}`) { this.round = `${sim.seed}/${sim.phase === 'lobby'}`; this.impacts = 0; }
+    assert.ok(sim.world.ruin.log.length >= this.impacts, 'nothing repairs itself');
+    this.impacts = sim.world.ruin.log.length;
     assert.ok(sim.openings.every(o => sim.world.boards[o.index] <= BOARD.hp && (!sim.world.boards[o.index] || o.door < 0 || !sim.world.doors[o.door] || sim.isBroken(o.piece))), 'doors are shut behind boards');
     if (active) {
       const seekers = sim.players.filter(p => p.role === 'seeker');
@@ -49,7 +49,7 @@ class Referee {
     }
     for (const p of sim.players) {
       assert.ok([p.x, p.y, p.z, p.yaw, p.pitch].every(Number.isFinite), `${p.id} has a position`);
-      assert.ok(p.x > 0 && p.z > 0 && p.x < WORLD && p.z < WORLD && p.y > -0.1 && p.y < 4, `${p.id} is on the map: ${p.x} ${p.y} ${p.z}`);
+      assert.ok(p.x > 0 && p.z > 0 && p.x < WORLD && p.z < WORLD && p.y > -0.1 && p.y < 10, `${p.id} is on the map: ${p.x} ${p.y} ${p.z}`);
       assert.ok(p.planks >= 0 && p.planks <= BOARD.perRound && (p.boardOp < 0 || (active && p.role === 'hider' && p.status === 'alive' && p.spot < 0)), `${p.id} may hammer`);
       assert.ok(p.breath >= 0 && p.breath <= 1 && p.score >= p.roundScore && Number.isInteger(p.score));
       if (p.spot >= 0) {
@@ -115,7 +115,7 @@ class RemotePlayer {
     const me = S.players.find(p => p.id === this.id), role = me.role === 'seeker' ? 'seeker' : 'hider';
     if (S.seed !== this.level?.seed) { this.level = getLevel(S.seed); this.world = makeWorld(this.level); }
     this.world.doors = S.doors;
-    this.world.damage.set(S.damage);
+    applyChange(this.world, this.world.ruin.sync(S.log));
     this.world.boards.set(S.boards);
     if (me.ep !== this.ep) {
       const old = this.S?.players.find(p => p.id === this.id);
@@ -173,7 +173,7 @@ test('a remote player on a 120 ms, 20 % loss link plays both roles without being
     if (sim.phase === 'seeking' && roles.length < sim.round) roles.push(sim.player('remote').role);
   }
   console.log(`remote: ${JSON.stringify(did)}, ${player.moves.toFixed(0)} m walked, ${player.corrections} corrections`);
-  assert.deepEqual(roles, ['seeker', 'hider']);
+  assert.deepEqual(roles, ['hider', 'seeker']);
   assert.equal(sim.phase, 'lobby');
   assert.ok(player.moves > 100 && did.swing > 0);
   assert.ok(player.corrections <= 3, `${player.corrections} corrections`);
@@ -189,7 +189,7 @@ test('a remote carpenter on the same bad link gets every barricade up once, with
   for (const p of sim.players) if (p.bot) sim.aux.get(p.id).brain.pickChore = () => null;
   // three doors one after the other, then the last one is pulled open again (and any other that blocks the way back)
   const stand = o => [-0.9, 0.9].map(d => (o.axis === 'x' ? { x: o.x, z: o.z + d } : { x: o.x + d, z: o.z })).find(p => level.roomId[Math.floor(p.x * 2) + Math.floor(p.z * 2) * 80] >= 0);
-  const jobs = sim.openings.filter(o => o.door >= 0 && stand(o)).filter((o, i) => i % 3 === 0).slice(0, 3).map(o => ({ ...stand(o), op: o.index, up: true })), up = [], off = [];
+  const jobs = sim.openings.filter(o => o.door >= 0 && o.storey === 0 && stand(o)).filter((o, i) => i % 3 === 0).slice(0, 3).map(o => ({ ...stand(o), op: o.index, up: true })), up = [], off = [];
   jobs.push({ ...jobs[2], up: false });
   const plan = jobs.map(j => j.op);
   player.brain.hide = function () {
@@ -224,7 +224,7 @@ test('slams tear up the map mid-match: launched bots stay on it, a launched remo
     const me = sim.player('remote'), s = sim.seeker;
     if (sim.phase === 'seeking' && sim.t - charged > 8000 && !sim.slam && !sim.aux.get(s.id).swing && !sim.call) {
       charged = sim.t;
-      if (me.status === 'alive' && me.spot < 0) sim.place(s, me.x, 0, me.z);
+      if (me.status === 'alive' && me.spot < 0) sim.place(s, me.x, me.y, me.z);
       s.ult = 1;
       sim.act(s, [0, 'slam']);
     }
@@ -233,8 +233,9 @@ test('slams tear up the map mid-match: launched bots stay on it, a launched remo
     launched += me.stunUntil > was;
     player.frame(STEP);
   }
-  const share = [...sim.world.damage].filter(d => d === 2).length / sim.pieces.length;
-  console.log(`slams: ${JSON.stringify(ref.kinds)}, ${Math.round(share * 100)} % of the map destroyed, remote launched ${launched} times, ${player.corrections} corrections, snapshot <= ${ref.maxBytes} B`);
+  const { ruin } = sim.world, share = sim.pieces.filter(p => ruin.isGone(p.id) || ruin.ver[p.id]).length / sim.pieces.length;
+  assert.equal(player.world.ruin.checksum(), ruin.checksum(), 'the same ruin on both sides');
+  console.log(`slams: ${JSON.stringify(ref.kinds)}, ${Math.round(share * 100)} % of all pieces hit, remote launched ${launched} times, ${player.corrections} corrections, snapshot <= ${ref.maxBytes} B`);
   assert.ok(ref.kinds.impact >= 5 && ref.kinds.knock > 0 && launched > 0 && share > 0.2);
   assert.ok(player.corrections <= launched, `${player.corrections} corrections`);
 });

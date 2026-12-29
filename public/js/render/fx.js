@@ -1,7 +1,7 @@
 // Effects: pooled billboards and tumbling chips (one draw call each), ground pings with beams, call waves,
 // comic text, reveal markers, the alarm-clock decoy and the ground slam. Everything is preallocated; nothing is created per hit
 // except the first use of a given piece of text.
-import { CALL, SLAM, clamp } from '../shared/constants.js';
+import { CALL, SLAM, WORLD, STOREY_H, SLAB_H, GRID, MAX_STOREYS, storeyAt, clamp } from '../shared/constants.js';
 import { applyLightGrid } from './lighting.js';
 import { TAU, clamp01, mix, smooth, easeOut, hashString, bake, canvas, canvasTexture } from './anim.js';
 
@@ -39,30 +39,40 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
+// Rings, waves and scars lie on a floor and end where it ends: uFloor has one layer per storey, 1 where there is something to stand on.
+const ON_FLOOR = `
+precision mediump sampler2DArray;
+uniform sampler2DArray uFloor; varying highp vec3 vOn;
+bool offFloor() { return vOn.z > 0.5 && texture(uFloor, vec3(vOn.xy, floor(vOn.z + 0.5))).r < 0.5; }`;
+const onFloor = (x, y, z) => `vOn = vec3(${x} * ${(1 / WORLD).toFixed(5)}, ${z} * ${(1 / WORLD).toFixed(5)}, floor((${y} + 0.35) / ${STOREY_H.toFixed(1)}));`;
+
 // Pings: a flat ring on the floor and an upright beam share the same per-instance data.
 const PING_VERT = `
-attribute vec4 iSpot; attribute vec4 iTint;                          // iSpot = x, z, radius, age 0..1
-varying vec2 vUv; varying vec4 vTint; varying float vAge;
+attribute vec4 iSpot; attribute vec4 iTint; attribute vec2 iBase;    // iSpot = x, z, radius, age 0..1; iBase = height of the floor, height of the beam
+varying vec2 vUv; varying vec4 vTint; varying float vAge; varying highp vec3 vOn;
 void main() {
   vUv = uv * 2.0 - 1.0; vTint = iTint; vAge = iSpot.w;
 #ifdef BEAM
-  vec3 centre = vec3(iSpot.x, 0.0, iSpot.y), side = normalize(cross(vec3(0.0, 1.0, 0.0), cameraPosition - centre));
+  vec3 centre = vec3(iSpot.x, iBase.x, iSpot.y), side = normalize(cross(vec3(0.0, 1.0, 0.0), cameraPosition - centre));
   float far = clamp(distance(cameraPosition, centre) / 14.0, 1.0, 2.6);        // stays readable from across the yard
-  vec3 p = centre + side * position.x * 0.8 * far + vec3(0.0, uv.y * 7.0, 0.0);
+  vec3 p = centre + side * position.x * 0.8 * far + vec3(0.0, uv.y * iBase.y, 0.0);
 #else
-  vec3 p = vec3(iSpot.x + position.x * 2.0 * iSpot.z, 0.05, iSpot.y - position.y * 2.0 * iSpot.z);
+  vec3 p = vec3(iSpot.x + position.x * 2.0 * iSpot.z, iBase.x + 0.05, iSpot.y - position.y * 2.0 * iSpot.z);
+  ${onFloor('p.x', 'iBase.x', 'p.z')}
 #endif
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
 }`;
 const PING_FRAG = `
 precision mediump float;
 varying vec2 vUv; varying vec4 vTint; varying float vAge;
+${ON_FLOOR}
 void main() {
   float a, fade = 1.0 - smoothstep(0.55, 1.0, vAge);
 #ifdef BEAM
   float up = vUv.y * 0.5 + 0.5, x = abs(vUv.x);
   a = (exp(-x * x * 9.0) * 0.45 + exp(-x * x * 160.0)) * pow(1.0 - up, 1.6) * smoothstep(0.0, 0.12, vAge) * fade;
 #else
+  if (offFloor()) discard;
   float r = length(vUv), grow = 1.0 - pow(1.0 - vAge, 2.5);
   float ring = 0.0;
   for (int i = 0; i < 3; i++) {
@@ -77,12 +87,14 @@ void main() {
 }`;
 
 const WAVE_VERT = `
-varying vec2 vUv;
-void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+varying vec2 vUv; varying highp vec3 vOn; uniform float uBase;
+void main() { vUv = uv; vec4 p = modelMatrix * vec4(position, 1.0); ${onFloor('p.x', 'uBase', 'p.z')} gl_Position = projectionMatrix * viewMatrix * p; }`;
 const WAVE_FRAG = `
 precision mediump float;
 uniform float uAge; uniform vec3 uColor; varying vec2 vUv;
+${ON_FLOOR}
 void main() {
+  if (offFloor()) discard;
   float bands = 0.65 + 0.35 * sin(vUv.x * 6.2831853 * 24.0);
   float a = pow(1.0 - vUv.y, 2.0) * bands * 0.6 * (1.0 - smoothstep(0.35, 1.0, uAge));
   gl_FragColor = vec4(uColor, a);
@@ -99,12 +111,14 @@ highp float noise(highp vec2 p) {
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }`;
 const GROUND_VERT = `
-varying vec2 vP; uniform float uReach;
-void main() { vP = position.xy * 2.0 * uReach; gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); }`;
+varying vec2 vP; varying highp vec3 vOn; uniform float uReach, uBase;
+void main() { vP = position.xy * 2.0 * uReach; vec4 p = modelMatrix * vec4(vP.x, 0.0, -vP.y, 1.0); ${onFloor('p.x', 'uBase', 'p.z')} gl_Position = projectionMatrix * viewMatrix * p; }`;
 const GROUND_FRAG = `
-uniform float uAge, uFront, uRing, uScar; uniform sampler2D uMap; varying vec2 vP;   // uMap: r = cracks, g = their glow, b = loose soil
+uniform float uAge, uFront, uRing, uScar, uSoil; uniform sampler2D uMap; varying vec2 vP;   // uMap: r = cracks, g = their glow, b = loose soil
+${ON_FLOOR}
 ${SLAM_NOISE}
 void main() {
+  if (offFloor()) discard;
   float r = length(vP), d = uFront - r, soft = fwidth(r);
 #ifdef LEAN
   float n = 0.6;
@@ -114,8 +128,8 @@ void main() {
   vec3 light = vec3(0.0); float cover = 0.0;
   if (r < ${SCAR_R.toFixed(1)}) {
     vec3 map = texture2D(uMap, vP / ${(SCAR_R * 2).toFixed(1)} + 0.5).rgb * smoothstep(0.0, 0.5, d) * uScar;
-    cover = max(map.r * 0.9, map.b * 0.72);
-    light += mix(vec3(0.075, 0.055, 0.045), vec3(0.012, 0.008, 0.01), map.r) * cover;                       // paint, premultiplied
+    cover = max(map.r * 0.9, map.b * uSoil);
+    light += mix(vec3(0.095, 0.065, 0.045), vec3(0.05, 0.022, 0.012), map.r) * cover;                       // paint, premultiplied
     light += vec3(1.0, 0.27, 0.05) * map.g * (1.6 * exp(-uAge * 0.9) + 0.25 * exp(-uAge * 0.3));             // embers in the cracks
   }
   light += vec3(1.0, 0.75, 0.42) * exp(-uAge * 8.0) * exp(-r * r * 0.12) * 1.5;                             // the flash
@@ -130,20 +144,24 @@ void main() {
 }`;
 const FRONT_VERT = `
 attribute vec3 iLayer;                                               // metres behind the front, height, 0 = glowing lip / 1 = dust
-uniform float uFront; varying vec2 vUv; varying float vDust, vR;
+uniform float uFront, uBase; varying vec2 vUv; varying float vDust, vR; varying highp vec3 vOn;
 ${SLAM_NOISE}
 void main() {
   float r = max(0.02, uFront - iLayer.x), rise = min(1.0, uFront * 0.6), bump = noise(position.xz * (3.0 + iLayer.x * 5.0) + uFront * 0.7);
   vUv = uv; vDust = iLayer.z; vR = r;
   float y = position.y * iLayer.y * rise * mix(1.0, 0.45 + 1.1 * bump, iLayer.z);
   r += position.y * 0.22 * iLayer.z * (bump - 0.7);
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position.x * r, y, position.z * r, 1.0);
+  vec4 p = modelMatrix * vec4(position.x * r, y, position.z * r, 1.0);
+  ${onFloor('p.x', 'uBase', 'p.z')}
+  gl_Position = projectionMatrix * viewMatrix * p;
 }`;
 const FRONT_FRAG = `
 precision mediump float;
 uniform float uRing; uniform highp float uAge; varying highp vec2 vUv; varying float vDust, vR;
+${ON_FLOOR}
 ${SLAM_NOISE}
 void main() {
+  if (offFloor()) discard;
   float up = vUv.y, a; vec3 color;
   if (vDust < 0.5) { a = pow(1.0 - up, 0.8) * (0.8 + 0.2 * sin(vUv.x * 471.0)); color = mix(vec3(1.0, 0.3, 0.04), vec3(1.0, 0.93, 0.66), pow(1.0 - up, 2.0)); }
   else {
@@ -175,16 +193,16 @@ function paintScar(N) {
   const cracks = [];                                                                      // [{ points: [[x, y, width]] }]
   const grow = (x, y, a, width, left) => {
     const points = [[x, y, width]];
-    while (left > 0 && width > 0.008) {
+    while (left > 0 && width > 0.006) {
       const step = rand(0.12, 0.34);
-      a += rand(-0.6, 0.6); x += Math.cos(a) * step; y += Math.sin(a) * step; left -= step; width *= rand(0.86, 0.97);
+      a += rand(-0.34, 0.34); x += Math.cos(a) * step; y += Math.sin(a) * step; left -= step; width *= rand(0.86, 0.97);
       points.push([x, y, width]);
-      if (Math.random() < 0.24 && left > 0.6) grow(x, y, a + (Math.random() < 0.5 ? -1 : 1) * rand(0.5, 1.1), width * 0.65, left * rand(0.3, 0.6));
+      if (Math.random() < 0.2 && left > 0.6) grow(x, y, a + (Math.random() < 0.5 ? -1 : 1) * rand(0.7, 1.25), width * 0.6, left * rand(0.2, 0.45));
       a = mix(a, Math.atan2(y, x), 0.35);                                                 // always tending outwards
     }
     cracks.push(points);
   };
-  for (let i = 0; i < 13; i++) { const a = (i + rand(-0.3, 0.3)) / 13 * TAU; grow(Math.cos(a) * 0.12, Math.sin(a) * 0.12, a, rand(0.08, 0.15), rand(2.6, 4.7)); }
+  for (let i = 0; i < 13; i++) { const a = (i + rand(-0.3, 0.3)) / 13 * TAU; grow(Math.cos(a) * 0.12, Math.sin(a) * 0.12, a, rand(0.02, 0.045), rand(1.8, 4.2)); }
   const stroke = (color, wide, extra) => {
     ctx.strokeStyle = color;
     for (const points of cracks) for (let i = 1; i < points.length; i++) {
@@ -268,6 +286,11 @@ export function createFx(THREE, scene, opts = {}) {
   const trash = [], keep = x => (trash.push(x), x);
   const lit = material => (opts.patchMaterial ? opts.patchMaterial(material) : opts.lightGrid && applyLightGrid(material, opts.lightGrid), keep(material));
   const tint = new THREE.Color();
+  const mask = keep(new THREE.DataArrayTexture(new Uint8Array(GRID * GRID * MAX_STOREYS).fill(255), GRID, GRID, MAX_STOREYS));
+  mask.format = THREE.RedFormat; mask.magFilter = mask.minFilter = THREE.NearestFilter; mask.unpackAlignment = 1; mask.needsUpdate = true;
+  const uFloor = { value: mask };
+  /** Is there a floor under (x, z) on storey k? */
+  const floorAt = (x, z, k) => k <= 0 || (x > 0 && z > 0 && x < WORLD && z < WORLD && mask.image.data[Math.floor(x / WORLD * GRID) + Math.floor(z / WORLD * GRID) * GRID + k * GRID * GRID] > 127);
 
   /** A quad drawn `max` times from per-instance attributes { name: itemSize }. */
   function instancedQuad(max, attributes, material, order) {
@@ -292,7 +315,7 @@ export function createFx(THREE, scene, opts = {}) {
   const sprite = p => {
     if (sprites.length >= MAX_SPRITES) sprites.shift();
     tint.set(p.color);
-    sprites.push({ vx: 0, vy: 0, vz: 0, grow: 0, alpha: 1, shape: PUFF, gravity: 0, drag: 0, spin: 0, stretch: 1, angle: rand(0, TAU), ...p, age: 0, r: tint.r, g: tint.g, b: tint.b });
+    sprites.push({ vx: 0, vy: 0, vz: 0, grow: 0, alpha: 1, shape: PUFF, gravity: 0, drag: 0, spin: 0, stretch: 1, angle: rand(0, TAU), ...p, floor: p.gravity ? fx.ground(p.x, p.y, p.z) : 0, age: 0, r: tint.r, g: tint.g, b: tint.b });
   };
   function stepSprites(dt) {
     const { iPos, iLook, iTint } = spriteDraw.data;
@@ -302,7 +325,7 @@ export function createFx(THREE, scene, opts = {}) {
       const slow = Math.exp(-p.drag * dt), k = p.age / p.life;
       p.vx *= slow; p.vz *= slow; p.vy = p.vy * slow - p.gravity * dt;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.angle += p.spin * dt;
-      if (p.gravity && p.y < 0.02) { p.y = 0.02; p.vy *= -0.35; }
+      if (p.gravity && p.y < p.floor + 0.02) { p.y = p.floor + 0.02; p.vy *= -0.35; }
       iPos.setXYZ(n, p.x, p.y, p.z);
       iLook.setXYZW(n, p.size + p.grow * easeOut(k), p.angle, p.shape, p.stretch);
       iTint.setXYZW(n, p.r, p.g, p.b, p.alpha * (p.shape === PUFF ? 1 - k : 1 - smooth(0.6, 1, k)));
@@ -323,7 +346,7 @@ export function createFx(THREE, scene, opts = {}) {
     root.add(mesh);
     return { list, mesh, add(p) {
       if (list.length >= max) list.shift();
-      list.push({ flutter: 0, ax: rand(0, TAU), ay: rand(0, TAU), wx: rand(-14, 14), wy: rand(-10, 10), age: 0, ...p });
+      list.push({ flutter: 0, ax: rand(0, TAU), ay: rand(0, TAU), wx: rand(-14, 14), wy: rand(-10, 10), age: 0, ...p, floor: fx.ground(p.x, p.y, p.z) });
     } };
   }
   const chips = tumblers(new THREE.BoxGeometry(1, 1, 1), MAX_CHIPS), clods = tumblers(new THREE.DodecahedronGeometry(0.62), MAX_CLODS), chip = chips.add;
@@ -337,7 +360,8 @@ export function createFx(THREE, scene, opts = {}) {
         p.x += Math.sin(p.age * 6 + p.ax) * p.flutter * dt;
       } else p.vy -= 11 * dt;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
-      const floor = 0.015 + p.h * 0.3;
+      let floor = p.floor + 0.015 + p.h * 0.3;
+      if (p.y < floor && p.floor > 0 && p.vy < 0) { p.floor = fx.ground(p.x, p.floor + 0.1, p.z); floor = p.floor + 0.015 + p.h * 0.3; }     // over the edge: further down
       if (p.y < floor) { p.y = floor; p.vy = p.vy < -1 ? p.vy * -0.4 : 0; p.vx *= 0.55; p.vz *= 0.55; p.wx *= 0.4; p.wy *= 0.4; }
       p.ax += p.wx * dt; p.ay += p.wy * dt;
       const s = 1 - smooth(0.75, 1, p.age / p.life);
@@ -351,8 +375,8 @@ export function createFx(THREE, scene, opts = {}) {
   }
 
   // ---- pings: [ring, beam] for those seen through walls and those that are not ----
-  const pings = [], pingDraw = [true, false].map(through => ['RING', 'BEAM'].map(kind => instancedQuad(MAX_PINGS, { iSpot: 4, iTint: 4 }, new THREE.ShaderMaterial({
-    defines: { [kind]: 1 }, vertexShader: PING_VERT, fragmentShader: PING_FRAG, transparent: true, depthWrite: false, depthTest: !through,
+  const pings = [], pingDraw = [true, false].map(through => ['RING', 'BEAM'].map(kind => instancedQuad(MAX_PINGS, { iSpot: 4, iTint: 4, iBase: 2 }, new THREE.ShaderMaterial({
+    defines: { [kind]: 1 }, uniforms: { uFloor }, vertexShader: PING_VERT, fragmentShader: PING_FRAG, transparent: true, depthWrite: false, depthTest: !through,
     side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
   }), through ? 20 : 5)));
   function stepPings(dt) {
@@ -363,9 +387,10 @@ export function createFx(THREE, scene, opts = {}) {
       pings[n++] = p;
       const set = p.through ? 0 : 1;
       for (const kind of p.beam ? [0, 1] : [0]) {
-        const i = counts[set][kind]++, { iSpot, iTint } = pingDraw[set][kind].data;
+        const i = counts[set][kind]++, { iSpot, iTint, iBase } = pingDraw[set][kind].data;
         iSpot.setXYZW(i, p.x, p.z, p.radius, p.age / p.life);
         iTint.setXYZW(i, p.r, p.g, p.b, p.alpha);
+        iBase.setXY(i, p.y, p.tall);
       }
     }
     pings.length = n;
@@ -375,7 +400,7 @@ export function createFx(THREE, scene, opts = {}) {
   // ---- call waves: low translucent walls racing outwards ----
   const waveGeo = keep(new THREE.CylinderGeometry(1, 1, 1, 64, 1, true).translate(0, 0.5, 0));
   const waves = Array.from({ length: MAX_WAVES }, () => {
-    const material = keep(new THREE.ShaderMaterial({ uniforms: { uAge: { value: 1 }, uColor: { value: new THREE.Color('#ffb04a') } }, vertexShader: WAVE_VERT, fragmentShader: WAVE_FRAG,
+    const material = keep(new THREE.ShaderMaterial({ uniforms: { uFloor, uBase: { value: 0 }, uAge: { value: 1 }, uColor: { value: new THREE.Color('#ffb04a') } }, vertexShader: WAVE_VERT, fragmentShader: WAVE_FRAG,
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
     const mesh = new THREE.Mesh(waveGeo, material);
     mesh.visible = false; mesh.renderOrder = 4;
@@ -384,7 +409,7 @@ export function createFx(THREE, scene, opts = {}) {
   });
 
   // ---- the ground slam ----
-  const slamUniforms = { uAge: { value: 0 }, uFront: { value: 0 }, uRing: { value: 0 }, uScar: { value: 0 }, uReach: { value: SCAR_R }, uMap: { value: keep(canvasTexture(THREE, paintScar(rich ? 1024 : 512), false, rich ? 4 : 2)) } }, defines = rich ? {} : { LEAN: '' };
+  const slamUniforms = { uFloor, uBase: { value: 0 }, uAge: { value: 0 }, uFront: { value: 0 }, uRing: { value: 0 }, uScar: { value: 0 }, uSoil: { value: 0.72 }, uReach: { value: SCAR_R }, uMap: { value: keep(canvasTexture(THREE, paintScar(rich ? 1024 : 512), false, rich ? 4 : 2)) } }, defines = rich ? {} : { LEAN: '' };
   const ground = new THREE.Mesh(keep(new THREE.PlaneGeometry(1, 1)), keep(new THREE.ShaderMaterial({ defines, uniforms: slamUniforms, vertexShader: GROUND_VERT, fragmentShader: GROUND_FRAG,
     transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })));
   const LAYERS = rich ? [[1.3, 0.8, 1], [0.6, 1.1, 1], [0.15, 0.75, 1], [0, 0.34, 0]] : [[0.5, 1.05, 1], [0, 0.34, 0]],       // the lip is drawn last, so dust never hides it
@@ -395,37 +420,48 @@ export function createFx(THREE, scene, opts = {}) {
     frontGeo.setAttribute('iLayer', new THREE.InstancedBufferAttribute(new Float32Array(LAYERS.flat()), 3));
   }
   const dustWall = new THREE.Mesh(keep(frontGeo), keep(new THREE.ShaderMaterial({ defines, uniforms: slamUniforms, vertexShader: FRONT_VERT, fragmentShader: FRONT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide })));
-  ground.position.y = 0.04; ground.renderOrder = 2; dustWall.renderOrder = 4;
+  ground.renderOrder = 2; dustWall.renderOrder = 4;
   ground.frustumCulled = dustWall.frustumCulled = ground.visible = dustWall.visible = false;
   root.add(ground, dustWall);
   const EARTH = ['#a07a58', '#7d5f49', '#b98a5e', '#8c827b'], PLANK = ['#c98d4c', '#a56a34', '#8a5528', '#e8bd80'];
-  const slam = { x: 0, z: 0, t0: 0, thrown: 0, on: false };
+  const slam = { x: 0, y: 0, z: 0, t0: 0, thrown: 0, on: false, indoors: false };
+  let eye = null;                                // where the camera is
   let now = 0;                                   // the clock of the last update
   /** Earth, boards and dust kicked up where the front is now: `r` metres out, as it passes. */
   function kickUp(r) {
-    const count = Math.round((rich ? 3 : 1.5) + r * (rich ? 0.75 : 0.4)), start = rand(0, TAU);
+    const count = Math.round((rich ? 3 : 1.5) + r * (rich ? 0.75 : 0.4)), start = rand(0, TAU), k = storeyAt(slam.y), up = eye ? storeyAt(eye.y - 0.6) - k : 0;
+    if (up) {                                                                        // seen from another floor: grit falls from the ceiling below, dust hops out of the boards above
+      for (let i = 0; i < (r < 5 ? 4 : 2); i++) {
+        const a = rand(0, TAU), x = slam.x + Math.cos(a) * r, z = slam.z + Math.sin(a) * r;
+        if (up < 0 && floorAt(x, z, k)) fx.sift(x, slam.y - SLAB_H - 0.02, z, rich ? 4 : 2);
+        else if (up === 1 && r < SLAM.near && floorAt(x, z, k + 1)) fx.dust(x, slam.y + STOREY_H, z, 2);
+      }
+      return;
+    }
     for (let i = 0; i < count; i++) {
-      const a = start + (i + rand(-0.3, 0.3)) / count * TAU, c = Math.cos(a), s = Math.sin(a), x = slam.x + c * r, z = slam.z + s * r, out = rand(2, 4.6);
-      sprite({ x: x - c * 0.3, y: 0.18, z: z - s * 0.3, vx: c * out, vy: rand(0.3, 1.3), vz: s * out, life: rand(0.6, 1.15), size: rand(0.35, 0.6), grow: 1, color: i % 3 ? '#8d8176' : '#b98a62', alpha: 0.42, drag: 2.2, spin: rand(-1, 1) });
-      if (i % 3 === 0) clods.add({ x, y: 0.05, z, vx: c * out * 0.8, vy: rand(2.2, 4.6), vz: s * out * 0.8, w: rand(0.08, 0.2), h: rand(0.07, 0.15), d: rand(0.08, 0.18), life: rand(1.4, 2.6), color: EARTH[i % 4] });
-      if (i % 3 === 1) chip({ x, y: 0.05, z, vx: c * out * 0.7, vy: rand(2.4, 5), vz: s * out * 0.7, w: rand(0.05, 0.1), h: rand(0.2, 0.55), d: rand(0.018, 0.035), life: rand(1.3, 2.3), color: PLANK[i % 4] });
+      const a = start + (i + rand(-0.3, 0.3)) / count * TAU, c = Math.cos(a), s = Math.sin(a), x = slam.x + c * r, z = slam.z + s * r, out = rand(2, 4.6), y = slam.y;
+      if (!floorAt(x, z, k)) continue;
+      sprite({ x: x - c * 0.3, y: y + 0.18, z: z - s * 0.3, vx: c * out, vy: rand(0.3, 1.3), vz: s * out, life: rand(0.6, 1.15), size: rand(0.35, 0.6), grow: 1, color: i % 3 ? '#8d8176' : '#b98a62', alpha: 0.42, drag: 2.2, spin: rand(-1, 1) });
+      if (i % 3 === 0 && !slam.indoors) clods.add({ x, y: y + 0.05, z, vx: c * out * 0.8, vy: rand(2.2, 4.6), vz: s * out * 0.8, w: rand(0.08, 0.2), h: rand(0.07, 0.15), d: rand(0.08, 0.18), life: rand(1.4, 2.6), color: EARTH[i % 4] });
+      if (i % 3 === 1 || slam.indoors && i % 3 === 0) chip({ x, y: y + 0.05, z, vx: c * out * 0.7, vy: rand(2.4, 5), vz: s * out * 0.7, w: rand(0.05, 0.1), h: rand(0.2, 0.55), d: rand(0.018, 0.035), life: rand(1.3, 2.3), color: PLANK[i % 4] });
     }
   }
-  function burst(x, z) {
-    sprite({ x, y: 1.1, z, life: 0.15, size: 1.8, grow: 2.6, color: '#fff3cf', shape: STAR, alpha: 0.8, spin: 2 });
-    sprite({ x, y: 0.4, z, life: 0.3, size: 2.5, grow: 4, color: '#ff8a34', alpha: 0.6 });
+  function burst(x, y, z) {
+    sprite({ x, y: y + 1.1, z, life: 0.15, size: 1.8, grow: 2.6, color: '#fff3cf', shape: STAR, alpha: 0.8, spin: 2 });
+    sprite({ x, y: y + 0.4, z, life: 0.3, size: 2.5, grow: 4, color: '#ff8a34', alpha: 0.6 });
     for (let i = 0; i < 16; i++) {
       const a = i / 16 * TAU + rand(-0.15, 0.15), v = rand(5, 10), c = Math.cos(a), s = Math.sin(a);
-      sprite({ x: x + c * 0.4, y: 0.25, z: z + s * 0.4, vx: c * v, vy: rand(2, 6.5), vz: s * v, life: rand(0.4, 0.85), size: rand(0.12, 0.26), color: i % 2 ? '#ffd23f' : '#ffefb0', shape: i % 4 ? DROP : STAR, stretch: 1, drag: 1.8, gravity: 9, spin: rand(-9, 9) });
+      sprite({ x: x + c * 0.4, y: y + 0.25, z: z + s * 0.4, vx: c * v, vy: rand(2, 6.5), vz: s * v, life: rand(0.4, 0.85), size: rand(0.12, 0.26), color: i % 2 ? '#ffd23f' : '#ffefb0', shape: i % 4 ? DROP : STAR, stretch: 1, drag: 1.8, gravity: 9, spin: rand(-9, 9) });
     }
     for (let i = 0; i < (rich ? 14 : 8); i++) {                                     // a column of dust over the crater
       const a = rand(0, TAU), v = rand(0.4, 1.6);
-      sprite({ x: x + Math.cos(a) * 0.3, y: rand(0.1, 0.5), z: z + Math.sin(a) * 0.3, vx: Math.cos(a) * v, vy: rand(1.2, 4.2), vz: Math.sin(a) * v, life: rand(0.8, 1.5), size: rand(0.4, 0.7), grow: 1.4, color: i % 2 ? '#8d8176' : '#6f655e', alpha: 0.38, drag: 2.4 });
+      sprite({ x: x + Math.cos(a) * 0.3, y: y + rand(0.1, 0.5), z: z + Math.sin(a) * 0.3, vx: Math.cos(a) * v, vy: rand(1.2, 4.2), vz: Math.sin(a) * v, life: rand(0.8, 1.5), size: rand(0.4, 0.7), grow: 1.4, color: i % 2 ? '#8d8176' : '#6f655e', alpha: 0.38, drag: 2.4 });
     }
     for (let i = 0; i < 30; i++) {                                                   // the rim of the crater: slabs that stay as long as the scar
       const a = i / 30 * TAU + rand(-0.1, 0.1), r = rand(0.95, 1.5);
-      clods.add({ x: x + Math.cos(a) * r * 0.7, y: 0.1, z: z + Math.sin(a) * r * 0.7, vx: Math.cos(a) * r, vy: rand(1, 2.6), vz: Math.sin(a) * r, wx: rand(-5, 5), wy: rand(-5, 5),
-        w: rand(0.12, 0.34), h: rand(0.09, 0.2), d: rand(0.12, 0.3), life: SCAR_SECONDS - rand(0, 3), color: EARTH[i % 4] });
+      const slabs = { x: x + Math.cos(a) * r * 0.7, y: y + 0.1, z: z + Math.sin(a) * r * 0.7, vx: Math.cos(a) * r, vy: rand(1, 2.6), vz: Math.sin(a) * r, wx: rand(-5, 5), wy: rand(-5, 5), life: SCAR_SECONDS - rand(0, 3) };
+      if (slam.indoors) chip({ ...slabs, w: rand(0.05, 0.13), h: rand(0.16, 0.5), d: rand(0.015, 0.035), color: PLANK[i % 4] });         // boards inside, earth in the garden
+      else clods.add({ ...slabs, w: rand(0.12, 0.34), h: rand(0.09, 0.2), d: rand(0.12, 0.3), color: EARTH[i % 4] });
     }
   }
   function stepSlam(t) {
@@ -481,6 +517,16 @@ export function createFx(THREE, scene, opts = {}) {
   const later = [];                              // [{ in: seconds, run }]
 
   const fx = {
+    /** Height of the floor below a point; the game puts physics.floorUnder here. Asked once per particle. */
+    ground: () => 0,
+    /** The bytes of ui/floors.js floorMask: rings and scars end where the floor does. */
+    floors: uFloor,                  // for others who draw on the floor
+    setFloors(data) { mask.image.data.fill(0); mask.image.data.set(data.subarray(0, mask.image.data.length)); mask.needsUpdate = true; },
+    /** Grains and flakes that trickle from a ceiling at height y: somebody heavy is up there. */
+    sift(x, y, z, n = 4) {
+      for (let i = 0; i < n; i++) sprite({ x: x + rand(-0.35, 0.35), y: y - 0.02, z: z + rand(-0.35, 0.35), vx: rand(-0.08, 0.08), vy: rand(-0.5, 0), vz: rand(-0.08, 0.08), life: rand(0.8, 1.3), size: rand(0.014, 0.035), color: i % 3 ? '#e9dcc6' : '#cbb898', alpha: 0.9, shape: DROP, gravity: 5.5, drag: 0.6 });
+      sprite({ x, y: y - 0.1, z, vy: -0.25, life: 0.9, size: 0.22, grow: 0.4, color: '#d8ccb8', alpha: 0.24, drag: 1 });
+    },
     /** Big bat hit: chips, stars, flash and "TUNG!". */
     hit(x, y, z, word = 'TUNG!', far = 0) {
       sprite({ x, y, z, life: 0.16, size: 0.5, grow: 1.5, color: '#fff6d8', shape: STAR, alpha: 0.95, spin: 3 });
@@ -518,36 +564,37 @@ export function createFx(THREE, scene, opts = {}) {
         sprite({ x: x + rand(-0.06, 0.06), y: y + 0.06, z: z + rand(-0.06, 0.06), vx: Math.cos(a) * v, vy: rand(0.1, 0.45), vz: Math.sin(a) * v, life: rand(0.4, 0.75), size: rand(0.1, 0.16), grow: 0.2 + 0.1 * strength, color: '#a8a3a0', alpha: 0.34, drag: 2.5 });
       }
     },
-    /** Noise marker on the floor. through = also drawn over walls (what the seeker "hears"). */
-    ping(x, z, color = '#ffd23f', radius = 2.5, { beam = true, through = true, seconds = 1.5, alpha = 1 } = {}) {
+    /** Noise marker on the floor at height y. through = also drawn over walls (what the seeker "hears"), tall = height of the beam: indoors it must not pierce the ceiling. */
+    ping(x, y, z, color = '#ffd23f', radius = 2.5, { beam = true, through = true, seconds = 1.5, alpha = 1, tall = 7 } = {}) {
       if (pings.length >= MAX_PINGS) pings.shift();
       tint.set(color);
-      pings.push({ x, z, radius, beam, through, life: seconds, alpha, age: 0, r: tint.r, g: tint.g, b: tint.b });
+      pings.push({ x, y, z, tall, radius, beam, through, life: seconds, alpha, age: 0, r: tint.r, g: tint.g, b: tint.b });
     },
     /** The Sahur call: one wave per "tung", on the beats. beats/word can be overridden for a single plain wave. */
-    callWave(x, z, radius = CALL.radius, { beats = CALL.beats, word = 'TUNG!', y = 2.6 } = {}) {
+    callWave(x, y, z, radius = CALL.radius, { beats = CALL.beats, word = 'TUNG!', high = 2.1 } = {}) {
       for (let i = 0; i < beats; i++) later.push({ in: i * CALL.beatMs / 1000, run() {
         const wave = waves.reduce((a, b) => (!b.mesh.visible && a.mesh.visible ? b : b.mesh.visible === a.mesh.visible && b.age > a.age ? b : a));
         Object.assign(wave, { age: 0, life: 1.25, radius });
-        wave.mesh.position.set(x, 0, z); wave.mesh.visible = true;
-        fx.ping(x, z, '#ff9a3d', radius, { beam: false, through: false, seconds: 1.25, alpha: 0.45 });       // up to three at once must not bleach the ground
-        if (word) fx.text(x + rand(-0.45, 0.45), y + i * 0.12, z + rand(-0.45, 0.45), word, BEAT_COLORS[Math.min(i, 2)], 0.62 + i * 0.1, 0.7);
+        wave.mesh.position.set(x, y, z); wave.mesh.visible = true; wave.material.uniforms.uBase.value = y;
+        fx.ping(x, y, z, '#ff9a3d', radius, { beam: false, through: false, seconds: 1.25, alpha: 0.45 });       // up to three at once must not bleach the ground
+        if (word) fx.text(x + rand(-0.45, 0.45), y + high + i * 0.12, z + rand(-0.45, 0.45), word, BEAT_COLORS[Math.min(i, 2)], 0.62 + i * 0.1, 0.7);
       } });
     },
     /**
-     * Sahur's bat hits the ground at (x, z). t0 = time of the impact on the clock given to update(); the ring runs at
+     * Sahur's bat hits the ground at (x, y, z). t0 = time of the impact on the clock given to update(); the ring runs at
      * SLAM.speed from then on, whenever this is called, so it is always where the host's wave is. Calling it again for
      * the same slam only corrects the time, so it may be called on every frame; whoever joins late just gets the scar.
+     * indoors: on a floor, not on earth.
      */
-    slam(x, z, t0) {
-      if (slam.on && Math.hypot(x - slam.x, z - slam.z) < 0.2 && Math.abs(t0 - slam.t0) < 3000) { slam.t0 = t0; return; }
+    slam(x, y, z, t0, indoors = false) {
+      if (slam.on && Math.hypot(x - slam.x, y - slam.y, z - slam.z) < 0.2 && Math.abs(t0 - slam.t0) < 3000) { slam.t0 = t0; return; }
       const late = now - t0 > 500;
-      Object.assign(slam, { x, z, t0, thrown: late ? Infinity : 0, on: true });
-      ground.position.x = dustWall.position.x = x; ground.position.z = dustWall.position.z = z;
+      Object.assign(slam, { x, y, z, t0, thrown: late ? Infinity : 0, on: true, indoors }); slamUniforms.uSoil.value = indoors ? 0.3 : 0.72;
+      ground.position.set(x, y + 0.04, z); dustWall.position.set(x, y, z); slamUniforms.uBase.value = y;
       ground.rotation.y = rand(0, TAU);
       if (late) return;
-      burst(x, z);
-      fx.text(x, 2.3, z, SLAM_WORD, SLAM_COLOR, 1.35, 1.5, 5);
+      if (!eye || storeyAt(eye.y - 0.6) === storeyAt(y)) burst(x, y, z);
+      fx.text(x, y + 2.3, z, SLAM_WORD, SLAM_COLOR, 1.35, 0.9, 5);
     },
     /** A bush (or its dweller) shaking off leaves. */
     leaves(x, y, z, count = 14) {
@@ -556,12 +603,12 @@ export function createFx(THREE, scene, opts = {}) {
         chip({ x: x + Math.cos(a) * 0.3, y: y + rand(-0.2, 0.3), z: z + Math.sin(a) * 0.3, vx: Math.cos(a) * v, vy: rand(0.8, 2.6), vz: Math.sin(a) * v, w: rand(0.05, 0.09), h: 0.006, d: rand(0.03, 0.055), flutter: rand(0.2, 0.7), life: rand(1.3, 2.3), color: ['#4f8f3a', '#6fae45', '#37702f', '#93bf56'][i % 4] });
       }
     },
-    splash(x, z, strength = 1) {
+    splash(x, y, z, strength = 1) {
       for (let i = 0; i < 10 * strength; i++) {
         const a = rand(0, TAU), v = rand(0.4, 1.4);
-        sprite({ x: x + Math.cos(a) * 0.12, y: 0.06, z: z + Math.sin(a) * 0.12, vx: Math.cos(a) * v, vy: rand(1.2, 3), vz: Math.sin(a) * v, life: rand(0.35, 0.6), size: rand(0.03, 0.07), stretch: 1.4, angle: 0, color: '#cfeaff', alpha: 0.85, shape: DROP, gravity: 9 });
+        sprite({ x: x + Math.cos(a) * 0.12, y: y + 0.06, z: z + Math.sin(a) * 0.12, vx: Math.cos(a) * v, vy: rand(1.2, 3), vz: Math.sin(a) * v, life: rand(0.35, 0.6), size: rand(0.03, 0.07), stretch: 1.4, angle: 0, color: '#cfeaff', alpha: 0.85, shape: DROP, gravity: 9 });
       }
-      fx.ping(x, z, '#8fd0ff', 0.75, { beam: false, through: false, seconds: 0.8, alpha: 0.55 });
+      fx.ping(x, y, z, '#8fd0ff', 0.75, { beam: false, through: false, seconds: 0.8, alpha: 0.55 });
     },
     /** Marker over a revealed player, visible through walls. Call again with the same id to move or extend it. */
     reveal(id, x, y, z, ms = CALL.revealMs) {
@@ -575,7 +622,7 @@ export function createFx(THREE, scene, opts = {}) {
       Object.assign(mark, { x, y, z, left: ms / 1000 });
     },
     /** Alarm-clock decoy standing on the floor; shakes and rings while `ringing`. */
-    clock(id, x, z, ringing) {
+    clock(id, x, y, z, ringing) {
       let c = clocks.get(id);
       if (!c) {
         if (!clockGeo) { clockGeo = buildClock(THREE); keep(clockGeo.body); keep(clockGeo.hands); clockMat = lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45 })); }
@@ -586,36 +633,37 @@ export function createFx(THREE, scene, opts = {}) {
         clocks.set(id, c = { group, hands, yaw: hashString(String(id)) % 628 / 100, age: 0, nextArc: 0, nextWord: 0 });
       }
       c.ringing = !!ringing;
-      c.group.position.set(x, 0, z);
+      c.base = y;
+      c.group.position.set(x, y, z);
     },
     removeClock(id) {
       const c = clocks.get(id);
       if (!c) return;
       root.remove(c.group); clocks.delete(id);
-      fx.dust(c.group.position.x, 0, c.group.position.z, 2);
+      fx.dust(c.group.position.x, c.base, c.group.position.z, 2);
     },
 
     /** t (ms) is the clock slam() refers to. */
     update(dt, t, camera) {
-      dt = Math.min(dt, 0.1); now = t;
+      dt = Math.min(dt, 0.1); now = t; eye = camera?.position ?? null;
       for (let i = later.length - 1; i >= 0; i--) if ((later[i].in -= dt) <= 0) later.splice(i, 1)[0].run();
       for (const [id, c] of clocks) {
         c.age += dt;
         const g = c.group, tick = Math.floor(c.age * 2), { x, z } = g.position;
         c.hands.rotation.z = tick * TAU / 24;
         if (!c.ringing) {
-          g.position.y = 0;
+          g.position.y = c.base;
           g.rotation.set(0, c.yaw, (tick % 2 ? 1 : -1) * 0.05 * Math.exp(-(c.age * 2 % 1) * 6));
           continue;
         }
-        g.position.y = 0.05 * Math.abs(Math.sin(c.age * 24));
+        g.position.y = c.base + 0.05 * Math.abs(Math.sin(c.age * 24));
         g.rotation.set(0.08 * Math.sin(c.age * 71), c.yaw + 0.25 * Math.sin(c.age * 9), 0.24 * Math.sin(c.age * 58));
         if ((c.nextArc -= dt) <= 0) {
           c.nextArc = 0.09;
           const a = rand(0, TAU);
-          sprite({ x: x + Math.cos(a) * 0.2, y: 0.36, z: z + Math.sin(a) * 0.2, vx: Math.cos(a) * 1.6, vy: rand(0.6, 1.6), vz: Math.sin(a) * 1.6, life: 0.4, size: 0.1, stretch: 2.2, color: '#ffe27a', shape: SPARK, drag: 2 });
+          sprite({ x: x + Math.cos(a) * 0.2, y: c.base + 0.36, z: z + Math.sin(a) * 0.2, vx: Math.cos(a) * 1.6, vy: rand(0.6, 1.6), vz: Math.sin(a) * 1.6, life: 0.4, size: 0.1, stretch: 2.2, color: '#ffe27a', shape: SPARK, drag: 2 });
         }
-        if ((c.nextWord -= dt) <= 0) { c.nextWord = 1.5; fx.text(x, 0.85, z, hashString(String(id)) % 2 ? 'RING!' : 'KRIIING!', '#ff3044', 0.42, 0.8); }
+        if ((c.nextWord -= dt) <= 0) { c.nextWord = 1.5; fx.text(x, c.base + 0.85, z, hashString(String(id)) % 2 ? 'RING!' : 'KRIIING!', '#ff3044', 0.42, 0.8); }
       }
       stepSlam(t);
       stepSprites(dt); stepTumblers(chips, dt); stepTumblers(clods, dt); stepPings(dt);

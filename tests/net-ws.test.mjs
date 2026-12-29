@@ -13,7 +13,7 @@ import WebSocket from 'ws';
 import { startServer } from '../server/server.js';
 import { createSession, listRooms } from '../public/js/net/session.js';
 import { defaultWsUrl } from '../public/js/net/ws-transport.js';
-import { encodeClient } from '../public/js/shared/protocol.js';
+import { encodeClient, VERSION } from '../public/js/shared/protocol.js';
 import { rng } from '../public/js/shared/constants.js';
 import { FakeSim } from './helpers/fake-sim.mjs';
 
@@ -155,10 +155,10 @@ test('page reload reclaims the player, a duplicated tab gets its own', async () 
 test('a reconnect takes over from its own half-open connection; the loser is told', async () => {
   await withServer({}, async server => {
     const one = await raw(server);
-    one.say({ t: 'hello', code: 'ROOM', name: 'A', color: 1 });
+    one.say({ t: 'hello', v: VERSION, code: 'ROOM', name: 'A', color: 1 });
     const { id, token } = await one.heard('welcome');
     const two = await raw(server);
-    two.say({ t: 'hello', code: 'ROOM', name: 'A', color: 1, token, again: true });
+    two.say({ t: 'hello', v: VERSION, code: 'ROOM', name: 'A', color: 1, token, again: true });
     assert.equal((await two.heard('welcome')).id, id);
     assert.equal(await one.closed, 4003);
     assert.equal(server.rooms.get('ROOM').clients.size, 1);
@@ -202,7 +202,7 @@ test('a seeker who disappears ends the round after a few seconds and gets score 
     sim.player(a.selfId).score = 77;
     a.transport.WebSocketClass = class { constructor() { throw new Error('offline'); } };
     a.transport.ws.terminate();
-    const took = await until(() => b.snapshot.phase === 'results', 9500, 'the round to end');
+    const took = await until(() => b.snapshot.phase === 'results', 12500, 'the round to end');
     assert.ok(took > 7000, `ended after ${took} ms`);
     assert.equal(b.snapshot.results.reason, 'seeker_left');
     a.transport.WebSocketClass = WebSocket;
@@ -234,7 +234,7 @@ test('a player whose connection is gone is not made Tung Tung; a round that lost
     offline(c);
     await sleep(100);
     const { heard } = online(server);
-    heard.set(c.selfId, heard.get(c.selfId) - 6500);              // six and a half seconds later
+    heard.set(c.selfId, heard.get(c.selfId) - 8500);              // eight and a half seconds later
     const took = await until(() => a.snapshot.phase === 'results', 3000, 'the round to end');
     assert.ok(took > 500, `ended after ${took} ms`);
     await Promise.all([a.leave(), b.leave(), c.leave()]);
@@ -311,7 +311,7 @@ test('no server, bad codes, full games', async () => {
   await withServer({ limits: { rooms: 1 } }, async server => {
     for (const code of ['', '../..', 'x', 7, null, undefined, {}, 'a b c']) {
       const ws = await raw(server);
-      ws.say({ t: 'hello', code, name: 'A' });
+      ws.say({ t: 'hello', v: VERSION, code, name: 'A' });
       assert.equal((await ws.heard('err')).code, 'bad_code');
       assert.equal(await ws.closed, 4000);
     }
@@ -339,9 +339,9 @@ test('garbage, oversized and too frequent messages cost the sender, not the game
   await withServer({ limits: { helloMs: 300 } }, async server => {
     const good = await player(server, 'Good');
     const evil = await raw(server);
-    evil.say({ t: 'hello', code: 'ROOM', name: { a: 1 }, color: 'red', token: ['x'] });
+    evil.say({ t: 'hello', v: VERSION, code: 'ROOM', name: { a: 1 }, color: 'red', token: ['x'] });
     const { id } = await evil.heard('welcome');
-    const junk = ['', '{', 'null', '[]', '1', '"x"', '{"t":"s"}', '{"t":"s","d":[]}', '{"t":"hello","code":"ROOM"}', '{"t":"__proto__"}',
+    const junk = ['', '{', 'null', '[]', '1', '"x"', '{"t":"s"}', '{"t":"s","d":[]}', '{"t":"hello","v":2,"code":"ROOM"}', '{"t":"__proto__"}',
       '{"t":"s","d":[1,2,3,4,5,6,7,8,9,10,11]}', '{"t":"s","d":{"length":1e9}}', '[[[[[[[[[[]]]]]]]]]]', Buffer.from([0, 255, 254]),
       { t: 's', d: ['a', 0, 0, 1e999, null, 0, 0, 0, 0, 0, []] }, { t: 's', d: cs().map(() => -1) }];
     for (let i = 0; i < 100 && evil.readyState === 1; i++) { evil.say(junk[i % junk.length]); await sleep(10); }
@@ -349,7 +349,7 @@ test('garbage, oversized and too frequent messages cost the sender, not the game
     assert.ok(row(server, id), 'the place is kept for the grace period all the same');
 
     const tripper = await raw(server);                                 // makes the FakeSim throw
-    tripper.say({ t: 'hello', code: 'ROOM', name: 'T', color: 0 });
+    tripper.say({ t: 'hello', v: VERSION, code: 'ROOM', name: 'T', color: 0 });
     await tripper.heard('welcome');
     const warn = console.warn;
     console.warn = () => {};
@@ -358,14 +358,14 @@ test('garbage, oversized and too frequent messages cost the sender, not the game
     console.warn = warn;
 
     const big = await raw(server);
-    big.say({ t: 'hello', code: 'ROOM', name: 'x'.repeat(5000) });
+    big.say({ t: 'hello', v: VERSION, code: 'ROOM', name: 'x'.repeat(5000) });
     assert.equal(await big.closed, 1009);
 
     const silent = await raw(server);
     assert.equal(await silent.closed, 1006, 'no hello, no connection');
 
     const flood = await raw(server);
-    flood.say({ t: 'hello', code: 'ROOM', name: 'F' });
+    flood.say({ t: 'hello', v: VERSION, code: 'ROOM', name: 'F' });
     const { id: floodId } = await flood.heard('welcome');
     for (let i = 1; i <= 300; i++) flood.say({ t: 's', d: cs({ actions: [[i, 'enter', i]] }) });
     await sleep(200);
@@ -393,11 +393,11 @@ test('connections per address are capped', async () => {
     await ok[0].closed;
     await sleep(30);
     const other = await raw(server, { 'X-Forwarded-For': '1.1.1.1, 203.0.113.9' });       // through a proxy on this machine
-    other.say({ t: 'hello', code: 'ROOM' });
+    other.say({ t: 'hello', v: VERSION, code: 'ROOM' });
     await other.heard('welcome');
     other.close();
     const again = await raw(server);
-    again.say({ t: 'hello', code: 'ROOM' });
+    again.say({ t: 'hello', v: VERSION, code: 'ROOM' });
     await again.heard('welcome');
     for (const ws of [...ok, again]) ws.close();
   });
@@ -405,7 +405,7 @@ test('connections per address are capped', async () => {
 
 test('one address may open only so many rooms, and not all at once', async () => {
   await withServer({ limits: { roomsPerIp: 4, roomBurst: 2, roomEveryMs: 400 } }, async server => {
-    const open = async code => { const ws = await raw(server); ws.say({ t: 'hello', code, name: code }); return ws; };
+    const open = async code => { const ws = await raw(server); ws.say({ t: 'hello', v: VERSION, code, name: code }); return ws; };
     const first = [await open('AAA'), await open('BBB')];
     for (const ws of first) await ws.heard('welcome');
     const hasty = await open('CCC');
@@ -434,7 +434,7 @@ test('one address may open only so many rooms, and not all at once', async () =>
     let welcome = 0;
     for (let i = 0; i < 20; i++) {
       const ws = await raw(server);
-      ws.say({ t: 'hello', code: `LOOP${i}` });
+      ws.say({ t: 'hello', v: VERSION, code: `LOOP${i}` });
       await Promise.race([ws.heard('welcome').then(() => { welcome++; ws.say({ t: 'bye' }); }, () => {}), ws.closed]);
     }
     assert.ok(welcome >= 3 && welcome <= 4, `${welcome} houses built`);
@@ -463,10 +463,28 @@ test('dead connections are noticed on both sides', async () => {
   await quiet.close();
 });
 
+test('a page from before an update is sent away for good, whatever it knows of versions', async () => {
+  await withServer({}, async server => {
+    for (const v of [undefined, 1, VERSION + 1, '2']) {
+      const old = await raw(server);
+      old.say({ t: 'hello', v, code: 'ROOM', name: 'Old' });
+      assert.equal(await old.closed, 4005);
+      assert.equal(old.got.find(m => m.t === 'err').code, 'version');
+    }
+    assert.equal(server.rooms.size, 0);
+    // the client side: one attempt, no reconnecting
+    let sockets = 0;
+    class Outdated extends WebSocket { constructor(u) { super(u); sockets++; } send(data) { super.send(String(data).replace(`"v":${VERSION}`, '"v":1')); } }
+    await assert.rejects(player(server, 'Old', { WebSocketClass: Outdated }), { code: 'version', message: /reload/ });
+    assert.equal(sockets, 1);
+  });
+});
+
 test('info and room list', async () => {
   await withServer({}, async server => {
     const base = `http://127.0.0.1:${server.port}/`;
-    assert.equal((await (await fetch(`${base}api/info`)).json()).tung, 1);
+    const info = await (await fetch(`${base}api/info`)).json();
+    assert.deepEqual([info.tung, info.v], [1, VERSION]);
     let list = null;
     const stop = listRooms({ kind: 'ws' }, l => { list = l; }, { fetchFn: (p, o) => fetch(new URL(p, base), o) });
     await until(() => list, 1000);

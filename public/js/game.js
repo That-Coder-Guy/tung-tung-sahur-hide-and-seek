@@ -1,10 +1,10 @@
 // The playable client: turns snapshots into a 3D scene, predicts the local player, and feeds camera, HUD and audio.
 import * as THREE from '../vendor/three.module.min.js';
 import {
-  PHASE, SWING, SPOT, DOOR, CALL, TAUNT, FINAL, SCORE, SLAM, BOARD, DAMAGE, INTERP_MS, CELL, GRID, PLAYER_COLORS, angDiff, clamp, fwd,
+  PHASE, SWING, SPOT, DOOR, CALL, TAUNT, FINAL, SCORE, SLAM, BOARD, INTERP_MS, ROLE, PLAYER_COLORS, STOREY_H, WALL_H, storeyAt, ears, angDiff, clamp, fwd,
 } from './shared/constants.js';
 import { getBreakables, getOpenings } from './shared/breakables.js';
-import { makeWorld, createActor, stepActor, lineOfSight, raycast, floorAt } from './shared/physics.js';
+import { makeWorld, applyChange, createActor, stepActor, lineOfSight, raycast, floorAt, floorUnder } from './shared/physics.js';
 import { moveMods, nextSeed } from './shared/sim.js';
 import { buildWorldAsync } from './render/world.js';
 import { setupRenderer } from './render/lighting.js';
@@ -17,16 +17,19 @@ import { findStage, lineUp, beside, FRONT_ROW } from './ui/stage.js';
 import { Governor, Pacer, guessQuality, pixelRatio } from './ui/quality.js';
 import { Coach } from './ui/coach.js';
 import { Boarding, boardProgress, boardsAhead, findOpening } from './ui/boarding.js';
-import { assist } from './ui/aim.js';
+import { assist, swingAim, swingTurn } from './ui/aim.js';
+import { FloorSign, floorDiff, floorMask, floorName, indoors, railAhead, route, sameFloor, stairPins } from './ui/floors.js';
 import { buzz, watchBattery } from './ui/device.js';
 import { SPOT_NAMES, TIPS } from './ui/copy.js';
 import { prepareLevel } from './levels.js';
 
 const STEP = 1 / 60, HUD_MS = 45;            // physics step; how often texts and buttons are brought up to date
-const BUILD_STEPS = 430;                      // of buildWorldAsync, for the loading bar
+const BUILD_STEPS = 600;                      // of buildWorldAsync, for the loading bar
 const CORAL = '#ff3d9a', HONEY = '#ffe11a', TEAL = '#17dccb';
 const PORTRAIT_WIDE = 1.6;                   // how much wider an upright phone sees the title and the lobby
 const CAUGHT_SHOW_MS = 2600;                 // how long a caught kid stays visible, and how long their own camera lingers
+const STAIRS_MS = 20000;                   // Sahur is shown the stairs for this long
+const LEAP_MS = 330;                       // somebody who gets out of his hiding place because of the wave jumps by himself this long before it arrives
 const JUMP_CUE_MS = 650;                     // the jump prompt opens this long before the shock wave arrives (a jump clears it for 680 ms)
 const WAVE_MS = SLAM.radius / SLAM.speed * 1000;
 const MARKERS = { [PHASE.HIDING]: [3, 14], [PHASE.SEEKING]: [2, 8] };        // how many free hiding places are pointed out, how far away
@@ -34,7 +37,12 @@ const RESULTS_DELAY_MS = 1800;
 const SLOWEST = 0.4;                         // seconds a frame may take before walking gets slower, too
 const STAY_MS = 600;
 const PING_SHOW_MS = 2600;
-const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, hammer: HONEY, taunt: CORAL, decoy: CORAL, ping: CORAL };
+const GLIDE = 11;                            // feet glide over treads, see CameraRig.ground
+const HARD = 2.5, CRASH = 6.4;               // m/s: a landing one hears, and one after falling a floor
+const FULL_FIGURE = 8;                       // metres up to which kids have all their triangles
+const PHONE_TRIS = 118000, KID_TRIS = [3980, 1300];      // on phones only as many of them as fit into this many triangles a frame; what one costs close by and far away
+const OVERHEAD = 8, ABOVE_EVERY_MS = 20000;  // metres within which steps upstairs are heard in the ceiling
+const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, hammer: HONEY, crash: HONEY, taunt: CORAL, decoy: CORAL, ping: CORAL };
 /** Lets the browser paint; the timeout covers hidden tabs, where animation frames stop. */
 const nextPaint = () => new Promise(done => { requestAnimationFrame(() => setTimeout(done, 0)); setTimeout(done, 400); });
 
@@ -65,11 +73,13 @@ export class Game {
     this.rebuild = false;                    // the scene no longer fits the quality setting
     this.lost = this.revived = false;        // the system took the graphics away; they are back, but empty
     this.coach = new Coach(settings.tips, saveSettings);
+    this.sign = new FloorSign();             // which floor this player is on
     this.boarding = new Boarding((...action) => this.session.action(...action));
     this.point = new THREE.Vector3();
     this.clock = 0;                          // ms of rendering time, drives idle animation
     this.resetPlay();
-    audio.occluded = (a, b) => !!this.world && !lineOfSight(this.world, a, b);
+    const open = audio.route.bind(audio);
+    audio.route = (ear, at) => (this.world ? route(this.world, ear, at) : open(ear, at));
     input.on('press', name => this.press(name));
     input.on('release', name => { if (name === 'scores') this.showScores = false; });
     canvas.addEventListener('webglcontextlost', () => this.loseGraphics());
@@ -102,11 +112,13 @@ export class Game {
     this.doorGuess = new Map();              // door id -> { open, until }: doors react before the host confirms
     this.pings = [];
     this.watch = null;                       // id of the player a spectator follows
-    this.tauntAt = new Map(); this.decoysSeen = new Set();
+    this.tauntAt = new Map(); this.decoysSeen = new Map();
     this.callShown = null; this.lastTick = 0; this.finalShown = false;
     this.showScores = false;
     this.hudAt = 0; this.guides = []; this.waveFrom = null;            // see showHud and follow
     this.waveBuzz = 0;
+    this.signs = []; this.focus = null; this.rail = false; this.surface = null; this.aboveAt = 0;
+    this.sign.reset();
   }
 
   // ---- session + level --------------------------------------------------------------------
@@ -154,14 +166,18 @@ export class Game {
       this.doorOpening = new Map(this.openings.filter(o => o.door >= 0).map(o => [o.door, o.index]));
       this.spotPiece = new Map(this.pieces.filter(b => b.spot >= 0).map(b => [b.spot, b.id]));
       this.doorPiece = new Map(this.pieces.filter(b => b.door >= 0).map(b => [b.door, b.id]));
-      this.damageKey = this.boardsKey = ''; this.damageFrom = null;
+      this.windowPiece = new Map(level.windows.map(w => [w, this.pieces.find(b => b.kind === 'window' && b.storey === w.storey && Math.hypot(b.x - w.x, b.z - w.z) < 0.1)?.id ?? -1]));
+      this.boardsKey = ''; this.damageFrom = null; this.firstRuin = true;
+      this.rig.windows = level.windows;
+      this.fx.ground = (x, y, z) => floorUnder(this.world, x, y + 0.05, z, 0.05);
+      this.fx.setFloors(floorMask(level));
       this.stage = findStage(level, this.world);
       this.loadedSeed = seed;
       this.loadedQuality = this.quality;
       this.rebuild = false;
       this.view = view;
       await step(0.8);
-      const extra = { lightGrid: view.lightGrid, quality: this.quality, name: '', color: PLAYER_COLORS[0] };
+      const extra = { lightGrid: view.lightGrid, quality: this.quality, name: '', color: PLAYER_COLORS[0], floors: this.fx.floors };
       this.understudies = [createSeeker(THREE, extra), createHider(THREE, extra)];
       for (const { group } of this.understudies) { group.visible = group.matrixWorldAutoUpdate = false; this.scene.add(group); }
       await step(0.85);
@@ -277,11 +293,11 @@ export class Game {
       rec.char.update(dt, this.pose({ ...c, pitch: 0, speed: 0 }, { t: t + rec.phase, call: knocking > 0 && knocking < 1900 ? knocking : -1 }));
     }
     const close = S && S.players.length < 6 ? 0.6 : 0, [fx, fz] = fwd(stage.view);
-    this.rig.drift({ x: stage.camera.x + fx * close, y: stage.camera.y, z: stage.camera.z + fz * close }, { x: stage.sahur.x, y: S ? 1.02 : 1.2, z: stage.sahur.z }, t, dt);
+    this.rig.drift({ x: stage.camera.x + fx * close, y: stage.camera.y, z: stage.camera.z + fz * close }, { x: stage.sahur.x, y: S ? 1.15 : 1.5, z: stage.sahur.z }, t, dt);
     // the menus cover the left (or, on phones, the lower or the upper part), so the picture is shifted the other way
     if (!portrait) { const flat = h <= 520; camera.setViewOffset(w, h, -w * (S ? flat ? 0.17 : 0.1 : flat ? 0.31 : 0.2), 0, w, h); }
-    else { const W = w / PORTRAIT_WIDE, H = h / PORTRAIT_WIDE; camera.setViewOffset(W, H, (W - w) / 2 - (small && !S ? w * 0.3 : 0), (H - h) / 2 + h * (S ? -0.13 : small ? 0.29 : 0.195) - (S || small ? 0 : this.notch), w, h); }      // and wider, for all of them
-    this.view.update(dt, t, { doors: this.world.doors, camera, focus: stage.sahur });
+    else { const W = w / PORTRAIT_WIDE, H = h / PORTRAIT_WIDE; camera.setViewOffset(W, H, (W - w) / 2 - (small && !S ? w * 0.3 : 0), (H - h) / 2 + h * (S ? -0.13 : small ? 0.29 : 0.24) - (S || small ? 0 : this.notch), w, h); }      // and wider, for all of them
+    this.view.update(dt, t, { doors: this.world.doors, camera, focus: { ...stage.sahur, y: 0 } });
     this.fx.update(dt, t, camera);
     this.hearAt({ x: camera.position.x, y: 1.5, z: camera.position.z });
     this.audio.update({ outdoors: 1, danger: 0, final: false, lobby: !!S });
@@ -309,7 +325,7 @@ export class Game {
       if (role !== 'none') this.voice.say(role === 'seeker' ? 'count' : 'hide', me.color);
       this.doorGuess.clear(); this.tauntAt.clear();
       this.swing = { at: 0, readyAt: 0 };
-      this.slamAt = this.stunUntil = this.stayUntil = 0; this.away = false; this.charged = false; this.knocked = null; this.hasMoved = false;
+      this.slamAt = this.stunUntil = this.stayUntil = this.leapOver = 0; this.away = false; this.charged = false; this.knocked = null; this.hasMoved = false;
       if (role === 'hider') hud.roleCard(role, me.color); else if (role === 'none') hud.banner('A round is *running*', 'You are watching. You join in when the next one starts.', { ms: 4500 });
     }
     if (S.phase === PHASE.SEEKING && !first) {
@@ -328,7 +344,7 @@ export class Game {
     this.onMode(S.phase);
   }
 
-  fxReset() { for (const id of this.decoysSeen) this.fx.removeClock(id); this.decoysSeen.clear(); }
+  fxReset() { for (const id of this.decoysSeen.keys()) this.fx.removeClock(id); this.decoysSeen.clear(); }
 
   // ---- one frame of a round -------------------------------------------------------------------
 
@@ -339,7 +355,7 @@ export class Game {
     const final = S.phase === PHASE.SEEKING && S.phaseEnd - t <= FINAL.lastMs;
     Object.assign(this, { now: t, me, alive, blind, final });
     this.syncDoors(S, t);
-    this.syncDamage(S);
+    this.syncRuin(S);
     if (me && role !== 'none') this.predict(S, me, t, real);
     this.noteAway(S, role);
     this.works = new Map(S.players.flatMap(p => {
@@ -349,16 +365,24 @@ export class Game {
     const seekerPos = this.drawPlayers(S, me, t, rt, dt, blind);
     this.events(S, me, t);
     const focus = this.view3d(S, me, alive, t, rt, dt);
-    this.drawDecoys(S, t);
+    this.focus = focus;
+    this.drawDecoys(S, t, dt);
+    this.sortFigures();
     const building = [...this.works.values()].map(w => [w.op, w.pry ? 1 - boardProgress(w, t) : boardProgress(w, t)]);
     this.view.update(dt, this.clock, { doors: this.world.doors, camera: this.camera, focus, building });
-    if (S.slam) this.fx.slam(S.slam.x, S.slam.z, this.clock - (t - S.slam.at));          // on every frame, so that the ring stays where the wave is
+    // what the house hides from here need not be drawn; only known once the view has looked
+    for (const [id, { char, x, y, z }] of this.chars) if (char.group.visible && id !== me?.id && !this.view.sees(x, y + 0.9, z)) char.group.visible = false;
+    if (S.slam) {                                                                        // on every frame, so that the ring stays where the wave is
+      const { x, y, z, at } = S.slam;
+      this.fx.slam(x, y, z, this.clock - (t - at), indoors(this.level, x, y, z));
+      this.view.slam({ x, y, z, storey: storeyAt(y), age: (t - at) / 1000 });
+    }
     this.fx.update(dt, this.clock, this.camera);
-    this.hearAt({ x: focus.x, y: focus.y + 1, z: focus.z });
-    const danger = role === 'hider' && alive && S.phase === PHASE.SEEKING && seekerPos ? clamp(1 - (Math.hypot(seekerPos.x - me.x, seekerPos.z - me.z) - 2) / 12, 0, 1) : 0;
+    this.hearAt({ x: focus.x, y: focus.y + 0.95, z: focus.z });
+    const danger = role === 'hider' && alive && S.phase === PHASE.SEEKING && seekerPos ? clamp(1 - (ears(seekerPos, this.actor) - 2) / 12, 0, 1) : 0;
     this.audio.update({ outdoors: this.outdoors(focus) ? 1 : 0.15, danger, final, charge: role === 'seeker' && this.input.enabled ? me.ult : 0 });
     this.callBeats(S, t);
-    if (this.clock - this.hudAt > HUD_MS) { this.hudAt = this.clock; this.showHud(S, me, alive, t, danger, final, blind, seekerPos && me ? Math.hypot(seekerPos.x - me.x, seekerPos.z - me.z) : 99); }
+    if (this.clock - this.hudAt > HUD_MS) { this.hudAt = this.clock; this.showHud(S, me, alive, t, danger, final, blind, seekerPos && me ? { d: ears(seekerPos, focus), flat: Math.hypot(seekerPos.x - focus.x, seekerPos.z - focus.z), dl: floorDiff(focus, seekerPos) } : { d: 99, flat: 99, dl: 0 }); }
     this.follow(t);
   }
 
@@ -379,30 +403,29 @@ export class Game {
     }
   }
 
-  /** Smashed pieces and boards vanish from the collision world and fly apart on screen; the wave's own noise is made here. */
-  syncDamage(S) {
+  /** What is left of the house: bodies, pictures and boards follow the list of blows in every snapshot. The wave's own noise is made here. */
+  syncRuin(S) {
     if (S === this.damageFrom) return;
     this.damageFrom = S;
-    const key = S.damage.join(''), boardsKey = S.boards.join(''), { slam } = S, seeker = S.players.find(p => p.role === 'seeker'), wave = slam && this.now - slam.at < 1600;
-    const origin = wave ? { x: slam.x, z: slam.z } : seeker ? { x: seeker.x, z: seeker.z } : null;
-    if (key !== this.damageKey) this.showDamage(S, key, wave, origin);
+    const { ruin } = this.world, change = ruin.sync(S.log), { slam } = S, wave = !!slam && this.now - slam.at < 1600;
+    if (this.firstRuin) { change.fresh = true; this.firstRuin = false; }                // whoever joins late finds it as it is, nothing flies about
+    if (change.touched.size || change.fresh) this.showRuin(change, wave);
+    const boardsKey = S.boards.join('');
     if (boardsKey === this.boardsKey) return;
-    const pried = S.events.some(e => e.type === 'boardOff' && this.boardsKey[e.op] > 0 && !S.boards[e.op]);
+    const pried = S.events.some(e => e.type === 'boardOff' && this.boardsKey[e.op] > 0 && !S.boards[e.op]), seeker = S.players.find(p => p.role === 'seeker'), from = wave ? slam : seeker;
     this.boardsKey = boardsKey;
     this.world.boards = S.boards;
-    this.view.setBoards(S.boards, pried ? null : origin);
+    this.view.setBoards(S.boards, pried || !from ? null : { x: from.x, y: from.y, z: from.z });
   }
-  showDamage(S, key, wave, origin) {
-    if (wave && this.damageKey) {
-      const fresh = this.pieces.filter(b => S.damage[b.id] === DAMAGE.BROKEN && this.damageKey[b.id] !== String(DAMAGE.BROKEN) && b.kind !== 'roof');
-      for (const b of fresh.sort(() => Math.random() - 0.5).slice(0, 2)) this.audio.play('smash', { at: { x: b.x, y: 1, z: b.z }, kind: b.kind, gain: 0.55, range: 30 });
-    }
-    this.damageKey = key;
-    this.world.damage = S.damage;
-    this.rig.windows = this.level.windows.filter(w => !this.pieces.some(b => b.kind === 'window' && S.damage[b.id] === DAMAGE.BROKEN && Math.hypot(b.x - w.x, b.z - w.z) < w.w));
-    this.view.setDamage(S.damage, origin);
+  showRuin(change, wave) {
+    const { ruin } = this.world, hurt = [...change.touched].map(id => this.pieces[id]);
+    applyChange(this.world, change);
+    if (wave && !change.fresh) for (const b of hurt.filter(b => b.kind !== 'rail' && Math.random() < 0.5).slice(0, 2)) this.audio.play('smash', { at: { x: b.x, y: b.y, z: b.z }, kind: b.kind, gain: 0.55, range: 30 });
+    if (change.fresh || hurt.some(b => b.kind === 'window')) this.rig.windows = this.level.windows.filter(w => !ruin.isGone(this.windowPiece.get(w)));
+    if (change.fresh || hurt.some(b => b.kind === 'slab')) this.fx.setFloors(floorMask(this.level, ruin));
+    this.view.setRuin(ruin, change);
   }
-  isBroken(piece) { return this.world.damage?.[piece] === DAMAGE.BROKEN; }
+  isBroken(piece) { return this.world.ruin.isGone(piece); }
 
   /** Local movement at a fixed rate, corrected whenever the host starts a new epoch. */
   predict(S, me, t, dt) {
@@ -411,11 +434,11 @@ export class Game {
       const old = this.actor && this.actor.role === role && !this.spawnYaw ? this.shown : null;
       const stamina = this.spawnYaw ? 1 : this.actor?.stamina ?? 1;
       if (!this.actor || this.actor.role !== role) this.actor = createActor(role, me.x, me.z, me.yaw);
-      Object.assign(this.actor, { x: me.x, y: me.y, z: me.z, vx: 0, vy: 0, vz: 0, grounded: me.y < 0.02, stamina });
+      Object.assign(this.actor, { x: me.x, y: me.y, z: me.z, vx: 0, vy: 0, vz: 0, grounded: me.y - floorUnder(this.world, me.x, me.y + 0.02, me.z, ROLE[role].radius) < 0.02, stamina });
       this.prev = { x: me.x, y: me.y, z: me.z };
       this.acc = 0;
       this.ep = me.ep;
-      const gap = old ? Math.hypot(old.x - me.x, old.z - me.z) : 9;
+      const gap = old ? Math.hypot(old.x - me.x, old.y - me.y, old.z - me.z) : 9;
       this.offset = gap < 2 && me.spot < 0 ? { x: old.x - me.x, y: old.y - me.y, z: old.z - me.z } : { x: 0, y: 0, z: 0 };
       if (this.spawnYaw) { this.input.yaw = me.yaw; this.input.pitch = role === 'hider' ? -0.12 : -0.05; this.spawnYaw = false; this.rig.cut(); }
       const spot = this.level.spots[me.spot];
@@ -431,6 +454,7 @@ export class Game {
     this.hasMoved ||= Math.hypot(input.mx, input.mz) > 0.1;
     this.knockDown(S, me, a);
     if (S.phase === PHASE.RESULTS && this.clock - this.resultsAt > RESULTS_DELAY_MS) mods.frozen = true;
+    if (this.leapOver && me.spot < 0) { const wave = this.waveFor(S, me, t); if (wave?.at !== this.leapOver) this.leapOver = 0; else if (wave.arrives <= LEAP_MS && a.grounded) { this.leapOver = 0; this.jumpQueued = true; } }
     if (this.jumpQueued) input.jump = true;
     this.acc = Math.min(this.acc + dt, SLOWEST + STEP);
     while (this.acc >= STEP) {
@@ -439,12 +463,20 @@ export class Game {
       this.jumpQueued = false;
       this.acc -= STEP;
       if (a.jumped) this.audio.play('jump', { gain: role === 'seeker' ? 0.4 : 0.8 });
-      if (a.landed > 2.5) { this.audio.play('land', { gain: Math.min(1, a.landed / 6) }); this.fx.dust(a.x, a.y, a.z); }
+      if (a.landed > HARD) this.touchDown(a);
     }
     const k = this.acc / STEP, fade = Math.exp(-dt * 14), o = this.offset;
     o.x *= fade; o.y *= fade; o.z *= fade;
-    this.shown = { x: this.prev.x + (a.x - this.prev.x) * k + o.x, y: Math.max(0, this.prev.y + (a.y - this.prev.y) * k + o.y), z: this.prev.z + (a.z - this.prev.z) * k + o.z, crouch: a.crouch };
-    this.session.send({ ep: this.ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: a.pitch, crouch: a.crouch, sprint: a.sprinting, air: !a.grounded, moving: a.moving && !mods.frozen });
+    this.shown = { x: this.prev.x + (a.x - this.prev.x) * k + o.x, y: Math.max(0, this.prev.y + (a.y - this.prev.y) * k + o.y), z: this.prev.z + (a.z - this.prev.z) * k + o.z, crouch: a.crouch, air: !a.grounded };
+    this.session.send({ ep: this.ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw + (t - this.swing.at < SWING.windupMs + SWING.activeMs ? this.swing.turn ?? 0 : 0), pitch: a.pitch, crouch: a.crouch, sprint: a.sprinting, air: !a.grounded, moving: a.moving && !mods.frozen });
+  }
+
+  /** Back on the ground: one hears a jump, and one feels it in the knees after falling through the ceiling. */
+  touchDown(a) {
+    const crash = a.landed > CRASH;
+    this.audio.play(crash ? 'crash' : 'land', { gain: Math.min(1, a.landed / 6), heavy: crash });
+    this.fx.dust(a.x, a.y, a.z, crash ? 4 : 1);
+    if (crash) { this.rig.shake(0.3, 0.12); buzz('smash', this.settings); }
   }
 
   /** Aim assist, for thumbs only: kids Sahur can see make his view a little stickier, and draw the bat. */
@@ -452,8 +484,8 @@ export class Game {
     const { input } = this, off = me.role !== 'seeker' || S.phase !== PHASE.SEEKING || t < this.swing.at - 1;
     if (off) { input.grip = 1; return; }
     const eye = { x: this.actor.x, y: this.actor.y + 1.6, z: this.actor.z };
-    const kids = S.players.filter(p => p.role === 'hider' && p.status === 'alive' && p.spot < 0).map(p => this.chars.get(p.id)).filter(rec => rec?.char.group.visible && Math.hypot(rec.x - eye.x, rec.z - eye.z) < 8 && lineOfSight(this.world, eye, { x: rec.x, y: rec.y + 0.7, z: rec.z }));
-    const { slow, turn } = assist({ x: eye.x, z: eye.z, yaw: input.yaw }, kids, { dt, steering: !!input.stick || input.looks.size > 0, striking: t - this.swing.at < SWING.windupMs });
+    const kids = S.players.filter(p => p.role === 'hider' && p.status === 'alive' && p.spot < 0).map(p => this.chars.get(p.id)).filter(rec => rec?.char.group.visible && sameFloor(rec, this.actor) && Math.hypot(rec.x - eye.x, rec.z - eye.z) < 8 && lineOfSight(this.world, eye, { x: rec.x, y: rec.y + 0.7, z: rec.z }));
+    const { slow, turn } = assist({ x: eye.x, y: this.actor.y, z: eye.z, yaw: input.yaw }, kids, { dt, steering: !!input.stick || input.looks.size > 0, striking: t - this.swing.at < SWING.windupMs });
     input.grip = slow;
     input.yaw += turn;
   }
@@ -488,7 +520,7 @@ export class Game {
     if (this.newChar) return null;
     this.newChar = true;
     if (rec) this.dropChar(p.id);
-    const opts = { lightGrid: this.view.lightGrid, quality: this.quality, name: p.name, color: PLAYER_COLORS[p.color] };
+    const opts = { lightGrid: this.view.lightGrid, quality: this.quality, name: p.name, color: PLAYER_COLORS[p.color], floors: this.fx.floors };
     const char = p.role === 'seeker' ? createSeeker(THREE, opts) : createHider(THREE, opts);
     this.scene.add(char.group);
     rec = { char, key, x: p.x, y: p.y, z: p.z, speed: 0, stride: 0, bodyYaw: p.yaw, phase: this.chars.size * 777, seen: 0 };
@@ -517,16 +549,17 @@ export class Game {
       // Sahur's screen never contains hidden kids, nor anybody at all while he is counting.
       const show = p.status !== 'spectating' && at.spot < 0 && p.spot < 0 && caughtT < CAUGHT_SHOW_MS && !(blind && !mine);
       rec.char.group.visible = show;
-      if (rec.char.nameTag) rec.char.nameTag.visible = !mine && me?.role !== 'seeker' && p.id !== this.watch && Math.hypot(at.x - this.camera.position.x, at.z - this.camera.position.z) > 1.8;
+      if (rec.char.nameTag) rec.char.nameTag.visible = !mine && me?.role !== 'seeker' && p.id !== this.watch && Math.hypot(at.x - this.camera.position.x, at.y + 1 - this.camera.position.y, at.z - this.camera.position.z) > 2.6;
       const dx = at.x - rec.x, dz = at.z - rec.z, moved = Math.hypot(dx, dz), jumped = moved > 1.5;
-      Object.assign(rec, { x: at.x, y: at.y, z: at.z });
+      const stairs = show && !at.air && !jumped && Math.abs(at.y - rec.y) < 0.75, y = stairs ? rec.y + (at.y - rec.y) * Math.min(1, dt * GLIDE) : at.y;      // no hopping from tread to tread
+      Object.assign(rec, { x: at.x, y, z: at.z });
       if (!show) { rec.speed = rec.stride = 0; continue; }
       rec.speed += ((jumped ? 0 : moved / dt) - rec.speed) * Math.min(1, dt * 14);
       const work = this.works.get(p.id);
       this.turnBody(rec, p.role, at, dx, dz, dt, work && this.openings[work.op]);
       this.footstep(rec, p, at, jumped ? 0 : moved, mine);
       const swingAt = mine ? Math.max(this.swing.at, p.swingAt) : p.swingAt, swingT = (mine ? t : rt) - swingAt;
-      rec.char.update(dt, this.pose({ x: at.x, y: at.y, z: at.z, yaw: rec.bodyYaw, pitch: at.pitch, speed: rec.speed }, {
+      rec.char.update(dt, this.pose({ x: at.x, y, z: at.z, yaw: rec.bodyYaw, pitch: at.pitch, speed: rec.speed }, {
         crouch: at.crouch, air: at.air, sprint: at.sprint, caughtT, t: this.clock + rec.phase,
         swingT: swingAt > 0 && swingT >= 0 && swingT < 1000 ? swingT : -1,
         // he is rooted while he slams, and hammering has to match its noise: neither is drawn in the past
@@ -547,6 +580,15 @@ export class Game {
     rec.bodyYaw += angDiff(want, rec.bodyYaw) * Math.min(1, dt * 13);
   }
 
+  /** Kids close by are drawn with all their detail. */
+  sortFigures() {
+    const eye = this.camera.position, list = [];
+    for (const rec of this.chars.values()) if (rec.char.setFar && rec.char.group.visible) list.push({ rec, d: Math.hypot(rec.x - eye.x, rec.y + 0.6 - eye.y, rec.z - eye.z) - (rec.char.far ? 0 : 0.7) });
+    const [near, far] = KID_TRIS, rest = this.renderer.info.render.triangles - list.reduce((n, { rec }) => n + (rec.char.far ? far : near), 0);      // of the last picture without the kids
+    const room = this.quality === 'low' ? Math.max(3, Math.floor((PHONE_TRIS - rest - list.length * far) / (near - far))) : Infinity;
+    list.sort((a, b) => a.d - b.d).forEach(({ rec, d }, i) => rec.char.setFar(d > FULL_FIGURE || i >= room));
+  }
+
   footstep(rec, p, at, moved, mine) {
     if (at.air || p.status !== 'alive') return;
     rec.stride += moved;
@@ -555,21 +597,29 @@ export class Game {
     rec.stride = 0;
     if (at.crouch) return;
     const gain = seeker ? (at.sprint ? 1 : 0.7) : at.sprint ? 0.6 : 0.24;
-    this.audio.play('step', { at: mine ? null : { x: at.x, y: at.y + 0.2, z: at.z }, gain: mine ? gain * 0.6 : gain, range: seeker ? 20 : at.sprint ? 14 : 7, floor: floorAt(this.level, at.x, at.z), heavy: seeker });
+    const from = { x: at.x, y: at.y + 0.2, z: at.z }, { ear } = this.audio, way = mine ? null : route(this.world, ear, from), flat = Math.hypot(at.x - ear.x, at.z - ear.z);
+    if (way && way.floors === 1 && way.dl === 1 && flat < OVERHEAD && (seeker || at.sprint)) {                 // he walks about up there: the ceiling says so
+      this.audio.play('stepAbove', { at: from, way: { ...way, floors: 0, d: 1 + flat * 0.6 }, gain: seeker ? 0.9 : 0.35, range: OVERHEAD });
+      if (seeker) this.fx.sift(at.x, storeyAt(ear.y) * STOREY_H + WALL_H, at.z, at.sprint ? 6 : 4);
+      return;
+    }
+    this.audio.play('step', { at: mine ? null : from, way, gain: mine ? gain * 0.6 : gain, range: seeker ? 20 : at.sprint ? 14 : 7, floor: floorAt(this.level, at.x, at.z, at.y), heavy: seeker });
     if (at.sprint && this.quality === 'high') this.fx.dust(at.x, at.y, at.z);
   }
 
-  drawDecoys(S, t) {
+  drawDecoys(S, t, dt) {
     const live = new Set();
     for (const d of S.decoys) {
       live.add(d.id);
       const ringing = t >= d.ringAt && t < d.until;
-      this.fx.clock(d.id, d.x, d.z, ringing);
-      if (!this.decoysSeen.has(d.id)) this.decoysSeen.add(d.id);
+      const fall = this.decoysSeen.get(d.id) ?? { y: d.y, v: 0 };                     // the floor under it may give way
+      this.decoysSeen.set(d.id, fall);
+      if (fall.y > d.y) { fall.v += 11.5 * dt; fall.y = Math.max(d.y, fall.y - fall.v * dt); if (fall.y === d.y) { fall.v = 0; this.fx.dust(d.x, d.y, d.z, 2); this.audio.play('knock', { at: { ...d, y: d.y + 0.2 }, range: 14 }); } } else fall.y = d.y;
+      this.fx.clock(d.id, d.x, fall.y, d.z, ringing);
       const beat = Math.floor((t - d.ringAt) / (ringing ? 560 : 500));
-      if (this.lastRing !== `${d.id}:${beat}`) { this.lastRing = `${d.id}:${beat}`; this.audio.play(ringing ? 'alarm' : 'tick', { at: { x: d.x, y: 0.3, z: d.z }, range: ringing ? 30 : 6 }); }
+      if (this.lastRing !== `${d.id}:${beat}`) { this.lastRing = `${d.id}:${beat}`; this.audio.play(ringing ? 'alarm' : 'tick', { at: { x: d.x, y: d.y + 0.3, z: d.z }, range: ringing ? 30 : 6 }); }
     }
-    for (const id of this.decoysSeen) if (!live.has(id)) { this.fx.removeClock(id); this.decoysSeen.delete(id); }
+    for (const id of this.decoysSeen.keys()) if (!live.has(id)) { this.fx.removeClock(id); this.decoysSeen.delete(id); }
   }
 
   // ---- camera -------------------------------------------------------------------------------------
@@ -580,10 +630,10 @@ export class Game {
     if (me && me.role !== 'none' && (alive || lingering)) {
       const spot = alive ? this.level.spots[me.spot] : null;
       this.watching = null; this.watchedSpot = '';
-      if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: 0, z: spot.z }; }
+      if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: spot.y, z: spot.z }; }
       const at = alive ? this.shown : { ...(this.history.sample(me.id, rt) ?? me), crouch: false };
       if (alive) this.lingers = false; else if (!this.lingers) { this.lingers = true; input.yaw = rig.roomiest(this.world, at, input.yaw, S.players.find(p => p.role === 'seeker')); input.pitch = -0.25; rig.dist = 9; }
-      const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson, pull: this.windup(me, t), down: t < me.stunUntil, asleep: !alive });
+      const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson, pull: this.windup(me, t), down: t < me.stunUntil, falling: alive && !this.actor.grounded ? -this.actor.vy : 0, asleep: !alive });
       const own = this.chars.get(me.id);
       if (own && inside) own.char.group.visible = false;
       return at;
@@ -591,12 +641,12 @@ export class Game {
     const list = this.watchable(S);
     if (!list.some(p => p.id === this.watch)) this.watch = (list.find(p => p.role === 'hider') ?? list[0])?.id ?? null;
     const target = list.find(p => p.id === this.watch), at = target && this.history.sample(target.id, rt);
-    this.watching = target ? `${target.name}${target.role === 'seeker' ? ' (Tung Tung)' : target.spot >= 0 ? ` (${SPOT_NAMES[this.level.spots[target.spot]?.type] ?? 'hidden'})` : ''}` : null;
+    this.watching = target ? `${target.name}${target.role === 'seeker' ? ' (Tung Tung)' : target.spot >= 0 ? ` (${SPOT_NAMES[this.level.spots[target.spot]?.type] ?? 'hidden'})` : ''}${at && storeyAt(at.y) ? `, ${floorName(this.level, at.x, at.y, at.z).toLowerCase()}` : ''}` : null;
     const spot = target && this.level.spots[target.spot];
     const seen = spot ? `${target.id}:${spot.id}` : '';
     if (seen !== this.watchedSpot) { this.watchedSpot = seen; if (spot) { input.yaw = Math.atan2(spot.x - spot.exit.x, spot.z - spot.exit.z); input.pitch = 0; } }      // begin with a look out of it
-    if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: 0, z: spot.z }; }
-    const from = at ?? { ...this.level.seekerSpawn, y: 0 };
+    if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: spot.y, z: spot.z }; }
+    const from = at ?? this.level.seekerSpawn;
     rig.follow(this.world, from, target?.role ?? 'hider', input.yaw, input.pitch, dt, { firstPerson: false });
     return from;
   }
@@ -611,10 +661,7 @@ export class Game {
 
   watchable(S) { return S.players.filter(p => p.role !== 'none' && p.status === 'alive' && p.id !== this.me?.id); }
 
-  outdoors({ x, z }) {
-    const c = clamp(Math.floor(x / CELL), 0, GRID - 1) + clamp(Math.floor(z / CELL), 0, GRID - 1) * GRID;
-    return this.level.roomId[c] < 0;
-  }
+  outdoors({ x, y, z }) { return !indoors(this.level, x, y, z); }
   hearAt(p) { Object.assign(this.audio.ear, p, { yaw: this.rig.yaw }); }
 
   // ---- controls ------------------------------------------------------------------------------------
@@ -639,31 +686,43 @@ export class Game {
     if (name === 'interact' || name === 'primary') return this.interact(S, me, t);
     if (name === 'ability' && seeks && t >= me.callReadyAt && !S.call) { this.session.action('call'); this.coach.learned('call'); }
     if (name === 'ability' && hunted && t >= me.tauntReadyAt) { this.session.action('taunt'); this.coach.learned('taunt'); }
-    if (name === 'slam' && seeks && me.ult >= 1 && !me.slamAt && !S.slam && t - this.swing.at > SWING.windupMs + SWING.activeMs && (!S.call || S.call.done)) { this.slamAt = t; this.hud.banner(''); this.session.action('slam'); }
+    if (name === 'slam' && seeks && me.ult >= 1 && !me.slamAt && !S.slam && !this.slamAt && (!S.call || S.call.done)) {              // in the middle of a swing it follows the swing, here and at the host
+      this.slamAt = Math.max(t, this.swing.at + SWING.windupMs + SWING.activeMs);
+      this.session.action('slam');
+    }
     if (name === 'decoy' && hunted && me.decoys > 0 && me.spot < 0) { this.session.action('decoy'); this.coach.learned('decoy'); }
   }
 
   /** Caught in practice, there is nobody else to wait for: the round may end right away. */
   mayEnd(S) { return this.session.mode === 'solo' && S.phase === PHASE.SEEKING && this.me?.status === 'caught'; }
-  endRound() { const { sim } = this.session.transport.runner; sim.phaseEnd = sim.t; }
+  endRound() { this.session.transport.runner.endRound(); }
 
   /** Jumping and hiding come before hammering. */
   dropTools() { if (this.boarding.job) this.boarding.stop(this.now); }
 
   doSwing(t) {
     if (t < Math.max(this.swing.readyAt, this.me.swingReadyAt) || this.slamAt || moveMods(this.session.snapshot, this.me, t).frozen) return;
-    this.swing = { at: t, readyAt: t + SWING.cooldownMs };
-    this.session.action('swing', this.input.yaw, t - INTERP_MS);
+    const aim = this.aim();
+    this.swing = { at: t, readyAt: t + SWING.cooldownMs, turn: aim.turn };
+    this.session.action('swing', this.input.yaw + aim.turn, aim.pitch, t - INTERP_MS);
     this.audio.play('whoosh', { gain: 0.8 });
     buzz('swing', this.settings);
     this.coach.learned('swing');
+  }
+
+  /** What the reticle is on, and how steeply the bat must be swung to hit it. */
+  aim() {
+    const { x, y, z } = this.camera.position, dir = this.camera.getWorldDirection(this.point);
+    const cam = { x, y, z, dir: { x: dir.x, y: dir.y, z: dir.z } }, aim = swingAim(this.world, this.actor, this.rig.pitch, cam);
+    aim.turn = aim.surface ? 0 : swingTurn(this.world, this.actor, this.input.yaw, cam);
+    return aim;
   }
 
   /** E: answer the call, leave a spot, or use whatever is nearest in view. */
   interact(S, me, t) {
     const call = this.callFor(S, me, t);
     if (call && (call.open || me.spot >= 0 || !this.target)) return this.session.action('answer');
-    if (me.spot >= 0) { if (t >= this.stayUntil || this.waveFor(S, me, t)) this.session.action('leave'); return; }
+    if (me.spot >= 0) { const wave = this.waveFor(S, me, t); if (t >= this.stayUntil || wave) this.session.action('leave'); if (wave) this.leapOver = wave.at; return; }
     const target = this.target;
     if (!target) return;
     this.dropTools();
@@ -675,7 +734,7 @@ export class Game {
   /** Shows a door moving before the host has answered. */
   guessDoor(id, open) {
     this.doorGuess.set(id, { open, until: this.now + 700 });
-    this.audio.play('door', { at: { ...this.level.doors[id], y: 1 }, open, gain: 0.8 });
+    this.audio.play('door', { at: { ...this.level.doors[id], y: this.level.doors[id].y + 1 }, open, gain: 0.8 });
     this.ownDoor = { id, until: this.now + 1500 };
   }
 
@@ -684,7 +743,7 @@ export class Game {
     if (list.length) { this.watch = list[(i + step + list.length) % list.length].id; this.rig.cut(); }
   }
 
-  /** The door or hiding spot E would use: close, and preferably in front of the camera. */
+  /** The door or hiding spot E would use: on this floor, close, and preferably in front of the camera. */
   findTarget(S, me, t) {
     const a = this.actor, [fx, fz] = fwd(this.input.yaw), taken = new Set(S.players.map(p => p.spot));
     let best = null;
@@ -694,17 +753,17 @@ export class Game {
       if (!best || score < best.score) best = { kind, id, score };
     };
     if (me.role === 'hider' && t >= me.noSpotUntil) for (const s of this.level.spots) {
-      if (taken.has(s.id) || this.isBroken(this.spotPiece.get(s.id))) continue;
+      if (!sameFloor(a, s) || taken.has(s.id) || this.isBroken(this.spotPiece.get(s.id))) continue;
       const nx = clamp(a.x, s.box.x0, s.box.x1), nz = clamp(a.z, s.box.z0, s.box.z1);
       const d = Math.min(Math.hypot(nx - a.x, nz - a.z), Math.hypot(s.exit.x - a.x, s.exit.z - a.z));
       if (d <= SPOT.reach && this.reaches(a, s)) consider('spot', s.id, s.x, s.z, d, SPOT.reach);
     }
-    for (const d of this.level.doors) if (!this.isBroken(this.doorPiece.get(d.id)) && !this.world.boards[this.doorOpening.get(d.id)]) consider('door', d.id, d.x, d.z, Math.hypot(d.x - a.x, d.z - a.z), DOOR.reach);
+    for (const d of this.level.doors) if (sameFloor(a, d) && !this.isBroken(this.doorPiece.get(d.id)) && !this.world.boards[this.doorOpening.get(d.id)]) consider('door', d.id, d.x, d.z, Math.hypot(d.x - a.x, d.z - a.z), DOOR.reach);
     return best;
   }
   /** No wall between the player and a spot (its own furniture does not count). Same test as on the host. */
   reaches(a, s) {
-    const nx = clamp(a.x, s.box.x0, s.box.x1), nz = clamp(a.z, s.box.z0, s.box.z1), y = Math.min(0.9, s.box.y1 * 0.7);
+    const nx = clamp(a.x, s.box.x0, s.box.x1), nz = clamp(a.z, s.box.z0, s.box.z1), y = s.y + Math.min(0.9, (s.box.y1 - s.y) * 0.7);
     return [0.6, 1].some(h => [[nx, nz], [s.x, s.z], [s.exit.x, s.exit.z]].some(([x, z]) => {
       const dx = x - a.x, dy = y - a.y - h, dz = z - a.z, d = Math.hypot(dx, dy, dz) || 1, hit = raycast(this.world, a.x, a.y + h, a.z, dx / d, dy / d, dz / d, d);
       return !hit || hit.solid.prop === s.prop;
@@ -725,9 +784,9 @@ export class Game {
   waveFor(S, me, t) {
     const seeker = S.players.find(p => p.role === 'seeker');
     if (me?.role !== 'hider' || !this.alive || !seeker?.slamAt) return null;
-    const from = S.slam ?? seeker, d = Math.hypot(this.actor.x - from.x, this.actor.z - from.z), travel = d / SLAM.speed * 1000;
-    const arrives = seeker.slamAt + SLAM.windupMs + travel - t;
-    return d > SLAM.radius + 0.5 || arrives < -120 ? null : { at: seeker.slamAt, from, arrives, total: SLAM.windupMs + travel };
+    const from = S.slam ?? seeker, d = Math.hypot(this.actor.x - from.x, this.actor.z - from.z), dl = floorDiff(this.actor, from), reach = dl === 0 ? SLAM.radius : dl === -1 ? SLAM.near : -1;      // it shakes the floor above him, and nobody below
+    const travel = d / SLAM.speed * 1000, arrives = seeker.slamAt + SLAM.windupMs + travel - t;
+    return d > reach + 0.5 || arrives < -120 ? null : { at: seeker.slamAt, from, dl, arrives, total: SLAM.windupMs + travel };
   }
 
   /** The big timed prompt: answer the call, jump the shock wave, or get up again. */
@@ -736,9 +795,10 @@ export class Game {
     if (call) return { kind: 'answer', title: call.open ? 'Answer *now!*' : 'He is *knocking*', button: !call.open ? 'Wait for the third' : touch ? 'Tap to answer' : 'Press E', press: 'interact', ...call };
     if (this.alive && t < me?.stunUntil) return { kind: 'down', title: 'Knocked *down*', button: 'Getting up', press: null, open: false, left: (me.stunUntil - t) / SLAM.stunMs, beat: null };
     if (!wave) return null;
-    if (me.spot >= 0) return { kind: 'wave', title: '*Shock* wave!', button: touch ? 'Get out and jump' : 'E to get out, then jump', press: 'interact', open: true, left: wave.arrives / wave.total, beat: null };
+    const title = wave.dl ? '*Shock* wave below!' : '*Shock* wave!';
+    if (me.spot >= 0) return { kind: 'wave', title, button: touch ? 'Get out and jump' : 'E to get out, then jump', press: 'interact', open: true, left: wave.arrives / wave.total, beat: null };
     const open = wave.arrives <= JUMP_CUE_MS;
-    return { kind: 'wave', title: open ? '*Jump!*' : '*Shock* wave!', button: !open ? 'Get ready to jump' : touch ? 'Tap to jump' : 'Press Space', press: 'jump', open, left: wave.arrives / (open ? JUMP_CUE_MS : wave.total), beat: null };
+    return { kind: 'wave', title: open ? '*Jump!*' : title, button: !open ? 'Get ready to jump' : touch ? 'Tap to jump' : 'Press Space', press: 'jump', open, left: wave.arrives / (open ? JUMP_CUE_MS : wave.total), beat: null };
   }
 
   /** Sound wave rings on each knock, and the verdict for both sides once the window has closed. */
@@ -764,8 +824,8 @@ export class Game {
     }
     if (c.done) return;
     this.callShown = { at: c.at, beat: 0 };
-    this.fx.callWave(c.x, c.z, CALL.radius);                              // all three knocks
-    this.audio.play('call', { at: me?.id === c.by ? null : { x: c.x, y: 1.4, z: c.z }, gain: 1.2, range: 45, ref: 7, beat: CALL.beatMs / 1000, skip: clamp((t - c.at) / 1000, 0, 1) });
+    this.fx.callWave(c.x, c.y, c.z, CALL.radius);                              // all three knocks
+    this.audio.play('call', { at: me?.id === c.by ? null : { x: c.x, y: c.y + 1.4, z: c.z }, gain: 1.2, range: 45, ref: 7, beat: CALL.beatMs / 1000, skip: clamp((t - c.at) / 1000, 0, 1) });
   }
 
   // ---- events --------------------------------------------------------------------------------------------
@@ -785,25 +845,25 @@ export class Game {
     const spot = this.level.spots[e.spot], watching = !me || me.role !== 'seeker';
     if (blind && e.type !== 'join' && e.type !== 'left') return;                  // counting: no hints at all
     switch (e.type) {
-      case 'swing': if (!own && by) audio.play('whoosh', { at: { x: by.x, y: 1.4, z: by.z }, range: 14 }); break;
+      case 'swing': if (!own && by) audio.play('whoosh', { at: { x: by.x, y: by.y + 1.4, z: by.z }, range: 14 }); break;
       case 'hit': return this.onHit(e, S, me);
       case 'whiff': if (own) this.hitFence(); break;
       case 'search': {
         if (!spot) break;
-        audio.play('knock', { at: { x: spot.x, y: 0.7, z: spot.z }, range: 18, gain: 1.1 });
-        audio.play('rustle', { at: { x: spot.x, y: 0.7, z: spot.z }, delay: 0.05 });
+        audio.play('knock', { at: { x: spot.x, y: spot.y + 0.7, z: spot.z }, range: 18, gain: 1.1 });
+        audio.play('rustle', { at: { x: spot.x, y: spot.y + 0.7, z: spot.z }, delay: 0.05 });
         this.view.spotShake(spot.id, true);
-        if (spot.type === 'bush') fx.leaves(spot.x, 0.8, spot.z); else fx.dust(spot.x, 0.3, spot.z);
+        if (spot.type === 'bush') fx.leaves(spot.x, spot.y + 0.8, spot.z); else fx.dust(spot.x, spot.y + 0.3, spot.z);
         if (own) { this.rig.shake(0.2); if (!e.found) hud.feed(`Nobody ${SPOT_NAMES[spot.type]}`, TEAL); }
         break;
       }
       case 'slam':
-        audio.play('leap', { at: own ? null : { x: e.x, y: 1.5, z: e.z }, range: 34, ref: 5, gain: 1.1 });
+        audio.play('leap', { at: own ? null : { x: e.x, y: e.y + 1.5, z: e.z }, range: 34, ref: 5, gain: 1.1 });
         if (own) this.knocked = { n: 0, until: e.t + SLAM.windupMs + WAVE_MS + 900 };
         break;
       case 'impact': {
-        const d = Math.hypot(e.x - this.audio.ear.x, e.z - this.audio.ear.z);
-        audio.play('boom', { at: own ? null : { x: e.x, y: 0.5, z: e.z }, range: 60, ref: 9, gain: 1.15 });
+        const d = ears(e, this.focus ?? e);
+        audio.play('boom', { at: own ? null : { x: e.x, y: e.y + 0.5, z: e.z }, range: 60, ref: 9, gain: 1.15, through: 1 });
         this.rig.shake(clamp(1.3 - d / 24, 0.2, 1.3), clamp(0.75 - d / 30, 0.1, 0.7));
         if (d < SLAM.radius * 1.5) buzz('wave', this.settings);
         break;
@@ -812,12 +872,12 @@ export class Game {
         const b = this.pieces[e.piece];
         if (!b) break;
         // the last smack on the boards took the door along: that sound is already playing
-        audio.play('smash', { at: { x: b.x, y: 1, z: b.z }, kind: b.kind, range: 26, gain: e.type === 'crack' ? 0.6 : S.events.some(q => q.type === 'boardHit' && this.openings[q.op]?.piece === b.id && e.t - q.t < 100) ? 0.4 : 1 });
+        audio.play('smash', { at: { x: b.x, y: b.y, z: b.z }, kind: b.kind, range: 26, gain: e.type === 'crack' ? 0.6 : S.events.some(q => q.type === 'boardHit' && this.openings[q.op]?.piece === b.id && e.t - q.t < 100) ? 0.4 : 1 });
         if (own) { this.rig.shake(e.type === 'crack' ? 0.15 : 0.3); buzz('smash', this.settings); }
         break;
       }
       case 'boardUp': case 'boardHit': case 'boardOff': {
-        const o = this.openings[e.op], at = o && { x: o.x, y: 1.1, z: o.z };
+        const o = this.openings[e.op], at = o && { x: o.x, y: o.y + 1.1, z: o.z };
         if (!o) break;
         if (e.type === 'boardUp') { audio.play('hammer', { at, last: true, range: BOARD.noiseRadius * 2 }); break; }
         audio.play(e.type === 'boardOff' ? 'pry' : 'planks', { at, last: !e.left, range: e.type === 'boardOff' ? 14 : 28, gain: 1.1 });
@@ -828,12 +888,12 @@ export class Game {
       case 'knock': {
         const hit = S.players.find(p => p.id === e.target), self = e.target === me?.id;
         if (!hit) break;
-        audio.play('oof', { at: self ? null : { x: hit.x, y: 0.8, z: hit.z }, range: 22 });
+        audio.play('oof', { at: self ? null : { x: hit.x, y: hit.y + 0.8, z: hit.z }, range: 22 });
         if (self) { hud.flash('dizzy'); this.rig.shake(0.7); buzz('down', this.settings); } else if (S.slam?.by === me?.id) {
-          fx.reveal(e.target, hit.x, 0.8, hit.z, SLAM.stunMs);
-          this.ping({ x: hit.x, z: hit.z, kind: 'reveal', color: CORAL, ms: SLAM.stunMs });
+          fx.reveal(e.target, hit.x, hit.y + 0.8, hit.z, SLAM.stunMs);
+          this.ping({ x: hit.x, y: hit.y, z: hit.z, kind: 'reveal', color: CORAL, ms: SLAM.stunMs });
           const n = this.knocked ? ++this.knocked.n : 1;
-          hud.banner(`*${n}* knocked down`, 'Get them before they are up!', { ms: 2000 });
+          hud.banner(`*${n}* knocked down`, 'Get them before they are up!', { ms: 2000, delay: n > 1 ? 0 : 300 });
         }
         break;
       }
@@ -841,15 +901,15 @@ export class Game {
       case 'door': {
         const d = this.level.doors[e.door];
         if (!d || (own && this.ownDoor?.id === e.door && t < this.ownDoor.until)) break;
-        audio.play('door', { at: { x: d.x, y: 1, z: d.z }, open: e.open, range: 16 });
+        audio.play('door', { at: { x: d.x, y: d.y + 1, z: d.z }, open: e.open, range: 16 });
         this.view.doorPulse(e.door);
         break;
       }
       case 'enter': case 'leave':
         if (!spot) break;
-        audio.play('rustle', { at: { x: spot.x, y: 0.6, z: spot.z }, range: 9, gain: own ? 0.9 : 0.6 });
+        audio.play('rustle', { at: { x: spot.x, y: spot.y + 0.6, z: spot.z }, range: 9, gain: own ? 0.9 : 0.6 });
         // a seeker who is close by may see the furniture move, not who moved it
-        if (watching || lineOfSight(this.world, this.audio.ear, { x: spot.x, y: 1.2, z: spot.z })) this.view.spotShake(spot.id, false);
+        if (watching || lineOfSight(this.world, this.audio.ear, { x: spot.x, y: spot.y + 1.2, z: spot.z })) this.view.spotShake(spot.id, false);
         break;
       case 'noise': return this.onNoise(e, me, own);
       case 'taunt':
@@ -857,7 +917,7 @@ export class Game {
         if (own) hud.banner(e.points ? `*+${e.points}* aura` : 'Too *far* away', e.points ? 'He heard that. Move!' : 'Taunts only count close to Tung Tung.', { ms: 1800 });
         break;
       case 'answer':
-        if (watching && by) audio.play('answer', { at: own ? null : { x: by.x, y: 1, z: by.z }, gain: 0.7, range: 16 });
+        if (watching && by) audio.play('answer', { at: own ? null : { x: by.x, y: by.y + 1, z: by.z }, gain: 0.7, range: 16 });
         break;
       case 'reveal':
         if (e.target === me?.id) {
@@ -865,8 +925,8 @@ export class Game {
           audio.play('alert');
           this.rig.shake(0.25);
         } else if (me?.role === 'seeker' || !this.alive) {
-          fx.reveal(e.target, e.x, 0.8, e.z, CALL.revealMs);
-          if (me?.role === 'seeker') this.ping({ x: e.x, z: e.z, kind: 'reveal', color: CORAL, ms: CALL.revealMs });
+          fx.reveal(e.target, e.x, e.y + 0.8, e.z, CALL.revealMs);
+          if (me?.role === 'seeker') this.ping({ x: e.x, y: e.y, z: e.z, kind: 'reveal', color: CORAL, ms: CALL.revealMs });
         }
         break;
       case 'decoy': if (own) hud.banner('Alarm *set*', 'It rings in 3 seconds.', { ms: 1500 }); break;
@@ -875,9 +935,10 @@ export class Game {
     }
   }
 
-  /** The one thing that does not break. */
+  /** What does not break: the fence, and the boards on the beams and at the head of the stairs. */
   hitFence() {
     const { actor: a, input } = this;
+    if (this.surface) { this.audio.play('knock', { gain: 1.1 }); this.rig.shake(0.12); this.hud.feed(`This ${this.surface} holds here`, HONEY); return; }
     for (const turn of [0, -0.4, 0.4]) {
       const [fx, fz] = fwd(input.yaw + turn), hit = raycast(this.world, a.x, a.y + 1.1, a.z, fx, 0, fz, SWING.range);
       if (hit?.solid.kind !== 'fence') continue;
@@ -892,9 +953,9 @@ export class Game {
 
   onHit(e, S, me) {
     const { hud, audio, fx } = this, target = S.players.find(p => p.id === e.target), mine = e.target === me?.id;
-    fx.hit(e.x, 0.9, e.z, 'BONK!', (mine || e.by === me?.id) && this.camera.aspect > 1 ? 4 : 0);
-    audio.play('crack', { at: mine ? null : { x: e.x, y: 1, z: e.z }, range: 40, ref: 4, gain: 1.2 });
-    audio.play('bass', { at: mine || e.by === me?.id ? null : { x: e.x, y: 1, z: e.z }, range: 60, ref: 9, gain: 0.9, delay: 0.1 });
+    fx.hit(e.x, e.y + 0.9, e.z, 'BONK!', (mine || e.by === me?.id) && this.camera.aspect > 1 ? 4 : 0);
+    audio.play('crack', { at: mine ? null : { x: e.x, y: e.y + 1, z: e.z }, range: 40, ref: 4, gain: 1.2 });
+    audio.play('bass', { at: mine || e.by === me?.id ? null : { x: e.x, y: e.y + 1, z: e.z }, range: 60, ref: 9, gain: 0.9, delay: 0.1 });
     if (target) this.voice.say('caught', target.color, 450);
     if (target && !mine && e.by !== me?.id) hud.feed(`${target.name} got bonked`, PLAYER_COLORS[target.color]);
     if (mine) {
@@ -904,25 +965,26 @@ export class Game {
   }
 
   onNoise(e, me, own) {
-    const { audio, fx } = this, at = { x: e.x, y: 0.8, z: e.z }, seeker = me?.role === 'seeker';
+    const { audio, fx } = this, at = { x: e.x, y: e.y + 0.8, z: e.z }, seeker = me?.role === 'seeker';
     if (e.kind === 'cough') audio.play('cough', { at: own ? null : at, range: e.r * 1.4 });
     else if (e.kind === 'taunt') audio.play('giggle', { at: own ? null : at, range: e.r * 1.8 });
-    else if (e.kind === 'rustle') { audio.play('rustle', { at, range: e.r * 1.6, gain: 0.55 }); this.shakeNear(e.x, e.z); }
+    else if (e.kind === 'rustle') { audio.play('rustle', { at, range: e.r * 1.6, gain: 0.55 }); this.shakeNear(e); }
     else if (e.kind === 'hammer' && !own) audio.play('hammer', { at, range: e.r * 2 });
-    else if (e.kind === 'land' && !own) audio.play('land', { at, range: e.r * 1.5 });
+    else if ((e.kind === 'land' || e.kind === 'crash') && !own) audio.play(e.kind, { at, range: e.r * 1.5 });
+    const same = floorDiff(this.focus ?? e, e) === 0, tall = indoors(this.level, e.x, e.y, e.z) ? 2.4 : 7;          // a beam ends at the ceiling
     if (own) {
-      if (e.kind === 'cough' || e.kind === 'taunt') fx.ping(e.x, e.z, PING_COLOR[e.kind], e.r * 0.5);
-      if (e.kind === 'hammer') fx.ping(e.x, e.z, PING_COLOR.hammer, 1.6, { beam: false, through: false, seconds: 0.7, alpha: 0.35 });
+      if (e.kind === 'cough' || e.kind === 'taunt') fx.ping(e.x, e.y, e.z, PING_COLOR[e.kind], e.r * 0.5, { tall });
+      if (e.kind === 'hammer') fx.ping(e.x, e.y, e.z, PING_COLOR.hammer, 1.6, { beam: false, through: false, seconds: 0.7, alpha: 0.35 });
       return;
     }
-    if (seeker && e.by !== me.id && (e.kind === 'ping' || Math.hypot(e.x - me.x, e.z - me.z) <= e.r)) {
+    if (seeker && e.by !== me.id && (e.kind === 'ping' || ears(e, this.focus ?? me) <= e.r)) {
       const quiet = e.kind === 'step' || e.kind === 'land';
       if (e.kind === 'ping') audio.play('bell', { f: 660, gain: 0.5 });
-      fx.ping(e.x, e.z, PING_COLOR[e.kind], quiet ? 1 : e.kind === 'rustle' ? 1.2 : e.kind === 'hammer' ? 1.6 : 2.6);
-      this.ping({ x: e.x, z: e.z, kind: e.kind, color: PING_COLOR[e.kind], ms: quiet ? 900 : PING_SHOW_MS, by: e.by });
+      fx.ping(e.x, e.y, e.z, PING_COLOR[e.kind], quiet ? 1 : e.kind === 'rustle' ? 1.2 : e.kind === 'hammer' ? 1.6 : 2.6, { tall, beam: same, alpha: same ? 1 : 0.35 });
+      this.ping({ x: e.x, y: e.y, z: e.z, kind: e.kind, color: PING_COLOR[e.kind], ms: quiet ? 900 : PING_SHOW_MS, by: e.by });
     } else if (!seeker && e.kind === 'ping' && e.by === me?.id) this.hud.banner('He can *sense* you', 'Keep moving.', { alarm: true, ms: 1700 });
   }
-  shakeNear(x, z) { const s = this.level.spots.find(q => Math.hypot(q.x - x, q.z - z) < 0.6); if (s && !this.blind) this.view.spotShake(s.id, false); }
+  shakeNear({ x, y, z }) { const s = this.level.spots.find(q => sameFloor(q, { y }) && Math.hypot(q.x - x, q.z - z) < 0.6); if (s && !this.blind) this.view.spotShake(s.id, false); }
 
   ping(p) {
     this.pings = this.pings.filter(q => q.kind !== p.kind || q.by !== p.by || p.kind === 'reveal');
@@ -931,7 +993,7 @@ export class Game {
 
   // ---- hud ------------------------------------------------------------------------------------------------
 
-  showHud(S, me, alive, t, danger, final, blind, seekerDist) {
+  showHud(S, me, alive, t, danger, final, blind, he) {
     const { hud } = this, role = me?.role ?? 'none', seeking = S.phase === PHASE.SEEKING, left = Math.max(0, S.phaseEnd - t);
     const active = alive && S.phase !== PHASE.RESULTS, { job } = this.boarding, hiding = active && role === 'hider', spot = hiding ? this.level.spots[me.spot] : null;
     if (final && !this.finalShown && left > FINAL.lastMs - 4000) { this.voice.say('last'); this.audio.play('bass', { gain: 0.8 }); hud.banner('Last *30 seconds*', role === 'seeker' ? 'You are faster now. Finish it!' : active ? 'He is faster and can sense you.' : 'Tung Tung is faster now.', { alarm: true, ms: 3000 }); }
@@ -947,16 +1009,20 @@ export class Game {
     if (S.phase !== PHASE.RESULTS && second <= 5 && second > 0 && second !== this.lastTick) { this.lastTick = second; this.audio.play('tung', { gain: 0.35, pitch: 1.5 }); }
     const hiders = S.players.filter(p => p.role === 'hider'), kids = hiders.map(p => ({ color: p.color, caught: p.status !== 'alive', name: p.name }));
     this.target = active && !spot && !blind ? this.findTarget(S, me, t) : null;
+    this.rail = active && !spot && !blind && !this.target && this.actor.grounded && railAhead(this.world, this.actor, this.input.yaw);
+    this.surface = active && role === 'seeker' && seeking ? this.aim().surface : null;
     const showBoard = S.phase === PHASE.RESULTS ? this.clock - this.resultsAt > RESULTS_DELAY_MS : this.showScores;
     const { status } = this.session, call = this.callFor(S, me, t), wave = this.waveFor(S, me, t), callout = active ? this.callout(me, call, wave, t) : null;
+    if (hiding && seeking && !callout && he.dl === 1 && he.flat < 3 && t - this.aboveAt > ABOVE_EVERY_MS) { this.aboveAt = t; hud.feed('He is right above you', CORAL); }
     if (showBoard && S.phase === PHASE.RESULTS && !this.boardShown) hud.banner('');                         // nothing over the table
     this.boardShown = showBoard;
-    if (hiding && (spot || job || (this.hasMoved && t - S.phaseStart > 5000))) hud.hideCard();       // read, or already doing it
-    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot, callout?.press === 'jump' && callout.open) : [], crowded = this.input.touch && !!(this.target || this.opening || !this.hasMoved), tip = active && !blind && !callout && !crowded ? this.coach.pick(this.tips(S, me, t, seeking, seekerDist), t) : null;
+    if (hiding && (spot || job || (this.hasMoved && t - S.phaseStart > (this.input.touch ? 2500 : 5000)))) hud.hideCard();       // read, or already doing it
+    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot, callout?.press === 'jump' && callout.open) : [], crowded = this.input.touch && !!(this.target || this.opening || !this.hasMoved), tip = active && !blind && !callout && !crowded ? this.coach.pick(this.tips(S, me, t, seeking, he.d), t) : null;
     hud.update({
       phase: S.phase, timed: true, left, total: Math.max(1, S.phaseEnd - S.phaseStart), final, round: S.round, rounds: S.rounds,
       me: { role, color: me?.color ?? 0 }, score: me?.score ?? 0, caught: me?.status === 'caught', kids,
       net: status === 'reconnecting' ? 'Connection lost, trying again' : this.migratedAt && t - this.migratedAt < 3000 ? 'The host left, the game goes on' : null,
+      floor: blind || !this.focus ? null : this.sign.update(this.level, this.focus, t),
       danger: danger * 0.9, inSpot: !!spot, reticle: active && role === 'seeker' && !blind,
       stamina: active && !spot && !blind ? this.actor.stamina : null, breath: spot ? me.breath : null,
       hints: active && !blind && !callout && !job ? this.hints(S, me, spot, tip, t - S.phaseStart) : [],
@@ -967,7 +1033,10 @@ export class Game {
       watching: !active && S.phase !== PHASE.RESULTS && !(me?.status === 'caught' && t - me.caughtAt < CAUGHT_SHOW_MS) ? this.watching : null, mayEnd: this.mayEnd(S),
     });
     this.guides = hiding && !spot && !callout ? this.nearSpots(S, me, t) : [];
-    this.waveFrom = wave && active ? wave.from : null;
+    this.signs = hiding && !spot && !callout && !seeking ? stairPins(this.level, this.actor, this.freeSpots(S, me, t))
+      : active && role === 'seeker' && seeking && !blind && t - S.phaseStart < STAIRS_MS ? stairPins(this.level, this.actor, this.level.spots) : [];      // where the stairs are is the first thing he has to know
+    const slammer = hiding && !wave && S.players.find(p => p.role === 'seeker' && p.slamAt), from = slammer && (S.slam ?? slammer);
+    this.waveFrom = wave && active ? wave.from : from && floorDiff(this.actor, from) && ears(from, this.actor) < 18 ? from : null;            // on other floors it only shakes, but one likes to know
     if (callout?.kind === 'wave' && callout.open && this.waveBuzz !== wave.at) { this.waveBuzz = wave.at; buzz('ready', this.settings); }        // jump now
     const leader = S.leaderId === this.session.selfId;
     hud.board(showBoard ? {
@@ -991,7 +1060,7 @@ export class Game {
   /** Sahur in front of a boarded door or window. */
   smackHint(S) {
     const left = S.boards[boardsAhead(this.world, this.actor, this.input.yaw)];
-    return left ? { key: this.input.touch ? null : 'Click', text: left > 1 ? `Smack the boards (${left} hits)` : 'Smack the boards once more', press: 'primary' } : null;
+    return left ? { key: this.input.touch ? null : 'Click', text: left > 1 ? `Smack the boards (${left} hits)` : 'Smack the boards once more', press: 'primary' } : this.surface ? { key: this.input.touch ? null : 'Click', text: `Smack the ${this.surface}`, press: 'primary' } : null;
   }
   hint(me, spot, tip, sincePhase) {
     const { input, target } = this, key = k => (input.touch ? null : k);
@@ -1002,9 +1071,10 @@ export class Game {
     if (target?.kind === 'door') return { key: key('E'), text: this.world.doors[target.id] ? 'Close the door' : 'Open the door', press: 'interact' };
     if (tip?.id === 'look') return { key: null, text: tip.text, press: null };
     if (!this.hasMoved && sincePhase > 4000 && !this.opening && !this.hud.cardOpen) return { key: key('W A S D'), text: input.touch ? `${this.settings.lefty ? 'Right' : 'Left'} thumb moves you` : 'Move', press: null };
+    if (this.rail) return { key: key('Space'), text: 'Over the railing', press: 'jump' };
     if (me.role !== 'hider') return null;
     const a = this.actor, [fx, fz] = fwd(input.yaw);
-    const near = this.level.windows.some(w => { const dx = w.x - a.x, dz = w.z - a.z, d = Math.hypot(dx, dz); return d < 1.5 && (dx * fx + dz * fz) / (d || 1) > 0.6 && !this.openings.some(o => this.world.boards[o.index] && Math.hypot(o.x - w.x, o.z - w.z) < 1); });
+    const near = this.level.windows.some(w => { const dx = w.x - a.x, dz = w.z - a.z, d = Math.hypot(dx, dz); return sameFloor(a, w) && d < 1.5 && (dx * fx + dz * fz) / (d || 1) > 0.6 && !this.openings.some(o => this.world.boards[o.index] && o.piece === this.windowPiece.get(w)); });
     return near ? { key: key('Space'), text: 'Jump through the window', press: 'jump' } : null;
   }
 
@@ -1014,6 +1084,7 @@ export class Game {
     add('look', this.input.lockRefused && !this.input.touch && !this.input.dragged);
     if (me.role === 'seeker') {
       add('swing', true);
+      add('floor', storeyAt(this.actor.y) > 0 && !this.surface);
       add('call', t - S.phaseStart > 9000 && t >= me.callReadyAt);
     } else if (me.spot < 0 && !seeking) {
       add('board', this.opening && !this.opening.pry && !this.opening.blocked && me.planks > 0 && this.hasMoved);
@@ -1025,28 +1096,35 @@ export class Game {
     return list;
   }
 
-  /** The free hiding places worth pointing out, with their distance. */
+  freeSpots(S, me, t) {
+    const taken = new Set(S.players.map(p => p.spot));
+    return t < me.noSpotUntil ? [] : this.level.spots.filter(s => !taken.has(s.id) && !this.isBroken(this.spotPiece.get(s.id)));
+  }
+  /** The free hiding places worth pointing out, with their distance: only those on this floor. */
   nearSpots(S, me, t) {
-    const [count, reach] = MARKERS[S.phase] ?? [0, 0], a = this.actor, taken = new Set(S.players.map(p => p.spot));
-    if (t < me.noSpotUntil) return [];
-    return this.level.spots.map(s => ({ s, d: Math.hypot(s.x - a.x, s.z - a.z), reach }))
-      .filter(({ s, d }) => d < reach && !taken.has(s.id) && !this.isBroken(this.spotPiece.get(s.id))).sort((p, q) => p.d - q.d).slice(0, count);
+    const [count, reach] = MARKERS[S.phase] ?? [0, 0], a = this.actor;
+    return this.freeSpots(S, me, t).map(s => ({ s, d: Math.hypot(s.x - a.x, s.z - a.z), reach })).filter(({ s, d }) => d < reach && sameFloor(a, s)).sort((p, q) => p.d - q.d).slice(0, count);
   }
 
   /** On every frame: whatever on the screen is tied to a place in the world. */
   follow(t) {
     const { w, h, point: v } = this, eye = this.camera.position, bearing = p => angDiff(this.rig.yaw, Math.atan2(-(p.x - eye.x), -(p.z - eye.z)));
-    this.hud.updateMarkers(this.guides.flatMap(({ s, d, reach }) => {
-      v.set(s.x, s.box.y1 + 0.35, s.z).project(this.camera);
-      if (v.z > 1 || Math.abs(v.x) > 0.96 || Math.abs(v.y) > 0.9) return [];
+    const onScreen = (px, py, pz, wide) => {
+      v.set(px, py, pz).project(this.camera);
+      if (v.z > 1 || Math.abs(v.x) > wide || Math.abs(v.y) > 0.9) return null;
       const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
-      if (y < 170 && Math.abs(x - w / 2) < 140) return [];                           // that is where the clock is
-      return { icon: s.type, x, y, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
+      return y < 170 && Math.abs(x - w / 2) < 140 ? null : { x, y };                 // that is where the clock is
+    };
+    this.hud.updateStairs(this.signs.flatMap(p => { const at = onScreen(p.x, p.y + 1.5, p.z, 0.86); return at ? { ...at, dl: p.dl, n: p.n } : []; }));
+    this.hud.updateMarkers(this.guides.flatMap(({ s, d, reach }) => {
+      const at = onScreen(s.x, s.box.y1 + 0.35, s.z, 0.96);
+      return !at ? [] : { ...at, icon: s.type, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
     }));
     if (this.pings.some(p => p.until <= t)) this.pings = this.pings.filter(p => p.until > t);
-    const pointers = this.pings.map(p => ({ id: p.id, kind: p.kind, color: p.color, alpha: clamp((p.until - t) / 500, 0, 1), angle: bearing(p) }));
-    if (this.waveFrom) pointers.push({ id: 'slam', kind: 'slam', color: CORAL, alpha: 1, angle: bearing(this.waveFrom) });
-    this.hud.updatePointers(pointers.filter(p => Math.abs(p.angle) > 0.5));           // what is ahead already has its ring in the world
+    const here = this.focus ?? eye, place = (p, id, kind, color, alpha) => { const dl = floorDiff(here, p); return { id, kind, color, alpha, angle: bearing(p), dl, over: dl !== 0 && Math.hypot(p.x - here.x, p.z - here.z) < 2.5 }; };
+    const pointers = this.pings.map(p => place(p, p.id, p.kind, p.color, clamp((p.until - t) / 500, 0, 1)));
+    if (this.waveFrom) pointers.push(place(this.waveFrom, 'slam', 'slam', CORAL, 1));
+    this.hud.updatePointers(pointers.filter(p => p.dl || Math.abs(p.angle) > 0.5));   // what is ahead on this floor already has its ring in the world
   }
 
   /** jump = now is the moment to do so. */
@@ -1056,12 +1134,12 @@ export class Game {
       { id: 'swing', slot: 'primary', icon: 'bat', label: touch ? 'Bat' : 'Swing', key: 'Click', press: 'primary', ...cool(Math.max(me.swingReadyAt, this.swing.readyAt), SWING.cooldownMs) },
       { id: 'call', slot: 's4', icon: 'call', label: 'Knock', key: 'Q', press: 'ability', ...cool(me.callReadyAt, CALL.cooldownMs) },
       { id: 'slam', slot: 's5', icon: 'slam', label: 'Slam', press: 'slam', touchOnly: true, ready: me.ult, left: 0, charged: me.ult >= 1 && !me.slamAt },
-      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', press: 'jump', touchOnly: true, ...always },
+      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', press: 'jump', touchOnly: true, charged: this.rail, ...always },
     ];
     const { job } = this.boarding, door = this.target?.kind === 'door', use = spot ? ['exit', 'Get out'] : door ? ['door', this.world.doors[this.target.id] ? 'Close' : 'Open'] : ['hide', 'Hide'];
     return [
       { id: 'use', slot: 'primary', icon: use[0], label: use[1], press: 'interact', touchOnly: true, idle: !spot && !this.target, ...always },
-      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', key: 'Space', press: 'jump', used: !!spot, charged: jump, ...always },
+      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', key: 'Space', press: 'jump', used: !!spot, charged: jump || this.rail, ...always },
       { id: 'crouch', slot: 's4', icon: 'crouch', label: 'Sneak', key: 'C', press: 'crouch', used: !!spot, on: !spot && this.actor.crouch, ...always },
       { id: 'board', slot: 's5', icon: 'planks', label: touch ? 'Planks' : 'Board up', key: 'B', hold: 'board', count: me.planks, used: !!spot || !(me.planks || this.opening?.pry), on: !!job, idle: !this.opening || !!this.opening.blocked, ready: job ? boardProgress(job, t) : 1, left: 0 },
       { id: 'taunt', slot: 's1', icon: 'taunt', label: 'Taunt', key: 'Q', press: 'ability', used: !seeking, ...cool(me.tauntReadyAt, TAUNT.cooldownMs) },

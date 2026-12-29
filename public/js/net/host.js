@@ -11,7 +11,7 @@ const MAX_BAD_STEPS = 10;
 // During a round, someone whose page has gone quiet (closed, crashed, a phone that switched apps) loses their place after
 // this long. The seeker sooner, because nobody else can play without one; while hiding he may still be building the map.
 // Out of touch for quietMs (states come at least four times a second), and nobody waits for them to lead or to seek next.
-export const AWAY = { quietMs: 1200, seekerMs: 8000, hidingMs: 16000, othersMs: 20000 };
+export const AWAY = { quietMs: 1200, seekerMs: 8000, reloadMs: 10000, hidingMs: 16000, othersMs: 20000 };
 const REPLAY_MS = 2500;            // after a migration, see admit()
 const KEPT = ['score', 'roundScore', 'seeks', 'catches', 'ack'];      // what they get back if they return during the same match
 const MAX_KEPT = 50;
@@ -31,6 +31,8 @@ export function randomCode() {
 
 /** An Error with a machine readable `.code`, used for everything the UI may want to explain. */
 export const netError = (code, message) => Object.assign(new Error(message), { code });
+/** Pages and games of different versions never meet: their houses, impacts and messages differ. */
+export const versionError = () => netError('version', 'This page is out of date. Please reload it.');
 
 export class HostRunner {
   /**
@@ -91,9 +93,19 @@ export class HostRunner {
   /** The connection of this player has closed. Undone by their next state. */
   disconnected(id) { if (this.members.has(id)) this.gone.add(id); }
 
-  /** A newcomer who was here before under another id gets their score and turns back: `same(former id)` tells. */
+  /**
+   * A newcomer who was here before under another id: `same(former id)` tells. If the old seat is still there they get it
+   * back with its role, otherwise their score and turns.
+   */
   reclaim(id, same) {
     if (this.members.has(id) || this.kept.has(id)) return;
+    const seat = [...this.members].find(same);
+    if (seat !== undefined && this.guard('rename', () => { if (!this.sim.rename(seat, id)) throw new Error('no such seat'); })) {
+      for (const of of [this.members, this.heard, this.gone]) of.delete(seat);
+      this.members.add(id);
+      this.heard.set(id, this.clock.now());
+      return;
+    }
     const former = [...this.kept.keys()].findLast(same);
     if (former === undefined) return;
     this.kept.set(id, { ...this.kept.get(former), ack: 0 });
@@ -124,7 +136,7 @@ export class HostRunner {
     if (!this.inRound) return;
     const { seekerId, phase } = this.snapshot;
     for (const id of [...this.members]) {
-      const seekerMs = phase === PHASE.HIDING && !this.gone.has(id) ? AWAY.hidingMs : AWAY.seekerMs;       // a page that builds its map keeps the connection
+      const seekerMs = this.gone.has(id) ? AWAY.reloadMs : phase === PHASE.HIDING ? AWAY.hidingMs : AWAY.seekerMs;       // a page that builds its map keeps the connection
       if (now - this.heard.get(id) > (id === seekerId ? seekerMs : this.awayMs)) this.drop(id);
     }
   }
@@ -170,6 +182,9 @@ export class HostRunner {
       this.onSnapshot(this.encoded, this.snapshot);
     });
   }
+
+  /** Practice only: whoever is out does not have to wait. */
+  endRound() { this.sim.phaseEnd = this.sim.t; }
 
   stop() { this.stopLoop(); this.paused = true; }
 

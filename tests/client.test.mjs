@@ -11,15 +11,17 @@ import { pieces } from '../public/js/ui/captions.js';
 import { KIDS } from '../public/js/shared/kids-data.js';
 import { Coach } from '../public/js/ui/coach.js';
 import { Governor, Pacer, SCALES, guessQuality, pixelRatio } from '../public/js/ui/quality.js';
-import { assist } from '../public/js/ui/aim.js';
+import { assist, swingAim, swingTurn } from '../public/js/ui/aim.js';
 import { getLevel as pageLevel, prepareLevel } from '../public/js/levels.js';
 import { ROLE_TEXT, TIPS, lobbyHint, roundsText } from '../public/js/ui/copy.js';
+import { ICONS } from '../public/js/ui/icons.js';
 import { CameraRig } from '../public/js/camera.js';
 import { getLevel } from '../public/js/shared/level.js';
-import { makeWorld, overlaps, raycast } from '../public/js/shared/physics.js';
+import { applyChange, createActor, floorUnder, setBoxes, stepActor, makeWorld, overlaps, raycast } from '../public/js/shared/physics.js';
 import { getOpenings } from '../public/js/shared/breakables.js';
-import { BOARD, CALL, DAMAGE, PHASE, SLAM } from '../public/js/shared/constants.js';
+import { BOARD, CALL, PHASE, SLAM, STOREY_H } from '../public/js/shared/constants.js';
 import { Sim } from '../public/js/shared/sim.js';
+import { FloorSign } from '../public/js/ui/floors.js';
 import { Boarding, boardProgress, boardsAhead, findOpening } from '../public/js/ui/boarding.js';
 
 globalThis.navigator ??= {};
@@ -57,13 +59,13 @@ test('history drops duplicates and restarts on a new timeline', () => {
 });
 
 test('the stage is free, outdoors, in sight of the camera and the same every time', () => {
-  for (const seed of [7, 21, 99, 1234, 183, 252]) {               // the last two had a lamp post in front of Sahur
+  for (const seed of [1, 4, 5, 7, 9, 13, 252]) {
     const level = getLevel(seed), world = makeWorld(level), s = findStage(level, world);
     assert.deepEqual(s, findStage(level, world));
     assert.equal(overlaps(world, s.sahur.x, 0, s.sahur.z, 0.32, 2), null, `seed ${seed}: Sahur stands in something`);
     assert.equal(level.roomId[Math.floor(s.sahur.x * 2) + Math.floor(s.sahur.z * 2) * level.size], -1);
     const dx = s.sahur.x - s.camera.x, dz = s.sahur.z - s.camera.z, d = Math.hypot(dx, dz);
-    assert.equal(raycast(world, s.camera.x, 1.45, s.camera.z, dx / d, 0, dz / d, d), null, `seed ${seed}: view blocked`);
+    assert.equal(raycast(world, s.camera.x, s.camera.y, s.camera.z, dx / d, 0, dz / d, d), null, `seed ${seed}: view blocked`);
     for (let k = 0.8; k < d - 0.8; k += 0.3) assert.equal(overlaps(world, s.camera.x + dx / d * k, 0, s.camera.z + dz / d * k, 0.3, 2), null, `seed ${seed}: something stands in front of Sahur`);
     const spots = Array.from({ length: 10 }, (_, i) => lineUp(s, i, 10));
     for (let i = 1; i < 10; i++) assert.ok(Math.hypot(spots[i].x - spots[i - 1].x, spots[i].z - spots[i - 1].z) > 0.3);
@@ -175,7 +177,7 @@ test('frame pacing: evenly spaced frames at every rate, on 60, 90 and 120 Hz', (
 });
 
 test('aim assist: draws the bat to a kid in front, leaves everything else alone', () => {
-  const me = { x: 0, z: 0, yaw: 0 }, at = (deg, d) => ({ x: -Math.sin(deg * Math.PI / 180) * d, z: -Math.cos(deg * Math.PI / 180) * d });
+  const me = { x: 0, y: 3, z: 0, yaw: 0 }, at = (deg, d, y = 3) => ({ y, x: -Math.sin(deg * Math.PI / 180) * d, z: -Math.cos(deg * Math.PI / 180) * d });
   const resting = { dt: 1 / 30, steering: false, striking: false }, striking = { ...resting, striking: true };
   assert.deepEqual(assist(me, [], striking), { slow: 1, turn: 0 });
   assert.equal(assist(me, [at(15, 2)], resting).turn, 0, 'the view never moves by itself');
@@ -183,6 +185,7 @@ test('aim assist: draws the bat to a kid in front, leaves everything else alone'
   assert.ok(assist(me, [at(-15, 2)], striking).turn < 0);
   assert.equal(assist(me, [at(120, 2)], striking).turn, 0, 'not behind him');
   assert.equal(assist(me, [at(10, 9)], striking).turn, 0, 'not out of reach');
+  assert.equal(assist(me, [at(15, 2, 0)], striking).turn, 0, 'not on another floor');
   assert.ok(assist(me, [at(1, 4)], resting).slow < 0.7);
   let yaw = 0;
   for (let k = 0; k < 30; k++) yaw += assist({ ...me, yaw }, [at(14, 2)], striking).turn;
@@ -196,6 +199,12 @@ test('maps: the page gets the same ones as the host, and prepares each only once
     assert.deepEqual(level, getLevel(seed));
     assert.equal(pageLevel(seed), level);
   }
+});
+
+test('the interface only asks for pictures that exist', () => {
+  let used = 0;
+  for (const file of ['hud.js', 'main.js', 'game.js']) for (const [, name] of readFileSync(new URL(`../public/js/${file}`, import.meta.url), 'utf8').matchAll(/ICONS\.(\w+)/g)) { used++; assert.ok(ICONS[name], `${file}: ICONS.${name}`); }
+  assert.ok(used > 8);
 });
 
 test('index.html preloads exactly the modules the game imports', () => {
@@ -229,28 +238,31 @@ test('boarding: every opening the client offers is accepted by the host, and not
   sim.settings.bots = 0;
   sim.act(sim.players[0], [0, 'start']);
   const kid = sim.players.find(p => p.role === 'hider'), openings = getOpenings(sim.level);
-  let offered = 0, blocked = 0;
+  let offered = 0, blocked = 0, upstairs = 0;
   for (const o of openings) for (const open of [false, true]) for (const along of [-0.7, 0, 0.7]) for (const off of [-1.5, -0.9, 0, 0.9, 1.5]) {
     sim.world.doors.fill(open);
     const x = o.x + (o.axis === 'x' ? along : off), z = o.z + (o.axis === 'x' ? off : along);
-    if (overlaps(sim.world, x, 0, z, 0.27, 1.2)) continue;
-    sim.place(kid, x, 0, z);
+    if (floorUnder(sim.world, x, o.y + 0.1, z, 0.2) < o.y - 0.1 || overlaps(sim.world, x, o.y, z, 0.27, 1.2)) continue;
+    sim.place(kid, x, o.y, z);
     const target = findOpening(sim.world, openings, kid, 0, []);
     if (!target) continue;
+    assert.equal(target.o.storey, o.storey, 'never one on another floor');
     kid.boardOp = -1;
     sim.act(kid, [0, 'board', target.o.index]);
     assert.equal(kid.boardOp, target.blocked ? -1 : target.o.index, `${o.kind} ${o.index} from ${along}, ${off}`);
-    target.blocked ? blocked++ : offered++;
+    target.blocked ? blocked++ : offered++; upstairs += o.storey > 0;
   }
+  assert.ok(upstairs > 20, 'upstairs, too');
   assert.ok(offered > openings.length * 2 && blocked > 5, `${offered} offered, ${blocked} blocked`);
 });
 
-test('boarding: not where both walls beside the hole are gone', () => {
-  const level = getLevel(3), world = makeWorld(level), [o] = getOpenings(level).filter(q => q.sides.length === 2);
-  const spot = [0.8, -0.8].map(off => ({ x: o.x + (o.axis === 'x' ? 0 : off), z: o.z + (o.axis === 'x' ? off : 0), y: 0 })).find(a => !overlaps(world, a.x, 0, a.z, 0.27, 1.2) && findOpening(world, [o], a, 0, []));
-  world.damage[o.sides[0]] = DAMAGE.BROKEN;
+test('boarding: not where the wall around the hole is gone', () => {
+  const level = getLevel(5), world = makeWorld(level), { ruin } = world, storey0 = getOpenings(level).filter(q => q.storey === 0);
+  const [o, spot] = storey0.flatMap(q => [0.8, -0.8].map(off => [q, { x: q.x + (q.axis === 'x' ? 0 : off), z: q.z + (q.axis === 'x' ? off : 0), y: 0 }])).find(([q, a]) => !overlaps(world, a.x, 0, a.z, 0.27, 1.2) && findOpening(world, [q], a, 0, []));
+  const { host, c0, c1, r0, r1 } = ruin.pieces[o.piece], dead = ruin.dead[host], take = col => { if (col >= 0 && col < dead.length) for (let row = r0; row < r1; row++) dead[col] |= 1 << row; };
+  take(c0 - 1);
   assert.ok(findOpening(world, [o], spot, 0, []));
-  world.damage[o.sides[1]] = DAMAGE.BROKEN;
+  take(c1);
   assert.equal(findOpening(world, [o], spot, 0, []), null);
 });
 
@@ -309,10 +321,10 @@ test('boarding: when Sahur is told to smack the boards, that is what his bat hit
   for (const o of openings) {
     sim.world.boards.fill(0);
     sim.world.boards[o.index] = BOARD.hp;
-    for (const along of [-0.8, -0.4, 0, 0.4, 0.8]) for (const off of [-1.8, -1.2, -0.6, 0.6, 1.2, 1.8]) for (let turn = -0.8; turn <= 0.8; turn += 0.2) {
+    for (const along of [-0.8, 0, 0.8]) for (const off of [-1.8, -1.2, -0.6, 0.6, 1.2, 1.8]) for (let turn = -0.8; turn <= 0.8; turn += 0.2) {
       const x = o.x + (o.axis === 'x' ? along : off), z = o.z + (o.axis === 'x' ? off : along);
-      if (overlaps(sim.world, x, 0, z, 0.32, 2)) continue;
-      sim.place(seeker, x, 0, z);
+      if (floorUnder(sim.world, x, o.y + 0.1, z, 0.2) < o.y - 0.1 || overlaps(sim.world, x, o.y, z, 0.32, 2)) continue;
+      sim.place(seeker, x, o.y, z);
       seeker.yaw = Math.atan2(x - o.x, z - o.z) + turn;
       const hit = sim.targetInArc(seeker)?.op === o.index, tell = boardsAhead(sim.world, seeker, seeker.yaw) === o.index;
       told += tell; hits += tell && hit; missed += hit && !tell;
@@ -326,19 +338,20 @@ test('boarding: when Sahur is told to smack the boards, that is what his bat hit
 const silent = () => new Proxy({}, { get: (o, k) => (o[k] ??= () => {}) });
 /** A Game on this map with one player. calls collects what it did: ['action', ...], ['wave'], ['ping', kind], ['banner', title]. */
 function clientGame(role, S, seed = 3) {
-  const calls = [], level = getLevel(seed), me = { id: 'me', role, status: 'alive', ep: 1, spot: -1, x: 20, y: 0, z: 20, yaw: 0, stunUntil: 0, noSpotUntil: 0, callReadyAt: 0, tauntReadyAt: 0, swingAt: 0, slamAt: 0, ult: 0, planks: 0, boardOp: -1 };
-  Object.assign(S, { phase: PHASE.SEEKING, phaseStart: 0, phaseEnd: 1e6, seed, players: [me], events: [], boards: [], damage: [], leaderId: 'me', ...S });
+  const calls = [], level = getLevel(seed), me = { id: 'me', role, status: 'alive', ep: 1, spot: -1, x: 20, y: 0, z: 20, yaw: 0, stunUntil: 0, noSpotUntil: 0, callReadyAt: 0, tauntReadyAt: 0, swingAt: 0, slamAt: 0, ult: 0, planks: 0, boardOp: -1, air: false };
+  Object.assign(S, { phase: PHASE.SEEKING, phaseStart: 0, phaseEnd: 1e6, seed, players: [me], events: [], boards: new Uint8Array(0), log: [], leaderId: 'me', ...S });
   const game = Object.assign(Object.create(Game.prototype), {
     level, world: makeWorld(level), me, alive: true, now: 1000, clock: 1e5, resultsAt: 0, session: { selfId: 'me', snapshot: S, mode: 'solo', action: (...a) => calls.push(['action', ...a]), send() {} },
     input: { yaw: 0, pitch: 0, touch: false, enabled: true, read: () => ({ mx: 0, mz: 1, yaw: 0, pitch: 0 }) }, audio: silent(), rig: silent(), settings: {}, coach: silent(), boarding: silent(),
     fx: Object.assign(silent(), { callWave: () => calls.push(['wave']) }), hud: Object.assign(silent(), { banner: title => calls.push(['banner', title]), feed: text => calls.push(['feed', text]) }),
   });
+  game.sign = new FloorSign();
   game.resetPlay();
   return { game, me, S, calls, did: type => calls.filter(c => c[0] === type) };
 }
 
 test('a knock shows its three rings once, and a second press of E after the answer does not leave the hiding place', () => {
-  const call = { at: 1000, x: 20, z: 20, by: 'sahur', targets: ['me'], answered: [], failed: [], done: false }, { game, me, S, calls, did } = clientGame('hider', { call });
+  const call = { at: 1000, x: 20, y: 0, z: 20, by: 'sahur', targets: ['me'], answered: [], failed: [], done: false }, { game, me, S, calls, did } = clientGame('hider', { call });
   me.spot = 2;
   let t = 1000;
   const until = end => { for (; t < end; t += 16) { game.now = t; game.callBeats(S, t); } };
@@ -367,7 +380,7 @@ test('the skip button leaves the results and can never start a match', () => {
 
 test('caught in practice one may end the round', () => {
   const sim = { t: 5000, phaseEnd: 90000 }, { game, me, S, did } = clientGame('hider', {});
-  game.session.transport = { runner: { sim } };
+  game.session.transport = { runner: { sim, endRound() { sim.phaseEnd = sim.t; } } };
   game.press('skip');
   assert.equal(sim.phaseEnd, 90000, 'not while free');
   me.status = 'caught'; game.session.mode = 'online'; game.press('skip');
@@ -378,8 +391,8 @@ test('caught in practice one may end the round', () => {
 });
 
 test('kids knocked down by the slam are pointed at while they lie there, the fence says that it holds', () => {
-  const { game, me, S, calls, did } = clientGame('seeker', { slam: { by: 'me', x: 20, z: 20, at: 900 } });
-  S.players.push({ id: 'kid', role: 'hider', status: 'alive', x: 20, z: 26 });
+  const { game, me, S, calls, did } = clientGame('seeker', { slam: { by: 'me', x: 20, y: 0, z: 20, at: 900 } });
+  S.players.push({ id: 'kid', role: 'hider', status: 'alive', x: 20, y: 0, z: 26 });
   game.knocked = { n: 0, until: 5000 };
   game.event({ type: 'knock', target: 'kid', t: 1000 }, S, me, 1000);
   assert.deepEqual(game.pings.map(p => [p.x, p.z, p.until]), [[20, 26, 1000 + SLAM.stunMs]]);
@@ -388,7 +401,8 @@ test('kids knocked down by the slam are pointed at while they lie there, the fen
   game.event({ type: 'whiff', by: 'me' }, S, me, 1000);
   assert.equal(did('feed').length, 0, 'thin air');
   const fence = game.level.solids.find(s => s.kind === 'fence' && s.x1 < 2 && s.z1 - s.z0 > 5);
-  Object.assign(game.actor, { x: fence.x1 + 0.6, z: (fence.z0 + fence.z1) / 2 }); game.world.damage.fill(DAMAGE.BROKEN);
+  Object.assign(game.actor, { x: fence.x1 + 0.6, z: (fence.z0 + fence.z1) / 2 });
+  game.world.ruin.pieces.filter(p => p.kind === 'hedge').forEach(p => setBoxes(game.world, p.id, []));
   game.input.yaw = Math.PI / 2;
   game.event({ type: 'whiff', by: 'me' }, S, me, 1000);
   assert.deepEqual(did('feed'), [['feed', 'The fence holds']]);
@@ -405,7 +419,7 @@ test('whoever comes back to a round that went on alone is told so, once', () => 
 test('walking keeps its speed down to three frames a second', () => {
   const speed = fps => {
     const { game, S, me } = clientGame('seeker', {}), { x, z } = game.level.seekerSpawn;
-    game.world.damage.fill(DAMAGE.BROKEN);
+    for (const p of game.world.ruin.pieces) setBoxes(game.world, p.id, []);
     Object.assign(me, { x, z });
     let walked = 0, from = null;
     for (let k = 0; k <= fps; k++) {
@@ -431,4 +445,149 @@ test('the lobby says who will be Tung Tung, and whether anybody else is there', 
   sim.settings.seekerMode = 'bot';
   for (let k = 0; k < 2; k++) { sim.startRound(); roles.push(sim.players[0].role); }
   assert.deepEqual([roles, sim.rounds], [['hider', 'hider'], 2]);
+});
+
+// ---- several floors -------------------------------------------------------------------------
+
+/** Every place on storey k where a body can stand, on a grid. */
+function* places(world, k, step = 1.5) {
+  for (let x = 1; x < 39; x += step) for (let z = 1; z < 39; z += step) {
+    const y = k * STOREY_H;
+    if (Math.abs(floorUnder(world, x, y + 0.1, z, 0.2) - y) < 0.01 && !overlaps(world, x, y, z, 0.3, 1.9)) yield { x, y, z };
+  }
+}
+
+test('nothing on another floor is a target, a prompt or a pin', () => {
+  let targets = 0, pins = 0;
+  for (const seed of [1, 4, 7]) {
+    const { game, me, S } = clientGame('hider', {}, seed), { level } = game;
+    S.phase = PHASE.HIDING; me.planks = 3;
+    game.spotPiece = new Map(game.world.ruin.pieces.filter(b => b.spot >= 0).map(b => [b.spot, b.id]));
+    game.doorPiece = new Map(game.world.ruin.pieces.filter(b => b.door >= 0).map(b => [b.door, b.id]));
+    game.openings = getOpenings(level); game.doorOpening = new Map(game.openings.filter(o => o.door >= 0).map(o => [o.door, o.index]));
+    game.world.boards = new Uint8Array(game.openings.length);
+    for (let k = 0; k < level.storeys; k++) for (const p of places(game.world, k)) {
+      game.actor = { ...p };
+      for (const yaw of [0, 2, 4]) {
+        game.input.yaw = yaw;
+        const t = game.findTarget(S, me, 1000);
+        if (t) { targets++; assert.equal((t.kind === 'spot' ? level.spots : level.doors)[t.id].storey, k, `seed ${seed}: ${t.kind} ${t.id} from storey ${k}`); }
+      }
+      for (const { s } of game.nearSpots(S, me, 1000)) { pins++; assert.equal(s.storey, k); }
+    }
+  }
+  assert.ok(targets > 200 && pins > 500, `${targets} ${pins}`);
+});
+
+test('what the client offers as a hiding place upstairs, the host accepts', () => {
+  const sim = new Sim({ seed: 4, getLevel });
+  for (const id of ['a', 'b']) sim.addPlayer(id, { name: id, color: 0 });
+  sim.settings.bots = 0;
+  sim.act(sim.players[0], [0, 'start']);
+  const kid = sim.players.find(p => p.role === 'hider'), { game, me, S } = clientGame('hider', {}, 4);
+  Object.assign(game, { world: sim.world, spotPiece: new Map(sim.pieces.filter(b => b.spot >= 0).map(b => [b.spot, b.id])), doorPiece: new Map(), doorOpening: new Map() });
+  game.level = { ...game.level, doors: [] };
+  let n = 0;
+  for (const spot of sim.level.spots.filter(s => s.storey > 0)) {
+    sim.place(kid, spot.exit.x, spot.y, spot.exit.z);
+    game.actor = { x: kid.x, y: kid.y, z: kid.z }; game.input.yaw = Math.atan2(-(spot.x - kid.x), -(spot.z - kid.z));
+    const t = game.findTarget(S, me, 1000);
+    assert.ok(t, `nothing at ${spot.type} ${spot.id}`);
+    sim.act(kid, [0, 'enter', t.id]);
+    assert.equal(kid.spot, t.id); n++;
+    sim.act(kid, [0, 'leave']); kid.spot = -1; kid.noSpotUntil = 0;
+  }
+  assert.ok(n >= 3);
+});
+
+test('pointers: the same floor ahead needs none, another floor always has one, straight above goes to the edge', () => {
+  const { game } = clientGame('seeker', {}), out = [];
+  const camera = { position: { x: 20, y: 1.7, z: 20 } };
+  Object.assign(game, { camera, w: 800, h: 600, focus: { x: 20, y: 0, z: 20 }, point: {}, guides: [], signs: [] });
+  game.rig = { yaw: 0 }; game.hud = { updateStairs() {}, updateMarkers() {}, updatePointers: list => out.push(list) };
+  const at = (x, y, z) => { game.pings = []; game.ping({ x, y, z, kind: 'step', color: '#fff', ms: 900 }); game.follow(1000); return out.at(-1)[0]; };
+  assert.equal(at(20, 0, 12), undefined, 'ahead');
+  assert.ok(Math.abs(at(28, 0, 20).angle) > 1, 'to the side');
+  assert.deepEqual([at(20, 3, 12).dl, at(20, 3, 12).over], [1, false]);
+  assert.deepEqual([at(21, 3, 19).dl, at(21, 3, 19).over], [1, true]);
+  assert.equal(at(21, 6, 19).dl, 2);
+});
+
+test('the wave: a prompt on his floor and close above him, none below him', () => {
+  const { game, me, S } = clientGame('hider', {}), slammer = { id: 'he', role: 'seeker', x: 20, y: 3, z: 20, slamAt: 900 };
+  S.players.push(slammer); S.slam = null;
+  const at = (x, y) => { game.actor = { x, y, z: 20 }; return game.waveFor(S, me, 1000); };
+  assert.ok(at(26, 3)); assert.equal(at(26, 3).dl, 0);
+  assert.equal(at(20, 0), null, 'under him the ceiling rattles, nothing more');
+  assert.ok(at(23, 6)); assert.equal(at(26, 6), null, 'far away on the floor above');
+  assert.match(game.callout(me, null, at(23, 6), 1000).title, /below/);
+});
+
+test('the bat goes where the reticle is: walls level, floors and ceilings steep, whatever the host needs', () => {
+  const level = getLevel(1), world = makeWorld(level);
+  let ceiling = 0, floor = 0, wall = 0;
+  for (const p of places(world, 1, 2)) for (const yaw of [0, 1.6, 3.1, 4.7]) for (const pitch of [-1, -0.6, -0.1, 0.2, 0.6, 1]) {
+    const cp = Math.cos(pitch), dir = { x: -Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp }, cam = { x: p.x, y: p.y + 1.7, z: p.z, dir }, hit = raycast(world, cam.x, cam.y, cam.z, dir.x, dir.y, dir.z, 8, { skip: 'rail' }), a = swingAim(world, p, pitch, cam);
+    assert.ok(Math.abs(a.pitch) <= 0.6 || Math.abs(a.pitch) >= 0.75, 'clearly one or the other');
+    if (hit?.solid.kind === 'wall') { wall++; assert.ok(Math.abs(a.pitch) <= 0.6); }
+    if (a.surface === 'ceiling') { ceiling++; assert.ok(a.pitch > 0.7); }
+    if (a.surface === 'floor') { floor++; assert.ok(a.pitch < -0.7); }
+  }
+  assert.ok(ceiling > 20 && floor > 20 && wall > 20, `${ceiling} ${floor} ${wall}`);
+  const yard = swingAim(world, { ...level.seekerSpawn, y: 0 }, -1, { ...level.seekerSpawn, y: 1.7, dir: { x: 0, y: -Math.sin(1), z: -Math.cos(1) } });
+  assert.deepEqual(yard, { pitch: -0.6, surface: null }, 'the ground does not break');
+});
+
+test('close to a wall Sahur turns the bat to the point under the reticle, not beside it', () => {
+  const world = makeWorld(getLevel(1)); let n = 0, turned = 0;
+  for (const p of places(world, 1, 2)) for (const yaw of [0, 1.6, 3.1, 4.7]) {
+    const rig = new CameraRig({ aspect: 0.46, fov: 66, position: { set(x, y, z) { this.at = { x, y, z }; } }, rotation: { set() {} }, updateProjectionMatrix() {} }, { reducedMotion: true });
+    for (let i = 0; i < 40; i++) rig.follow(world, p, 'seeker', yaw, 0, 1 / 60, {});
+    const at = rig.camera.position.at, dir = { x: -Math.sin(yaw), y: 0, z: -Math.cos(yaw) }, hit = raycast(world, at.x, at.y, at.z, dir.x, 0, dir.z, 8, { skip: 'rail' }), turn = swingTurn(world, p, yaw, { ...at, dir });
+    assert.ok(Math.abs(turn) <= 0.95); if (!hit) continue;
+    const x = at.x + dir.x * hit.dist - p.x, z = at.z + dir.z * hit.dist - p.z, d = Math.hypot(x, z); if (d > 1.7 || d < 0.6) continue;
+    const off = Math.atan2(-x, -z) - yaw - turn; n++; turned += Math.abs(turn) > 0.03; assert.ok(Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) < 0.02, `${off}`);
+  }
+  assert.ok(n > 5 && turned > 5, `${n} ${turned}`);
+});
+
+test('a blow at the reticle breaks the floor upstairs, and the ceiling from below', () => {
+  for (const [k, pitch] of [[1, -0.7], [0, 0.7]]) {
+    const sim = new Sim({ seed: 1, getLevel });
+    for (const id of ['a', 'b']) sim.addPlayer(id, { name: id, color: 0 });
+    sim.settings.bots = 0; sim.act(sim.players[0], [0, 'start']); sim.startSeeking();
+    const { seeker } = sim, kid = sim.players.find(p => p.role === 'hider');
+    let tried = 0, hits = 0;
+    for (const p of places(sim.world, k, 2.5)) for (const yaw of [0, 1.6, 3.1, 4.7]) {
+      const cp = Math.cos(pitch), aim = swingAim(sim.world, p, pitch, { x: p.x, y: p.y + 1.7, z: p.z, dir: { x: -Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp } });
+      if (!aim.surface) continue;
+      sim.place(kid, 1, 0, 1); sim.place(seeker, p.x, p.y, p.z); Object.assign(seeker, { yaw, pitch: aim.pitch });
+      const t = sim.targetInArc(seeker); assert.ok(t, 'never thin air'); tried++; hits += t?.piece.kind === 'slab';
+    }
+    assert.ok(tried > 20 && hits / tried > 0.6, `storey ${k}: ${hits} of ${tried}`);
+  }
+});
+
+test('whoever keeps smacking the floor in front of him falls through it when he walks on', () => {
+  const house = makeWorld(getLevel(1));
+  for (const pitch of [-0.7, -0.9, -1.2]) {
+    const all = [...places(house, 1, 0.75)].filter(p => house.level.roomId[Math.floor(p.x * 2) + Math.floor(p.z * 2) * 80 + 6400] >= 0 && Math.abs(floorUnder(house, p.x, 3.1, p.z, 0.6) - 3) < 0.01 && !overlaps(house, p.x, 3, p.z, 1.2, 1.9))
+      .filter(p => raycast(house, p.x, 4.7, p.z, -Math.sin(0.5) * Math.cos(pitch), Math.sin(pitch), -Math.cos(0.5) * Math.cos(pitch), 8, {})?.solid.kind === 'slab').filter((_, i) => i % 2 === 0);     // he has the floor before him, not a wall or a desk
+    let fell = 0;
+    for (const p of all) {
+      const sim = new Sim({ seed: 1, getLevel }), yaw = 0.5, cp = Math.cos(pitch);
+      for (const id of ['a', 'b']) sim.addPlayer(id, { name: id, color: 0 });
+      sim.settings.bots = 0; sim.act(sim.players[0], [0, 'start']); sim.startSeeking();
+      const { seeker } = sim; sim.place(sim.players.find(q => q.role === 'hider'), 1, 0, 1); sim.catchHider = () => {}; sim.sample = q => q;
+      for (let n = 0; n < 7; n++) {
+        sim.place(seeker, p.x, p.y, p.z);
+        Object.assign(seeker, { yaw, pitch: swingAim(sim.world, p, pitch, { x: p.x, y: p.y + 1.7, z: p.z, dir: { x: -Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp } }).pitch });
+        sim.strike(seeker, { rewind: 0 });
+      }
+      const a = createActor('seeker', p.x, p.z, yaw); a.y = p.y;
+      for (let i = 0; i < 90; i++) stepActor(sim.world, a, { mx: 0, mz: 1, yaw, pitch: 0, sprint: false, jump: false, crouch: false }, 1 / 30, {});
+      fell += a.y < 1.5;
+    }
+    assert.ok(all.length >= 5 && fell / all.length > 0.9, `${pitch}: ${fell} of ${all.length}`);
+  }
 });

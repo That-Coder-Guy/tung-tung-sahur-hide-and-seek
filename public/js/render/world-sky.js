@@ -1,6 +1,6 @@
 // The night sky of a fever dream: magenta where the giants stand, turquoise at their backs, stars, and a banana for a moon.
 import * as THREE from '../../vendor/three.module.min.js';
-import { rng } from '../shared/constants.js';
+import { WORLD, rng } from '../shared/constants.js';
 import { MAGENTA_DIR } from './lighting.js';
 import { SKY } from './world-look.js';
 import { TONE } from './lean.js';
@@ -75,7 +75,14 @@ function leanSky(seed, time) {
   for (let i = 0; i < pos.length; i += 3) { index.push(at.length / 3); at.push(pos[i], pos[i + 1], pos[i + 2]); color.push(col[i], col[i + 1], col[i + 2]); star.push(0, 0, 1); }
   const geometry = new THREE.BufferGeometry(), group = new THREE.Group();
   for (const [name, data, size] of [['position', at, 3], ['color', color, 3], ['aStar', star, 3]]) geometry.setAttribute(name, new THREE.Float32BufferAttribute(data, size));
-  geometry.setIndex(index);
+  // sorted by the direction one has to look in, twice over, so that what can be seen is always one run
+  const SECTORS = 48, sector = Array.from({ length: SECTORS }, () => []);
+  for (let t = 0; t < index.length; t += 3) {
+    let x = 0, z = 0; for (let k = t; k < t + 3; k++) { const o = index[k] * 3, far = star[o + 2] ? WORLD / 2 : 0; x += at[o] - far; z += at[o + 2] - far; }
+    sector[Math.floor((Math.atan2(z, x) / (Math.PI * 2) + 1) * SECTORS) % SECTORS].push(index[t], index[t + 1], index[t + 2]);
+  }
+  const sorted = [], start = []; for (let k = 0; k <= SECTORS * 2; k++) { start.push(sorted.length); if (k < SECTORS * 2) for (const i of sector[k % SECTORS]) sorted.push(i); }
+  geometry.setIndex(sorted); geometry.setDrawRange(0, index.length);
   const material = new THREE.ShaderMaterial({ depthWrite: true, fog: false, toneMapped: false, side: THREE.DoubleSide, uniforms: { uTime: time },
     // aStar = brightness, phase, 0: position is a direction, infinitely far away / 1: a place in the world
     // w is never exactly 0: a corner straight beside the view (the nadir, whenever one looks level) would make its triangles cover the ground
@@ -85,8 +92,19 @@ void main() { vC = tone(color + aStar.x * (0.65 + 0.35 * sin(uTime * 2.0 + aStar
   gl_Position.z = min(gl_Position.z, gl_Position.w); }`,
     fragmentShader: 'precision mediump float; varying vec3 vC; void main() { gl_FragColor = vec4(vC, 1.0); }' });
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.frustumCulled = false; mesh.renderOrder = 4; group.add(mesh);
-  return { group, dispose() { geometry.dispose(); material.dispose(); } };
+  mesh.frustumCulled = false; mesh.renderOrder = 4; mesh.name = 'sky'; group.add(mesh);
+  const ray = new THREE.Vector3();
+  return { group,
+    /** Leaves out what is behind the camera. The giants are far away, so from anywhere in the garden they are seen a little beside where they are sorted. */
+    cull(camera) {
+      const e = camera.matrixWorld.elements, p = camera.projectionMatrix.elements, middle = Math.atan2(-e[10], -e[8]); let half = 0;
+      if (Math.abs(e[9]) > Math.cos(Math.atan(1 / p[5])) * 0.98) half = Math.PI;                   // straight up or down is in the picture
+      for (const [x, y] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [-1, 0], [1, 0]]) { ray.set(x / p[0], y / p[5], -1).transformDirection(camera.matrixWorld); let d = Math.atan2(ray.z, ray.x) - middle; d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2; half = Math.max(half, Math.abs(d)); }
+      half += 0.3; const unit = Math.PI * 2 / SECTORS, from = Math.floor((middle - half) / unit), to = Math.ceil((middle + half) / unit), n = to - from;
+      if (n >= SECTORS) { geometry.setDrawRange(0, index.length); return; }
+      const a = ((from % SECTORS) + SECTORS) % SECTORS; geometry.setDrawRange(start[a], start[a + n] - start[a]);
+    },
+    dispose() { geometry.dispose(); material.dispose(); } };
 }
 const step = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /** What the shader of the full sky does, without the stars. */

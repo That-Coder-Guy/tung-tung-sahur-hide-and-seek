@@ -1,9 +1,10 @@
 // Character physics, ray casts and the host's movement validation. Pure and deterministic: runs in Node and browsers.
 // Actors are upright cylinders; the world is a set of static boxes plus door leaves that collide while closed.
 import {
-  WORLD, CELL, GRID, ROLE, GRAVITY, STEP_UP, ACCEL, AIR_ACCEL, STAMINA, WATER_SLOW, FINAL_SPEEDUP, FLOOR, DAMAGE, clamp,
+  WORLD, CELL, GRID, ROLE, GRAVITY, STEP_UP, ACCEL, AIR_ACCEL, STAMINA, WATER_SLOW, FINAL_SPEEDUP, FLOOR, STOREY_H, SLAB_H, WALL_H, storeyAt, clamp,
 } from './constants.js';
-import { getBreakables, getOpenings, collisionBoxes } from './breakables.js';
+import { getOpenings } from './breakables.js';
+import { Ruin } from './fracture.js';
 
 const EPS = 1e-4;
 const SUBSTEP = 1 / 120;            // longest integration step, seconds
@@ -11,41 +12,71 @@ const AIR_STEP = 0.12;              // ledges this much above the feet are mount
 const COYOTE = 0.1, JUMP_BUFFER = 0.12;
 const MAX_PUSH = 0.06;              // depenetration per substep: more than any walking speed, but a closing door shoves instead of teleporting
 const WEDGED_AFTER = 0.3;           // seconds overlapping geometry before the actor is moved to the nearest free point
+const SNAP = STEP_UP + 0.02;             // walking off anything lower than this keeps the feet on the ground
 const BUCKET = 1, BUCKETS = Math.ceil(WORLD / BUCKET);
 export const JUMP_REACH = ROLE.hider.jump ** 2 / (2 * GRAVITY) + AIR_STEP;    // highest ledge reachable from standing
 
 // ---- world ---------------------------------------------------------------------------------------------------
 
 /**
- * Collision world. `world.doors[i] === true` means door i is open (no collision), `world.damage[piece] === DAMAGE.BROKEN` that a
- * piece of the map (see breakables.js) is gone, `world.boards[i] > 0` that opening i (see getOpenings) is boarded up from the
- * floor to the ceiling. Mutate or replace them freely.
- * Entries of the hash are the boxes of collisionBoxes(level) and one per opening, kind 'boards': { kind, door, brk, prop, board, x0 ... z1 }.
+ * Collision world. `world.doors[i] === true` means door i is open (no collision), `world.boards[i] > 0` that opening i (see getOpenings)
+ * is boarded up from the floor to the ceiling: change them freely. `world.ruin` (fracture.js) says what is left of walls, floors and things;
+ * after every ruin.sync / hit / slamTo its Change must go through applyChange().
+ * Entries of the hash: { kind, door, brk, prop, board, x0 ... z1, top }; brk = id of the piece they belong to, or -1.
  */
 export function makeWorld(level) {
-  const openings = getOpenings(level);
-  const items = openings.map(o => ({ ...o.box, kind: 'boards', prop: -1, door: -1, brk: -1, board: o.index }));      // first: rays hit them before the wall
-  for (const s of collisionBoxes(level)) items.push({ ...s, board: -1 });
-  const hash = Array.from({ length: BUCKETS * BUCKETS }, () => []);
-  for (const it of items) {
-    // Bodies treat fences, walls, boards and roofs as endlessly tall, so no chain of furniture leads out of the map or onto a roof.
-    it.top = it.kind === 'fence' || it.kind === 'roof' || it.kind === 'boards' || (it.kind === 'wall' && it.y0 <= 0) ? Infinity : it.y1;
-    it.seen = 0;
-    const [x0, x1] = [bucket(it.x0), bucket(it.x1)], [z0, z1] = [bucket(it.z0), bucket(it.z1)];
-    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) hash[x + z * BUCKETS].push(it);
+  const openings = getOpenings(level), hash = Array.from({ length: BUCKETS * BUCKETS }, () => []), ruin = new Ruin(level), { pieces } = ruin, N = GRID, A = N * N;
+  const world = { level, ruin, doors: level.doors.map(() => false), boards: new Uint8Array(openings.length), hash, stamp: 0, owned: pieces.map(() => []) };
+  for (const o of openings) insert(world, { ...o.box, kind: 'boards', board: o.index });                    // first: rays hit them before the wall
+  // what never breaks: fence, stairs, posts and the beams along the walls; caps are the roofs nobody may stand on
+  for (const s of level.solids) if (s.kind === 'fence' || s.kind === 'cap' || s.kind === 'stair') insert(world, s);
+  for (const { cx, cz, storey } of pieces.posts) insert(world, { kind: 'wall', x0: cx * CELL, x1: (cx + 1) * CELL, z0: cz * CELL, z1: (cz + 1) * CELL, y0: storey * STOREY_H, y1: storey * STOREY_H + WALL_H });
+  for (let k = 1; k < level.storeys; k++) for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
+    const x0 = x;
+    while (x < N && pieces.beam[x + z * N + k * A]) x++;
+    if (x > x0) insert(world, { kind: 'slab', x0: x0 * CELL, x1: x * CELL, z0: z * CELL, z1: (z + 1) * CELL, y0: k * STOREY_H - SLAB_H, y1: k * STOREY_H });
   }
-  return {
-    level, doors: level.doors.map(() => false), damage: new Uint8Array(getBreakables(level).length), boards: new Uint8Array(openings.length), hash, stamp: 0,
-  };
+  // everything else belongs to a piece; the top roof is only a picture
+  for (const p of pieces) if (p.storey < level.storeys) setBoxes(world, p.id, intact(world, p));
+  return world;
+}
+/** The boxes of a piece nobody has touched yet. A window is open. */
+function intact({ level, ruin }, p) {
+  if (p.kind === 'wall') return ruin.wallBoxes(p);
+  if (p.kind === 'slab') return ruin.floorBoxes(p);
+  if (p.kind === 'door') return [{ ...level.doors[p.door].box, door: p.door }];
+  return p.kind === 'window' ? [] : [p.box];                                  // furniture, hedges, rails
+}
+/** Brings bodies and rays up to date with what Ruin.sync / hit / slamTo changed. */
+export function applyChange(world, change) {
+  const { ruin } = world;
+  for (const id of change.touched) if (ruin.pieces[id].storey < world.level.storeys) setBoxes(world, id, ruin.boxes(id) ?? intact(world, ruin.pieces[id]));
+  return change;
+}
+/** Adds a box to the hash. The fence and the caps on the roofs are endlessly tall, so no chain of furniture leads out of the map or onto a roof. */
+function insert(world, { kind, x0, y0, z0, x1, y1, z1, prop = -1, door = -1, brk = -1, board = -1 }) {
+  const it = { x0, y0, z0, x1, y1, z1, top: kind === 'fence' || kind === 'cap' ? Infinity : y1, seen: 0, brk, door, board, prop, kind };      // one shape for all: twice as fast
+  if (it.brk >= 0) world.owned[it.brk].push(it);
+  eachBucket(it, list => list.push(it), world);
+}
+function eachBucket(it, fn, { hash }) {
+  const [x0, x1] = [bucket(it.x0), bucket(it.x1)], [z0, z1] = [bucket(it.z0), bucket(it.z1)];
+  for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) fn(hash[x + z * BUCKETS]);
+}
+/** What is left of a wounded piece: replaces its boxes for bodies and rays. */
+export function setBoxes(world, piece, boxes) {
+  const like = world.ruin.pieces[piece];
+  for (const it of world.owned[piece]) eachBucket(it, list => list.splice(list.indexOf(it), 1), world);
+  world.owned[piece] = [];
+  for (const b of boxes) insert(world, { kind: like.kind, prop: like.prop ?? -1, door: -1, board: -1, brk: piece, ...b });
 }
 const isGone = (world, s, doors, boards) => (s.board >= 0 ? !boards || !world.boards[s.board]
-  : (s.brk >= 0 && world.damage[s.brk] === DAMAGE.BROKEN) || (s.door >= 0 && (!doors || world.doors[s.door])));
+  : s.door >= 0 && (!doors || world.doors[s.door]));
 const bucket = v => clamp(Math.floor(v / BUCKET), 0, BUCKETS - 1);
 
-export function floorAt(level, x, z) {
-  const cx = clamp(Math.floor(x / CELL), 0, GRID - 1), cz = clamp(Math.floor(z / CELL), 0, GRID - 1);
-  return level.floor[cx + cz * GRID];
-}
+export const cellOf = (x, y, z) => clamp(Math.floor(x / CELL), 0, GRID - 1) + clamp(Math.floor(z / CELL), 0, GRID - 1) * GRID + storeyAt(y) * GRID * GRID;
+export const floorAt = (level, x, z, y = 0) => level.floor[cellOf(x, y, z)];
+export const roomAt = (level, x, y, z) => level.roomId[cellOf(x, y, z)] ?? -1;
 
 const near = [];
 /** Collects solids whose footprint is closer than r to (x, z) into the shared `near` array. */
@@ -76,8 +107,8 @@ export function overlaps(world, x, y, z, radius, height, opts) {
 }
 
 /** Height of the highest top at or below y within `radius` of (x, z); the ground is 0. */
-export function floorUnder(world, x, y, z, radius) {
-  return gather(world, x, z, radius, false).reduce((h, s) => (s.top <= y + EPS && s.top > h ? s.top : h), 0);
+export function floorUnder(world, x, y, z, radius, test) {
+  return gather(world, x, z, radius, false).reduce((h, s) => (s.top <= y + EPS && s.top > h && (!test || test(s)) ? s.top : h), 0);
 }
 
 // ---- actor ---------------------------------------------------------------------------------------------------
@@ -169,7 +200,7 @@ function moveHorizontal(world, a, r, dt) {
     const d = Math.hypot(nx, nz);
     if (d > 1e-9) { nx /= d; nz /= d; } else ({ nx, nz, depth } = exitFace(world, a, r, hit));
     const rise = hit.top - a.y, into = a.vx * nx + a.vz * nz;
-    if (into < 0 && rise <= (a.grounded ? STEP_UP : AIR_STEP) && !overlaps(world, a.x, hit.top, a.z, r, a.height)) {
+    if (into < 0 && rise <= (a.grounded ? STEP_UP : AIR_STEP) + EPS && !overlaps(world, a.x, hit.top, a.z, r, a.height)) {
       land(a, hit.top);
       continue;
     }
@@ -202,7 +233,7 @@ function moveVertical(world, a, r, dt) {
     if (s.top <= y0 + EPS) floor = Math.max(floor, s.top);                                        // something to stand on
     else if (a.vy > 0 && s.y0 >= y0 + a.height - EPS && y + a.height > s.y0) { y = s.y0 - a.height; a.vy = 0; }   // bumped the head
   }
-  if (a.vy <= 0 && y <= floor + EPS) return land(a, floor);
+  if (a.vy <= 0 && (y <= floor + EPS || (a.grounded && y0 - floor <= SNAP))) return land(a, floor);
   a.y = y;
   a.grounded = false;
 }
@@ -221,15 +252,17 @@ function unwedge(world, a, R) {
   for (const sameSide of [true, false]) for (let d = 0.1; d < 4; d += 0.1) for (let i = 0; i < 16; i++) {
     const dx = Math.cos(i * Math.PI / 8), dz = Math.sin(i * Math.PI / 8), x = a.x + dx * d, z = a.z + dz * d;
     if (!inMap(x, z, R.radius)) continue;
-    const y = [a.y, 0].find(v => !overlaps(world, x, v, z, R.radius, a.height));
-    if (y === undefined || (sameSide && wallBetween(world, a, dx, dz, d))) continue;
+    const y = [a.y, floorUnder(world, x, a.y, z, R.radius), STOREY_H * storeyAt(a.y), 0].find(v => !overlaps(world, x, v, z, R.radius, a.height));
+    if (y === undefined || (sameSide && wallBetween(world, a.x, a.z, x, z, a.y))) continue;
     a.x = x; a.y = y; a.z = z; a.vx = a.vz = 0;
     return;
   }
 }
-function wallBetween(world, a, dx, dz, dist) {
-  for (let d = 0; d <= dist; d += 0.1) {
-    for (const s of gather(world, a.x + dx * d, a.z + dz * d, 0.05)) if (s.kind !== 'prop' && inHeight(s, a.y, a.height)) return true;
+/** Is there a wall (anything but furniture, treads and floors) between two points at a height somebody stands at? */
+export function wallBetween(world, x0, z0, x1, z1, y) {
+  const d = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(d / 0.1);
+  for (let i = 0; i <= n; i++) {
+    for (const s of gather(world, x0 + (x1 - x0) * i / (n || 1), z0 + (z1 - z0) * i / (n || 1), 0.05, false)) if (s.kind !== 'prop' && s.kind !== 'stair' && s.kind !== 'slab' && inHeight(s, y + 0.3, 0.5)) return true;
   }
   return false;
 }
@@ -237,9 +270,12 @@ const inMap = (x, z, r) => x >= r - EPS && z >= r - EPS && x <= WORLD - r + EPS 
 
 // ---- rays ----------------------------------------------------------------------------------------------------
 
-/** Nearest solid along a normalised direction within maxDist, or null. Closed doors block unless opts.doors === false, boards always do. */
+/**
+ * Nearest solid along a normalised direction within maxDist, or null. Closed doors block unless opts.doors === false, boards always do.
+ * opts.skip: a kind of solid to look through, e.g. 'rail' (eyes and cameras see between the bars, a bat does not pass).
+ */
 export function raycast(world, ox, oy, oz, dx, dy, dz, maxDist, opts) {
-  const doors = opts?.doors !== false, stamp = ++world.stamp;
+  const doors = opts?.doors !== false, skip = opts?.skip, stamp = ++world.stamp;
   const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz;
   let best = maxDist, solid = null;
   // Walk the 2D bucket grid along the ray (Amanatides-Woo).
@@ -252,7 +288,7 @@ export function raycast(world, ox, oy, oz, dx, dy, dz, maxDist, opts) {
       for (const s of world.hash[bx + bz * BUCKETS]) {
         if (s.seen === stamp) continue;
         s.seen = stamp;
-        if (isGone(world, s, doors, true)) continue;
+        if (s.kind === 'cap' || s.kind === skip || isGone(world, s, doors, true)) continue;
         const d = raySlab(s, ox, oy, oz, dx, dy, dz, ix, iy, iz);
         if (d < best) { best = d; solid = s; }
       }
@@ -272,10 +308,11 @@ function raySlab(s, ox, oy, oz, dx, dy, dz, ix, iy, iz) {
   return t0 <= t1 ? t0 : Infinity;
 }
 
-/** True if nothing solid (walls, furniture, closed doors) lies between two points. */
+const SEE = { skip: 'rail' };
+/** True if nothing solid (walls, floors, furniture, closed doors) lies between two points. One sees between the bars of a rail. */
 export function lineOfSight(world, a, b) {
   const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, d = Math.hypot(dx, dy, dz);
-  return d < 1e-6 || !raycast(world, a.x, a.y, a.z, dx / d, dy / d, dz / d, d);
+  return d < 1e-6 || !raycast(world, a.x, a.y, a.z, dx / d, dy / d, dz / d, d, SEE);
 }
 
 // ---- host-side movement validation -----------------------------------------------------------------------------
@@ -283,64 +320,89 @@ export function lineOfSight(world, a, b) {
 const TOLERANCE = 1.08;             // clocks and frame times differ a little
 const BURST = 0.7;                  // seconds of running that can be banked while updates are held up in the network
 const PROBE = 0.25;                 // grid of the detour search
+export const DETOUR_MS = 500;       // it costs up to a hundred times as much as a plain check: one per player in this time
 
 /**
  * Would a legitimate client have been able to move from -> to ({x, y, z}) in dtMs (host time since the last call for this player)?
  * `credit` is the distance budget in metres: pass back what the previous call returned, undefined for a fresh player/epoch.
  * On { ok: false } keep the player at `from`. opts.doors === false ignores door leaves.
+ * The host passes opts.guard, an object it keeps per player, and opts.now, its time in ms: then ways round corners are searched for at most
+ * once per DETOUR_MS (several calls at the same `now` count as one), and moves that would need another search are refused.
  */
 export function checkMove(world, role, from, to, dtMs, credit, opts) {
   const R = ROLE[role], top = R.sprint * (role === 'seeker' ? FINAL_SPEEDUP : 1) * TOLERANCE, cap = top * BURST;
   const budget = (Number.isFinite(credit) ? clamp(credit, 0, cap) : cap) + top * clamp(dtMs || 0, 0, 3000) / 1000;
   const fail = { ok: false, credit: Math.min(cap, budget) };
-  if (![to.x, to.y, to.z].every(Number.isFinite) || !inMap(to.x, to.z, R.radius - 0.02)) return fail;
-  // Ledges nearby that may have served as stepping stones between two updates, and how high they lead.
-  const ledges = [...gather(world, from.x, from.z, 1), ...gather(world, to.x, to.z, 1)].map(s => s.top).filter(y => y <= from.y + JUMP_REACH);
-  const step = Math.max(from.y, ...ledges);
-  if (to.y < -0.05 || to.y > step + JUMP_REACH + 0.1) return fail;
+  if (![to.x, to.y, to.z].every(Number.isFinite) || !inMap(to.x, to.z, R.radius - 0.02) || to.y < -0.05) return fail;
   const dist = Math.hypot(to.x - from.x, to.z - from.z);
   if (dist > budget) return fail;
 
-  const r = R.radius * 0.6, doors = opts?.doors !== false;
-  if (overlaps(world, to.x, to.y + 0.03, to.z, r, R.crouchHeight - 0.06, { doors })) return fail;
-  // Heights a body may have had on the way: walking, at either end, on a window sill or table, at the top of a jump.
-  const heights = [...new Set([from.y, to.y, 0, ...ledges, Math.min(from.y, to.y) + JUMP_REACH, step + JUMP_REACH - AIR_STEP])];
-  const blockers = new Set(gather(world, from.x, from.z, r, doors).filter(s => inHeight(s, from.y + 0.03, R.crouchHeight - 0.06)));
-  const passable = (x, z) => {
-    const list = gather(world, x, z, r, doors);           // whatever already overlaps the start (a door shut on the player) is forgiven
-    return heights.some(y => !list.some(s => !blockers.has(s) && inHeight(s, y + 0.03, R.crouchHeight - 0.06)));
+  const r = R.radius * 0.6, h = R.crouchHeight - 0.06, doors = opts?.doors !== false;
+  // whatever already overlaps the start (a door shut on the player) is forgiven
+  const blockers = new Set(gather(world, from.x, from.z, r, doors).filter(s => s.kind !== 'slab' && s.kind !== 'cap' && inHeight(s, from.y + 0.03, h)));
+  const columns = new Map();
+  /** The gaps in the column at (x, z) that feet can be in: [[lowest, highest], ...] from the ground up. */
+  const gaps = (x, z) => {
+    const key = Math.round(x * 200) * 8192 + Math.round(z * 200), known = columns.get(key);
+    if (known) return known;
+    const out = [];
+    columns.set(key, out);
+    let lo = 0;
+    for (const s of gather(world, x, z, r, doors).filter(s => !blockers.has(s)).sort((a, b) => a.y0 - b.y0)) {
+      if (s.y0 - h > lo - 0.06) out.push([lo, Math.max(lo, s.y0 - h)]);
+      lo = Math.max(lo, s.top);
+    }
+    if (lo < Infinity) out.push([lo, Infinity]);
+    return out;
   };
-  if (!straight(from, to, dist, passable) && !detour(from, to, budget, passable)) return fail;
+  // Heights that can be reached, carried along the way: a body falls to the bottom of its gap and jumps JUMP_REACH from there; a mere
+  // step sideways takes it into every gap it is level with. That is all there is to stairs, ledges, holes in the floor and vaults.
+  const enter = (reach, x, z) => {
+    const out = [];
+    for (const [lo, hi] of gaps(x, z)) {
+      const peak = Math.max(-1, ...reach.filter(([a, b]) => a <= hi + 0.05 && b >= lo - 0.05).map(([, b]) => b));
+      if (peak >= lo - 0.05) out.push([lo, Math.min(hi, Math.max(peak, lo + JUMP_REACH))]);
+    }
+    return out;
+  };
+  const line = (reach, a, b, dist) => {
+    const n = Math.max(1, Math.ceil(dist / 0.13));
+    for (let i = 1; i <= n && reach.length; i++) reach = enter(reach, a.x + (b.x - a.x) * i / n, a.z + (b.z - a.z) * i / n);
+    return reach;
+  };
+  const start = gaps(from.x, from.z).filter(([lo, hi]) => from.y >= lo - 0.1 && from.y <= hi + 0.1).map(([lo, hi]) => [lo, Math.min(hi, from.y + JUMP_REACH)]), arrives = reach => reach.some(([lo, hi]) => to.y >= lo - 0.08 && to.y <= hi + 0.1);
+  if (!arrives(line(start, from, to, dist))) {
+    const guard = opts?.guard, now = opts?.now;
+    if (!arrives(gaps(to.x, to.z))) return fail;                                             // inside something, whichever way he came
+    if (guard && now !== guard.detourAt && now - guard.detourAt < DETOUR_MS) return fail;
+    if (guard) guard.detourAt = now;
+    if (!detour(from, to, budget, start, line, arrives)) return fail;
+  }
   return { ok: true, credit: Math.min(cap, budget - dist) };
 }
 
-function straight(a, b, dist, passable) {
-  const n = Math.ceil(dist / 0.08);
-  for (let i = 1; i < n; i++) if (!passable(a.x + (b.x - a.x) * i / n, a.z + (b.z - a.z) * i / n)) return false;
-  return true;
-}
-
 /** After lost updates the player may have rounded a corner: flood outwards on a coarse grid, no further than the budget. */
-function detour(from, to, budget, passable) {
+function detour(from, to, budget, start, line, arrives) {
   const reach = Math.min(budget * 1.1 + PROBE, 12), n = Math.ceil(reach / PROBE), side = 2 * n + 1, mid = n + n * side;
   if (reach < 2 * PROBE) return false;
-  const cost = new Float32Array(side * side).fill(Infinity);
-  let frontier = [mid];
-  cost[mid] = 0;
+  const cost = new Float32Array(side * side * 3).fill(Infinity);          // one layer per storey: the way may lead over itself
+  let frontier = [[mid, start]];
   const at = i => ({ x: from.x + (i % side - n) * PROBE, z: from.z + (Math.floor(i / side) - n) * PROBE });
+  cost.fill(0, mid, mid + 1);
   while (frontier.length) {
     const next = [];
-    for (const i of frontier) {
-      const p = at(i), d = Math.hypot(p.x - to.x, p.z - to.z);
-      if (d <= PROBE * 1.5 && cost[i] + d <= reach && straight(p, to, d, passable)) return true;
-      const cx = i % side, cz = Math.floor(i / side);
+    for (const [i, gap, c0 = 0] of frontier) {
+      const p = at(i), d = Math.hypot(p.x - to.x, p.z - to.z), cx = i % side, cz = Math.floor(i / side);
+      if (d <= PROBE * 1.5 && c0 + d <= reach && arrives(line(gap, p, to, d))) return true;
       for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-        const x = cx + dx, z = cz + dz, j = x + z * side, c = cost[i] + PROBE * Math.hypot(dx, dz);
-        if ((!dx && !dz) || x < 0 || z < 0 || x >= side || z >= side || c >= cost[j] - 1e-4) continue;
+        const x = cx + dx, z = cz + dz, j = x + z * side, c = c0 + PROBE * Math.hypot(dx, dz);
+        if ((!dx && !dz) || x < 0 || z < 0 || x >= side || z >= side) continue;
         const q = at(j);
-        if (c + Math.hypot(q.x - to.x, q.z - to.z) > reach || !straight(p, q, PROBE * 1.42, passable) || !passable(q.x, q.z)) continue;
-        cost[j] = c;
-        next.push(j);
+        if (c + Math.hypot(q.x - to.x, q.z - to.z) > reach || q.x < 0.1 || q.z < 0.1 || q.x > WORLD - 0.1 || q.z > WORLD - 0.1) continue;
+        const layers = [0, 1, 2].filter(k => c < cost[j + k * side * side] - 1e-4);
+        if (!layers.length) continue;
+        const there = line(gap, p, q, PROBE * Math.hypot(dx, dz)).filter(([lo]) => layers.includes(storeyAt(lo)));
+        for (const g of there) { cost[j + storeyAt(g[0]) * side * side] = c; next.push([j, [g], c]); }
       }
     }
     frontier = next;

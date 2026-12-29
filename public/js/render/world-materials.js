@@ -2,7 +2,7 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { LAYER, LAYER_SIZE, createSurfaceTexture, createGlowTexture, createRippleTexture } from './world-textures.js';
 import { applyLightGrid, MOON_DIR, NIGHT } from './lighting.js';
-import { applyDamage } from './world-damage.js';
+import { applyTags } from './world-tags.js';
 import { leanMaterial, leanHead, TONE } from './lean.js';
 
 const PATH_SCALE = (LAYER_SIZE[LAYER.GRASS] / LAYER_SIZE[LAYER.PATH]).toFixed(1);
@@ -35,7 +35,7 @@ const SAMPLE = `
 #endif`;
 
 /** variant: '' | 'GROUND' (grass/path blend) | 'LEAFY' (thin things, same light on both sides) | 'GRASS' (tufts). grid null = above the light grid. */
-function surface(texture, time, damage, grid, variant = '') {
+function surface(texture, time, tags, grid, variant = '', tagged = true) {
   const thin = variant === 'LEAFY' || variant === 'GRASS', m = new THREE.MeshLambertMaterial({ vertexColors: true, side: thin ? THREE.DoubleSide : THREE.FrontSide });
   if (variant) m.defines = { [variant]: '' };
   m.onBeforeCompile = shader => {
@@ -48,38 +48,38 @@ function surface(texture, time, damage, grid, variant = '') {
         .replace('#include <normal_fragment_begin>', thin ? 'vec3 normal = normalize(vNormal);\nvec3 nonPerturbedNormal = normal;' : '#include <normal_fragment_begin>');
   };
   m.customProgramCacheKey = () => `surface${variant}`;
-  if (!variant || variant === 'LEAFY') applyDamage(m, damage, { cracks: !variant });
-  return applyLightGrid(m, grid);
+  if (tagged) applyTags(m, tags);
+  return applyLightGrid(m, grid, { tagged });
 }
 
 /**
  * surface and leafy are for meshes, their moving twins for instanced meshes with a colour each: a material that is used
  * for both makes three.js look its shader up again every time the kind changes.
  */
-export function createMaterials(quality, grid, time, damage) {
+export function createMaterials(quality, grid, time, tags) {
   const low = quality === 'low', texture = createSurfaceTexture(low ? 128 : 256, low ? 2 : 4), glowMap = createGlowTexture();
-  const mats = low ? leanSet(texture, time, damage, grid) : {
-    surface: surface(texture, time, damage, grid), moving: surface(texture, time, damage, grid),
-    leafy: surface(texture, time, damage, grid, 'LEAFY'), leaves: surface(texture, time, damage, grid, 'LEAFY'),
-    ground: surface(texture, time, damage, grid, 'GROUND'), grass: surface(texture, time, damage, grid, 'GRASS'),
-    roof: surface(texture, time, damage, null), shedRoof: surface(texture, time, damage, null),
-    glow: applyDamage(new THREE.MeshBasicMaterial({ vertexColors: true }), damage),
-    depth: applyDamage(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), damage),      // shadow pass of the static meshes
-    glass: applyDamage(new THREE.MeshPhongMaterial({ color: '#7fa6d8', vertexColors: true, specular: '#dfe9ff', shininess: 90, transparent: true, opacity: 0.3, depthWrite: false }), damage),
+  const mats = low ? leanSet(texture, time, tags, grid) : {
+    surface: surface(texture, time, tags, grid), moving: surface(texture, time, tags, grid, '', false),
+    leafy: surface(texture, time, tags, grid, 'LEAFY'), leaves: surface(texture, time, tags, grid, 'LEAFY', false),
+    ground: surface(texture, time, tags, grid, 'GROUND'), grass: surface(texture, time, tags, grid, 'GRASS', false),
+    roof: surface(texture, time, tags, null),
+    glow: applyTags(new THREE.MeshBasicMaterial({ vertexColors: true }), tags),
+    depth: applyTags(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), tags),      // shadow pass of the static meshes
+    glass: applyTags(new THREE.MeshPhongMaterial({ color: '#7fa6d8', vertexColors: true, specular: '#dfe9ff', shininess: 90, transparent: true, opacity: 0.3, depthWrite: false }), tags),
   };
   const ripples = low ? createRippleTexture() : null;
-  Object.assign(mats, { water: low ? leanWater(time, grid, ripples) : water(time, grid), halo: halo(time, glowMap, damage, low) });
+  Object.assign(mats, { water: low ? leanWater(time, grid, ripples) : water(time, grid), halo: halo(time, glowMap, tags, low) });
   return { ...mats, dispose() { for (const m of Object.values(mats)) m.dispose(); texture.dispose(); glowMap.dispose(); ripples?.dispose(); } };
 }
 
 /** The same set for phones, see lean.js. */
-function leanSet(texture, time, damage, grid) {
-  const uniforms = { uSurf: { value: texture }, uTime: time, ...damage.uniforms };
-  const make = (defines, opt) => leanMaterial(new THREE.MeshBasicMaterial({ vertexColors: true, ...opt }), 'OPEN' in defines || 'PLAIN' in defines ? null : grid, { SURF: '', CRACKS: `${LAYER.CRACKS}.0`, ...defines }, uniforms);
+function leanSet(texture, time, tags, grid) {
+  const uniforms = { uSurf: { value: texture }, uTime: time, ...tags.uniforms };
+  const make = (defines, opt) => leanMaterial(new THREE.MeshBasicMaterial({ vertexColors: true, ...opt }), 'OPEN' in defines || 'PLAIN' in defines ? null : grid, { SURF: '', ...defines }, uniforms);
   const thin = { side: THREE.DoubleSide };
   return {
     surface: make({}), moving: make({}), leafy: make({}, thin), leaves: make({}, thin), ground: make({ GROUND: '', PATH: `${LAYER.PATH}.0`, PATH_SCALE }), grass: make({ GRASS: '' }, thin),
-    roof: make({ OPEN: '' }), shedRoof: make({ OPEN: '' }), glow: make({ PLAIN: '' }),
+    roof: make({ OPEN: '' }), glow: make({ PLAIN: '' }),
     glass: make({ PLAIN: '' }, { color: '#4d74b4', transparent: true, opacity: 0.3, depthWrite: false }),
   };
 }
@@ -93,7 +93,7 @@ function water(time, grid) {
 void main() { vec4 w = modelMatrix * vec4(position, 1.0); vP = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
 #include <fog_vertex>
 }`,
-    fragmentShader: `varying vec3 vP; uniform float uTime; uniform vec3 uMoon, uSky; uniform sampler2D uLgRadiance;
+    fragmentShader: `varying vec3 vP; uniform float uTime; uniform vec3 uMoon, uSky; uniform mediump sampler2DArray uLgRadiance;
 #include <common>
 #include <fog_pars_fragment>
 float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
@@ -105,7 +105,7 @@ void main() {
   vec3 n = normalize(vec3(c - h(vP.xz + vec2(e, 0.0)), 0.85, c - h(vP.xz + vec2(0.0, e))));
   vec3 v = normalize(cameraPosition - vP), r = reflect(-v, n);
   float f = 0.06 + 0.94 * pow(1.0 - max(dot(v, n), 0.0), 4.0), m = max(dot(r, uMoon), 0.0);
-  vec3 lamp = texture2D(uLgRadiance, vP.xz / 40.0).rgb;
+  vec3 lamp = texture(uLgRadiance, vec3(vP.xz / 40.0, 0.0)).rgb;
   vec3 col = vec3(0.012, 0.05, 0.075) + lamp * vec3(0.02, 0.035, 0.04) + f * (uSky * 2.4 + lamp * 0.12) + vec3(0.8, 0.88, 1.0) * (pow(m, 260.0) * 3.0 + pow(m, 24.0) * 0.12);
   gl_FragColor = vec4(col, 0.66 + 0.3 * f);
   #include <tonemapping_fragment>
@@ -125,13 +125,13 @@ ${leanHead()}
 void main() { vec4 w = modelMatrix * vec4(position, 1.0), eye = viewMatrix * w; gl_Position = projectionMatrix * eye;
   vWaves = vec4(w.xz * 0.24 + uTime * vec2(0.03, 0.019), w.zx * 0.62 - uTime * vec2(0.045, 0.036)); vEye = cameraPosition - w.xyz; vGrid = w.xz / 40.0; vFog = -eye.z * FOG_K; }`,
     fragmentShader: `precision mediump float;
-varying highp vec4 vWaves; varying highp vec2 vGrid; varying vec3 vEye; varying float vFog; uniform mediump sampler2D uRipples, uLgRadiance;
+varying highp vec4 vWaves; varying highp vec2 vGrid; varying vec3 vEye; varying float vFog; uniform mediump sampler2D uRipples; uniform mediump sampler2DArray uLgRadiance;
 ${leanHead()}
 void main() {
   vec2 slope = texture2D(uRipples, vWaves.xy).rg + texture2D(uRipples, vWaves.zw).rg - 1.0;
   vec3 n = normalize(vec3(slope.x * 0.42, 0.85, slope.y * 0.42)), v = normalize(vEye);
   float f = 1.0 - max(dot(v, n), 0.0), m = max(dot(reflect(-v, n), TO_MOON), 0.0); f *= f; f = 0.06 + 0.94 * f * f;
-  vec3 lamp = texture2D(uLgRadiance, vGrid).rgb, c = vec3(0.012, 0.05, 0.075) + lamp * vec3(0.02, 0.035, 0.04) + f * (SKY_GLOW + lamp * 0.12) + vec3(0.8, 0.88, 1.0) * (pow(m, 200.0) * 3.0 + pow(m, 24.0) * 0.12);
+  vec3 lamp = texture(uLgRadiance, vec3(vGrid, 0.0)).rgb, c = vec3(0.012, 0.05, 0.075) + lamp * vec3(0.02, 0.035, 0.04) + f * (SKY_GLOW + lamp * 0.12) + vec3(0.8, 0.88, 1.0) * (pow(m, 200.0) * 3.0 + pow(m, 24.0) * 0.12);
   gl_FragColor = vec4(mix(FOG, tone(c), exp2(-vFog * vFog)), 0.66 + 0.3 * f);
 }`,
   });
@@ -141,10 +141,10 @@ void main() {
  * Camera-facing glows; aWander = (roaming radius of a firefly or 0, damage tag). They must not hide what stands behind a lamp:
  * they are screened onto the picture, so several of them never add up to white, and close to the camera they shrink and dim.
  */
-function halo(time, map, damage, low) {
+function halo(time, map, tags, low) {
   return new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-    uniforms: { uTime: time, uMap: { value: map }, ...damage.uniforms },
+    uniforms: { uTime: time, uMap: { value: map }, ...tags.uniforms },
     vertexShader: `attribute vec4 aAt; attribute vec3 aColor; attribute vec2 aWander; uniform sampler2D uDamage; uniform float uTime; varying vec2 vUv; varying vec3 vC;
 void main() {
   float s = aAt.x * 7.1 + aAt.z * 3.3, t = uTime * 0.4 + s;
@@ -154,7 +154,7 @@ void main() {
   vC = aColor * (k * sqrt(near)); vUv = position.xy + 0.5;
   mv.xy += position.xy * aAt.w * near; mv.z += min(0.3, aAt.w * 0.5);
   gl_Position = projectionMatrix * mv;
-  int d = int(aWander.y + 0.5); if (d > 0 && texelFetch(uDamage, ivec2(d % 64, d / 64), 0).r > 0.75) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  int d = int(aWander.y + 0.5) & 4095; if (d > 0 && texelFetch(uDamage, ivec2(d % 64, d / 64), 0).r > 0.75) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }`,
     fragmentShader: low ? `precision mediump float;\nuniform mediump sampler2D uMap; varying vec2 vUv; varying vec3 vC;\n${TONE}\nvoid main() { gl_FragColor = vec4(tone(vC * texture2D(uMap, vUv).r), 1.0); }` : `uniform sampler2D uMap; varying vec2 vUv; varying vec3 vC;
 void main() { gl_FragColor = vec4(vC * texture2D(uMap, vUv).r, 1.0);

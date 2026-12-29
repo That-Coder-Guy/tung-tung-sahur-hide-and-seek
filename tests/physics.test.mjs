@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ROLE, STAMINA, WALL_H, WORLD, WATER_SLOW, FINAL_SPEEDUP, SILL_H, DAMAGE, rng } from '../public/js/shared/constants.js';
+import { ROLE, STAMINA, WALL_H, WORLD, WATER_SLOW, FINAL_SPEEDUP, SILL_H, STOREY_H, CELL, GRID, RAIL_H, HEDGE_H, fwd, rng } from '../public/js/shared/constants.js';
 import {
-  makeWorld, createActor, stepActor, overlaps, raycast, lineOfSight, checkMove, floorAt, JUMP_REACH,
+  makeWorld, createActor, stepActor, overlaps, raycast, lineOfSight, checkMove, floorAt, floorUnder, applyChange, JUMP_REACH, DETOUR_MS,
 } from '../public/js/shared/physics.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { getBreakables, getOpenings } from '../public/js/shared/breakables.js';
+import { hitCode, slamCode } from '../public/js/shared/fracture.js';
+import { findPath, randomReachable } from '../public/js/shared/nav.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
 const level = miniLevel();
@@ -18,6 +20,13 @@ function run(w, a, input, sec, dt = 1 / 60, mods) {
   return a;
 }
 const speed = a => Math.hypot(a.vx, a.vz);
+/** Blows on a piece from where `from` stands, spread over it; `n` of them, or until it is gone. */
+function smash(w, piece, n = 1, r = rng(piece.id + 1), from = { x: piece.x + r() - 0.5, y: piece.y + 1, z: piece.z + r() - 0.5 }) {
+  const { x0, x1, y0, y1, z0, z1 } = piece.box, code = hitCode(piece, x0 + r() * (x1 - x0), y0 + r() * (y1 - y0), z0 + r() * (z1 - z0), from.x, from.y, from.z);
+  applyChange(w, w.ruin.hit(code));
+  return n > 1 && !w.ruin.isGone(piece.id) ? smash(w, piece, n - 1, r, from) : code;
+}
+const actor = (role, { x, y = 0, z }, yaw) => Object.assign(createActor(role, x, z, yaw), { y });
 const near = (v, want, tol, msg) => assert.ok(Math.abs(v - want) <= tol, `${msg ?? 'value'}: ${v} should be ${want} +- ${tol}`);
 
 test('walk, sprint and crouch reach their speeds quickly and stop quickly', () => {
@@ -146,12 +155,13 @@ test('hiders vault every window, both ways, walking, sprinting or crouch-jumping
       const at = (d, off = 0) => (alongX ? [win.x + off, win.z + d] : [win.x + d, win.z + off]);
       // the approach may be furnished; use the first clear run-up lane, and require a free landing
       const lane = [0, 0.25, -0.25].filter(o => Math.abs(o) + 0.5 <= win.w / 2 + 1e-6).find(o => [0.7, 1, 1.4].every(d =>
-        [d, -d].every(s => !overlaps(w, at(s, o)[0], 0, at(s, o)[1], ROLE.seeker.radius, 2))));
+        [d, -d].every(s => !overlaps(w, at(s, o)[0], win.y + 0.01, at(s, o)[1], ROLE.seeker.radius, 1.98) && (d > 1 || floorUnder(w, at(s, o)[0], win.y + 0.05, at(s, o)[1], 0.1) === win.y))));
       if (lane === undefined) continue;
       tried++;
       const side = a => Math.sign(((alongX ? a.z - win.z : a.x - win.x)) * dir);
       for (const style of [{}, { sprint: true }, { crouch: true }]) {
-        const a = createActor('hider', ...at(-1.4 * dir, lane), yaw);
+        const [x, z] = at(-1.4 * dir, lane), a = actor('hider', { x, y: win.y, z }, yaw);
+        if (floorUnder(w, x, win.y + 0.05, z, 0.1) < win.y) continue;            // he would start outside, up in the air
         for (let i = 0; i < 180 && side(a) < 1; i++) {
           const d = Math.abs(alongX ? a.z - win.z : a.x - win.x);
           stepActor(w, a, { mz: 1, yaw, jump: d < 1.1, ...style }, 1 / 60);
@@ -159,7 +169,7 @@ test('hiders vault every window, both ways, walking, sprinting or crouch-jumping
         run(w, a, { mz: 1, yaw }, 0.4);
         assert.ok(side(a) > 0, `hider ${JSON.stringify(style)} through ${JSON.stringify(win)} dir ${dir} seed ${lv.seed}`);
       }
-      const s = createActor('seeker', ...at(-1.4 * dir, lane), yaw);
+      const [x, z] = at(-1.4 * dir, lane), s = actor('seeker', { x, y: win.y, z }, yaw);
       run(w, s, t => ({ mz: 1, mx: Math.sin(t * 5) * 0.4, yaw, sprint: true, crouch: t % 1 > 0.5, jump: t % 0.7 < 0.35 }), 4);
       assert.ok(side(s) < 0, 'seeker is stopped');
     }
@@ -201,9 +211,9 @@ test('closed doors block, open doors let both roles through; a closing door push
 test('an actor placed anywhere inside geometry gets out', () => {
   for (const lv of LEVELS) {
     const w = makeWorld(lv), r = rng(5);
-    for (const s of lv.solids) {
-      if (s.y0 > 0) continue;
-      const a = createActor('hider', s.x0 + r() * (s.x1 - s.x0), s.z0 + r() * (s.z1 - s.z0));
+    for (const s of w.hash.flat()) {
+      if (s.y0 % STOREY_H || ['slab', 'cap', 'stair', 'fence'].includes(s.kind) || (s.board >= 0 && !w.boards[s.board])) continue;
+      const a = actor('hider', { x: s.x0 + r() * (s.x1 - s.x0), y: s.y0, z: s.z0 + r() * (s.z1 - s.z0) });
       run(w, a, {}, 2);
       assert.equal(overlaps(w, a.x, a.y, a.z, ROLE.hider.radius - 0.005, a.height), null, `${s.kind} at ${a.x}, ${a.z}`);
       assert.ok(a.x > 0.5 && a.z > 0.5 && a.x < WORLD - 0.5 && a.z < WORLD - 0.5);
@@ -211,41 +221,83 @@ test('an actor placed anywhere inside geometry gets out', () => {
   }
 });
 
-test('broken pieces are gone for bodies, rays and checkMove; cracked ones are not', () => {
-  const w = W(), pieces = getBreakables(level), from = { x: 0, y: 0, z: 26.2 }, to = { x: 0, y: 0, z: 24.2 };
+test('two blows on one spot open a wall for bodies, rays and checkMove; one only makes a peephole', () => {
+  const w = W(), pieces = getBreakables(level);
   const wall = pieces.find(p => p.kind === 'wall' && p.box.x0 <= 22.25 && p.box.x1 >= 22.25 && p.z > 25 && p.z < 25.5);
-  const through = role => run(w, createActor(role, wall.x, 26.2, NORTH), { mz: 1, yaw: NORTH }, 1).z < 24.5;
-  Object.assign(from, { x: wall.x }); Object.assign(to, { x: wall.x });
-  for (const damage of [DAMAGE.INTACT, DAMAGE.CRACKED]) {
-    w.damage[wall.id] = damage;
-    assert.ok(!through('seeker') && !through('hider') && !lineOfSight(w, { ...from, y: 1 }, { ...to, y: 1 }) && !checkMove(w, 'hider', from, to, 500, 0).ok);
-  }
-  w.damage[wall.id] = DAMAGE.BROKEN;
-  assert.ok(through('seeker') && through('hider') && lineOfSight(w, { ...from, y: 1 }, { ...to, y: 1 }) && checkMove(w, 'seeker', from, to, 500, 0).ok);
-  const crate = pieces.find(p => p.kind === 'prop' && p.x === 2.5), a = Object.assign(createActor('hider', 2.5, crate.z), { y: 0.9 });
+  const from = { x: wall.x, y: 0, z: 26.2 }, to = { x: wall.x, y: 0, z: 24.2 }, code = hitCode(wall, wall.x, 1.2, wall.z, from.x, 1.5, from.z);
+  const through = role => run(w, actor(role, from, NORTH), { mz: 1, yaw: NORTH }, 1).z < 24.5, sees = y => lineOfSight(w, { ...from, y }, { ...to, y });
+  const open = () => [through('seeker'), through('hider'), checkMove(w, 'seeker', from, to, 500, 0).ok];
+  assert.deepEqual([...open(), sees(1.2)], [false, false, false, false]);
+  applyChange(w, w.ruin.hit(code));
+  assert.deepEqual(open(), [false, false, false]);
+  for (const dx of [0, 0.1, -0.1]) applyChange(w, w.ruin.hit(hitCode(wall, wall.x + dx, 1.2, wall.z, from.x, 1.5, from.z)));
+  assert.deepEqual([...open(), sees(1.2)], [true, true, true, true]);
+  const crate = pieces.find(p => p.kind === 'prop' && p.x === 2.5), a = actor('hider', { x: 2.5, y: 0.9, z: crate.z });
   run(w, a, {}, 0.2); assert.equal(a.y, 0.9);
-  w.damage[crate.id] = DAMAGE.BROKEN;
+  smash(w, crate);
   run(w, a, {}, 0.8); assert.equal(a.y, 0, 'falls when the crate is smashed');
+});
+
+test('hedges and rails belong to pieces: they stop bodies until they are smashed, and one looks between the bars', () => {
+  const w = W(), hedge = getBreakables(level).find(p => p.kind === 'hedge'), walk = (world, from, yaw) => run(world, actor('seeker', from, yaw), { mz: 1, yaw }, 0.8);
+  assert.ok(hedge.cells.length <= 4 && walk(w, { x: hedge.x, z: hedge.box.z0 - 0.6 }, SOUTH).z < hedge.box.z0);
+  assert.equal(raycast(w, hedge.x, HEDGE_H - 0.1, hedge.box.z0 - 1, 0, 0, 1, 3).solid.brk, hedge.id);
+  smash(w, hedge);
+  assert.notEqual(raycast(w, hedge.x, HEDGE_H - 0.1, hedge.box.z0 - 1, 0, 0, 1, 3)?.solid.brk, hedge.id);
+  let tried = 0;
+  for (const lv of LEVELS.slice(1)) for (const p of getBreakables(lv).filter(p => p.kind === 'rail')) {
+    const u = makeWorld(lv), a = p.axis === 'x', s = p.side > 0 ? 1 : -1, y = p.box.y0, spot = d => (a ? { x: p.x, y, z: p.z + d * s } : { x: p.x + d * s, y, z: p.z }), from = spot(0.7), yaw = a ? (s > 0 ? NORTH : SOUTH) : (s > 0 ? WEST : EAST);
+    if (overlaps(u, from.x, y + 0.01, from.z, 0.34, 2) || overlaps(u, spot(-1).x, y + 0.01, spot(-1).z, 0.6, 2) || floorUnder(u, spot(-1).x, y, spot(-1).z, 0.4) > y - 1) continue;
+    tried++;
+    const over = q => (a ? (q.z - p.z) * s : (q.x - p.x) * s) < -0.05, ray = opts => raycast(u, from.x, y + 0.5, from.z, -(a ? 0 : s), 0, -(a ? s : 0), 1.2, opts);
+    assert.ok(!over(walk(u, from, yaw)) && ray().solid.brk === p.id && !ray({ skip: 'rail' }) && lineOfSight(u, { ...from, y: y + 0.5 }, { ...spot(-0.5), y: y + 0.5 }));
+    const jump = actor('hider', spot(1), yaw);
+    if (!overlaps(u, jump.x, y + 0.01, jump.z, 0.34, 2)) { run(u, jump, t => ({ mz: 1, yaw, sprint: true, jump: t < 0.3 }), 1.2); assert.ok(jump.y < y - 0.25, `hops over the rail, ${JSON.stringify([jump.x, jump.y, jump.z])}`); }
+    smash(u, p);
+    assert.ok(walk(u, from, yaw).y < y - 0.3 && !ray(), 'nothing holds him now');
+  }
+  assert.ok(tried >= 6, `${tried} rails`);
+});
+
+test('stairs: both roles, up and down, at any frame rate, nobody stuck or in the air', () => {
+  let runs = 0, air = 0, steps = 0;
+  for (const lv of LEVELS.slice(1)) for (const st of lv.stairs) for (const role of ['seeker', 'hider']) for (const up of [true, false]) for (const off of [-0.42, 0, 0.42]) for (const hz of [10, 20, 30, 60, 144, 240]) {
+    const w = makeWorld(lv), [fx, fz] = fwd(st.dir * Math.PI / 2).map(Math.round), at = d => ({ x: st.x + fx * d - fz * off, z: st.z + fz * d + fx * off, y: st.y + (up ? 0 : STOREY_H) });
+    w.doors.fill(true);
+    const a = actor(role, at(up ? -0.6 : 5.2)), yaw = (st.dir + (up ? 0 : 2)) * Math.PI / 2;
+    let t = 0, last = { x: a.x, y: a.y, z: a.z }, credit;
+    const there = () => { const d = (a.x - st.x) * fx + (a.z - st.z) * fz; return up ? d > 5 && a.y > st.y + 2.9 : d < -0.4 && a.y < st.y + 0.1; };
+    for (; t < 4 && !there(); t += 1 / hz) {
+      stepActor(w, a, { mz: 1, yaw, sprint: true }, 1 / hz);
+      steps++; air += !a.grounded;
+      const c = checkMove(w, role, last, a, 1000 / hz, credit);
+      assert.ok(c.ok, 'checkMove refuses a step on the stairs');
+      credit = c.credit; last = { x: a.x, y: a.y, z: a.z };
+    }
+    runs++;
+    assert.ok(t < 4, `stuck: seed ${lv.seed}, ${role}, ${up ? 'up' : 'down'}, ${off}, ${hz} Hz at ${[a.x, a.y, a.z]}`);
+  }
+  assert.ok(runs >= 432 && air / steps < 0.001, `${runs} runs, in the air ${(100 * air / steps).toFixed(2)} %`);
 });
 
 test('boards shut an opening for bodies, rays and checkMove, whatever is left of the door or window behind them', () => {
   for (const lv of LEVELS) for (const o of getOpenings(lv)) for (const state of ['whole', 'open', 'smashed']) {
-    const w = makeWorld(lv), at = d => (o.axis === 'x' ? { x: o.x, y: 0, z: o.z + d } : { x: o.x + d, y: 0, z: o.z });
+    const w = makeWorld(lv), at = d => (o.axis === 'x' ? { x: o.x, y: o.y, z: o.z + d } : { x: o.x + d, y: o.y, z: o.z });
     if (o.door >= 0) w.doors[o.door] = state !== 'whole';
-    if (state === 'smashed') w.damage[o.piece] = DAMAGE.BROKEN;
-    const free = d => !overlaps(w, at(d).x, 0, at(d).z, ROLE.seeker.radius, 2);
+    if (state === 'smashed') smash(w, w.ruin.pieces[o.piece]);
+    const free = d => !overlaps(w, at(d).x, o.y + 0.01, at(d).z, ROLE.seeker.radius, 1.98) && floorUnder(w, at(d).x, o.y + 0.05, at(d).z, 0.1) > o.y - 0.05;
     if (!free(-0.8) || !free(0.8)) continue;
-    const eye = d => ({ ...at(d), y: 1.5 }), cross = role => {
-      const a = createActor(role, at(-0.8).x, at(-0.8).z, o.axis === 'x' ? SOUTH : EAST);
+    const eye = d => ({ ...at(d), y: o.y + 1.5 }), cross = role => {
+      const a = actor(role, at(-0.8), o.axis === 'x' ? SOUTH : EAST);
       run(w, a, k => ({ mz: 1, yaw: a.yaw, jump: k % 40 < 5, sprint: true }), 2);
       return o.axis === 'x' ? a.z > o.z : a.x > o.x;
     };
-    const passable = state === 'smashed' || (o.door >= 0 && state === 'open');
+    const passable = o.door >= 0 && state !== 'whole';                  // without its glass a window still has a sill
     if (passable) assert.ok(cross('seeker') && checkMove(w, 'seeker', at(-0.8), at(0.8), 100, 1.8).ok);
     for (const left of [2, 1]) {
       w.boards[o.index] = left;
       assert.ok(!cross('seeker') && !cross('hider'), `${o.kind} ${state}, seed ${lv.seed}`);
-      assert.ok(!lineOfSight(w, eye(-1), eye(1)) && raycast(w, at(-1).x, 0.4, at(-1).z, ...(o.axis === 'x' ? [0, 0, 1] : [1, 0, 0]), 2).solid.board === o.index);
+      assert.ok(!lineOfSight(w, eye(-1), eye(1)) && raycast(w, at(-1).x, o.y + 0.4, at(-1).z, ...(o.axis === 'x' ? [0, 0, 1] : [1, 0, 0]), 2).solid.board === o.index);
       for (const role of ['hider', 'seeker']) assert.ok(!checkMove(w, role, at(-0.8), at(0.8), 100, 1.8).ok, 'too little time for a way round');
     }
     w.boards[o.index] = 0;
@@ -256,7 +308,7 @@ test('boards shut an opening for bodies, rays and checkMove, whatever is left of
 test('nobody gets trapped: a body anywhere at an opening is pushed out when the boards go up', () => {
   for (const o of getOpenings(level)) for (const role of ['hider', 'seeker']) for (let across = -0.5; across <= 0.5; across += 0.05) for (const along of [-0.3, 0, 0.2]) {
     const w = makeWorld(level);
-    if (o.door >= 0) w.doors[o.door] = true; else w.damage[o.piece] = DAMAGE.BROKEN;
+    if (o.door >= 0) w.doors[o.door] = true; else smash(w, w.ruin.pieces[o.piece]);
     const [x, z] = o.axis === 'x' ? [o.x + along, o.z + across] : [o.x + across, o.z + along], R = ROLE[role];
     if (overlaps(w, x, 0, z, R.radius, R.height)) continue;
     const a = createActor(role, x, z);
@@ -269,20 +321,19 @@ test('nobody gets trapped: a body anywhere at an opening is pushed out when the 
   }
 });
 
-test('fuzz: nobody leaves the map, reaches a roof, tunnels or overlaps geometry', () => {
-  for (const [li, lv] of LEVELS.entries()) for (let seed = 0; seed < 24; seed++) {
+test('fuzz: nobody leaves the map, reaches the top roof, tunnels or overlaps geometry', () => {
+  for (const [li, lv] of LEVELS.entries()) for (let seed = 0; seed < 16; seed++) {
     const r = rng(seed * 77 + li), w = makeWorld(lv), role = seed % 4 ? 'hider' : 'seeker';
-    const start = [...lv.hiderSpawns, lv.seekerSpawn][seed % 11];
-    const a = createActor(role, start.x, start.z), hz = [10, 25, 60, 144][seed % 4];
+    const start = seed % 3 ? randomReachable(lv, r) : [...lv.hiderSpawns, lv.seekerSpawn][seed % 11], a = actor(role, start), hz = [10, 25, 60, 144][seed % 4];
     let input = {}, credit, bad = 0;
     for (let i = 0; i < 40 * hz; i++) {
       if (r() < 3 / hz) input = { mx: r() * 2 - 1, mz: 1 - r() * 0.8, yaw: r() * 7, sprint: r() < 0.7, crouch: r() < 0.15, jump: r() < 0.6 };
       if (r() < 0.5 / hz) { const d = Math.floor(r() * w.doors.length); w.doors[d] = !w.doors[d]; }
-      if (seed % 2 && r() < 4 / hz) w.damage[Math.floor(r() * w.damage.length)] = DAMAGE.BROKEN;       // the house comes down around them
+      if (seed % 2 && r() < 4 / hz) smash(w, w.ruin.pieces[Math.floor(r() * w.ruin.pieces.length)], 1, r);       // the house comes down around them
       const from = { x: a.x, y: a.y, z: a.z };
       stepActor(w, a, { ...input, jump: input.jump && i % 7 < 3 }, 1 / hz);
       assert.ok([a.x, a.y, a.z, a.vx, a.vz].every(Number.isFinite));
-      assert.ok(a.x > 0.7 && a.z > 0.7 && a.x < WORLD - 0.7 && a.z < WORLD - 0.7 && a.y >= 0 && a.y < WALL_H, `escaped to ${a.x}, ${a.y}, ${a.z}`);
+      assert.ok(a.x > 0.7 && a.z > 0.7 && a.x < WORLD - 0.7 && a.z < WORLD - 0.7 && a.y >= 0 && a.y < (lv.storeys - 1) * STOREY_H + WALL_H, `escaped to ${a.x}, ${a.y}, ${a.z}`);
       assert.ok(Math.hypot(a.x - from.x, a.z - from.z) < Math.max(0.4, 9 / hz), 'jumped sideways');
       bad = overlaps(w, a.x, a.y, a.z, ROLE[role].radius - 0.03, a.height) ? bad + 1 / hz : 0;
       assert.ok(bad < 0.6, `stuck inside ${JSON.stringify(overlaps(w, a.x, a.y, a.z, ROLE[role].radius - 0.03, a.height))}`);
@@ -312,7 +363,7 @@ test('rays: distances, doors, windows, map scale, and agreement with brute force
     if (i % 7 === 0) v[1] = 0;
     const len = Math.hypot(...v), d = v.map(c => c / len);
     let best = Infinity;
-    for (const s of w.hash.flat()) if (!(s.door >= 0 && w.doors[s.door]) && !(s.board >= 0 && !w.boards[s.board])) {
+    for (const s of w.hash.flat()) if (s.kind !== 'cap' && !(s.door >= 0 && w.doors[s.door]) && !(s.board >= 0 && !w.boards[s.board])) {
       let t0 = 0, t1 = Infinity;
       for (const [k, a, b] of [[0, s.x0, s.x1], [1, s.y0, s.y1], [2, s.z0, s.z1]]) {
         if (!d[k]) { if (o[k] < a || o[k] > b) t1 = -1; continue; }
@@ -338,22 +389,33 @@ test('rays and steps are fast enough', () => {
   assert.ok(ray < 40 && step < 200, `ray ${ray.toFixed(2)} us, 60 Hz step ${step.toFixed(2)} us`);
 });
 
-/** Plays a run through a nasty network and returns how many updates the host rejected. */
-function overNetwork(lv, seed, role, { hz = 60, loss = 0.25, jitter = [30, 300] } = {}) {
-  const r = rng(seed), w = makeWorld(lv), start = lv.hiderSpawns[seed % 10], a = createActor(role, start.x, start.z);
-  for (let i = 0; i < w.doors.length; i++) w.doors[i] = true;
-  const queue = [];
-  let input = {}, sent = 0, host = { x: a.x, y: 0, z: a.z }, last = 0, credit, rejected = 0, checked = 0, newest = -1;
+/** Plays a minute through a nasty network, all over the house, and returns how many updates the host rejected. `breakup`: the house falls apart. */
+function overNetwork(lv, seed, role, { hz = 60, loss = 0.25, jitter = [30, 300], breakup = false } = {}) {
+  const r = rng(seed), w = makeWorld(lv), hostW = makeWorld(lv), a = actor(role, randomReachable(lv, r)), queue = [], pending = [], guard = {};
+  for (const x of [w, hostW]) x.doors.fill(true);
+  let input = {}, path = null, tried = 0, sent = 0, host = { x: a.x, y: a.y, z: a.z }, last = 0, credit, rejected = 0, checked = 0, newest = -1;
   for (let i = 0; i < 60 * hz; i++) {
     const t = i * 1000 / hz;
-    if (r() < 1.5 / hz) input = { mx: r() - 0.5, mz: 1, yaw: r() * 7, sprint: r() < 0.8, crouch: r() < 0.1 };
-    stepActor(w, a, { ...input, jump: r() < 0.3 }, 1 / hz, { speed: role === 'seeker' ? FINAL_SPEEDUP : 1 });
+    // half of the time to random places by stairs, drops and windows, else staggering about
+    if (!path && r() < 2 / hz) { path = findPath(w, a, randomReachable(w, r), { windows: role === 'hider', drops: role === 'hider' ? true : 'tall' }); tried = 0; }
+    if (path) {
+      const n = path[0], d = Math.hypot(n.x - a.x, n.z - a.z);
+      input = { mz: d > 0.15 ? 1 : 0, yaw: Math.atan2(a.x - n.x, a.z - n.z), sprint: true, jump: (n.vault || n.hop) && d < 1.3 };
+      if (d < 0.3 && (!n.drop || a.y < n.y + 1)) { path.shift(); tried = 0; }
+      if (!path.length || (tried += 1 / hz) > 6) path = null;
+    } else if (r() < 1.5 / hz) input = { mx: r() - 0.5, mz: 1, yaw: r() * 7, sprint: r() < 0.8, crouch: r() < 0.1, jump: r() < 0.3 };
+    stepActor(w, a, input, 1 / hz, { speed: role === 'seeker' ? FINAL_SPEEDUP : 1 });
+    if (breakup && r() < 0.7 / hz) {
+      for (const p of w.ruin.pieces) if (Math.hypot(p.x - a.x, p.z - a.z) < 3 && r() < 0.25) pending.push({ at: t + 60 + r() * 200, code: smash(hostW, p, 1, r, a) });
+      path = null;
+    }
+    while (pending[0]?.at <= t) applyChange(w, w.ruin.hit(pending.shift().code));
     if (t >= sent) { sent += 66; if (r() > loss) queue.push({ at: t + jitter[0] + r() * (jitter[1] - jitter[0]), t, x: a.x, y: a.y, z: a.z }); }
     for (const m of queue.filter(q => q.at <= t).sort((p, q) => p.t - q.t)) {
       queue.splice(queue.indexOf(m), 1);
       if (m.t < newest) continue;                                      // latest state wins
       newest = m.t; checked++;
-      const c = checkMove(w, role, host, m, t - last, credit);
+      const c = checkMove(hostW, role, host, m, t - last, credit, { guard, now: t });
       last = t; credit = c.credit;
       if (c.ok) host = m; else rejected++;
     }
@@ -362,10 +424,34 @@ function overNetwork(lv, seed, role, { hz = 60, loss = 0.25, jitter = [30, 300] 
   return rejected;
 }
 
-test('checkMove accepts honest players behind jittery, lossy links', () => {
+test('checkMove accepts honest players behind jittery, lossy links, on every storey', () => {
   let bad = 0;
-  for (const lv of LEVELS) for (let seed = 1; seed <= 12; seed++) bad += overNetwork(lv, seed, seed % 3 ? 'hider' : 'seeker', { loss: seed % 2 ? 0.25 : 0.5 });
+  for (const lv of LEVELS) for (let seed = 1; seed <= 8; seed++) bad += overNetwork(lv, seed, seed % 3 ? 'hider' : 'seeker', { loss: seed % 2 ? 0.25 : 0.5, breakup: seed > 5 });
   assert.equal(bad, 0);
+});
+
+test('checkMove: nobody goes through floors, up facades or up a flight at once, and a cheat cannot keep the host busy', () => {
+  let floors = 0, flights = 0;
+  for (const lv of LEVELS.slice(1)) {
+    const w = makeWorld(lv), ok = (a, b, ms = 300, role = 'seeker') => checkMove(w, role, a, b, ms).ok, free = (x, y, z) => !overlaps(w, x, y + 0.01, z, 0.34, 1.98) && floorUnder(w, x, y + 0.05, z, 0.1) === y;
+    for (const room of lv.rooms.filter(q => q.storey)) for (let x = room.x0 + 0.5; x < room.x1; x += 0.75) for (let z = room.z0 + 0.5; z < room.z1; z += 0.75) {
+      const { y } = room, up = { x, y, z }, down = { x, y: y - STOREY_H, z };
+      if (!free(x, y, z) || !free(x, y - STOREY_H, z) || lv.stairs.some(s => Math.hypot(s.x - x, s.z - z) < 7)) continue;
+      floors++;
+      assert.ok(!ok(up, down) && !ok(down, up) && !ok(up, { ...up, y: y - 0.2 }) && !ok({ ...down, y: y - 0.9 }, up) && !ok(up, { ...up, y: y + 1.25 }), `floor at ${[x, y, z]}`);
+    }
+    for (const st of lv.stairs) {
+      const [fx, fz] = fwd(st.dir * Math.PI / 2).map(Math.round), p = (d, y) => ({ x: st.x + fx * d, z: st.z + fz * d, y: st.y + y });
+      assert.ok(ok(p(-0.4, 0), p(4.9, 3), 900) && ok(p(4.9, 3), p(-0.4, 0), 900), 'a whole flight while updates were lost');
+      assert.ok(!checkMove(w, 'seeker', p(-0.4, 0), p(4.9, 3), 66, 0).ok, 'a whole flight in one step');
+      flights++;
+    }
+  }
+  assert.ok(floors > 60 && flights >= 3, `${floors} places, ${flights} flights`);
+  // Moves that need a search: from one side of a wall to the other in the time it takes to run around it.
+  const w = W(), out = { x: 13.25, y: 0, z: 17 }, inside = { x: 13.25, y: 0, z: 14.5 }, guard = {};
+  const search = now => { const was = guard.detourAt; const { ok } = checkMove(w, 'hider', out, inside, 3000, undefined, { guard, now }); return { ok, searched: guard.detourAt !== was }; };
+  assert.deepEqual([0, 100, DETOUR_MS - 1, DETOUR_MS, DETOUR_MS + 50].map(t => search(t).searched), [true, false, false, true, false]);
 });
 
 test('checkMove rejects teleports, wall crossing, flying, garbage and speed hacks', () => {

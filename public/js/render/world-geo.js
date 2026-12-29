@@ -1,6 +1,6 @@
 // Tiny modelling kit: everything static in the world is pushed into a few `Geo` builders and becomes a handful of
 // meshes. One interleaved buffer: position 3, normal 3, colour 3 (linear), surf 4 (u, v, texture layer, wind sway),
-// tag 1 (which breakable piece the vertex belongs to, see world-damage.js). Detail follows the size of a thing: small
+// tag 1 (which breakable piece the vertex belongs to, plus 4096 times its storey, see world-tags.js). Detail follows the size of a thing: small
 // round parts get few segments, bevels too thin to see are left out, and nothing is modelled twice for its back side.
 import * as THREE from '../../vendor/three.module.min.js';
 import { LAYER, LAYER_SIZE } from './world-textures.js';
@@ -43,7 +43,7 @@ const FACES = [0, 1, 2, 3, 4, 5].map(f => {
   return [own[0] % 3, own.map(v => Math.floor(v / 3)), ids.map(v => own.indexOf(v))];
 });
 const point = new THREE.Vector3();
-const CAST = 1, TWO_SIDED = 2;   // triangle flags
+const CAST = 1, TWO_SIDED = 2, STUFF = 4;   // triangle flags
 
 export class Geo {
   /** simple = fewer round segments, bevels and leaves (quality 'low'). */
@@ -51,8 +51,9 @@ export class Geo {
     this.simple = simple;
     this.v = new Float32Array(capacity * STRIDE); this.n = 0;
     this.idx = new Uint32Array(capacity * 3); this.flags = new Uint8Array(capacity); this.ni = 0;
-    this.cast = true; this.twoSided = false;      // apply to the triangles that follow, see chunks()
-    this.m = new THREE.Matrix4(); this.stack = []; this.tag = 0;
+    this.cast = true; this.twoSided = false; this.stuff = false;      // apply to the triangles that follow, see chunks(); stuff = furniture, left out from afar
+    this.space = -1; this.spaces = [];            // space (or list of spaces) from which these triangles are seen: a room id, -1 = outdoors
+    this.m = new THREE.Matrix4(); this.stack = []; this.tag = 0; this.storey = 0;
     this.paint('#ffffff');
   }
   seg(n) { return this.simple ? Math.max(4, Math.round(n * 0.6)) : n; }
@@ -85,7 +86,7 @@ export class Geo {
     const l = 1 / (Math.hypot(X, Y, Z) || 1);
     a[i + 3] = X * l; a[i + 4] = Y * l; a[i + 5] = Z * l;
     a[i + 6] = c[0]; a[i + 7] = c[1]; a[i + 8] = c[2];
-    a[i + 9] = u / this.size; a[i + 10] = v / this.size; a[i + 11] = this.layer; a[i + 12] = this.sway; a[i + 13] = this.tag;
+    a[i + 9] = u / this.size; a[i + 10] = v / this.size; a[i + 11] = this.layer; a[i + 12] = this.sway; a[i + 13] = this.tag + this.storey * 4096;
     return this.n++;
   }
   tri(a, b, c) {
@@ -93,7 +94,7 @@ export class Geo {
       const k = new Uint32Array(this.idx.length * 2), f = new Uint8Array(this.flags.length * 2);
       k.set(this.idx); f.set(this.flags); this.idx = k; this.flags = f;
     }
-    this.flags[this.ni / 3] = (this.cast ? CAST : 0) | (this.twoSided ? TWO_SIDED : 0);
+    this.flags[this.ni / 3] = (this.cast ? CAST : 0) | (this.twoSided ? TWO_SIDED : 0) | (this.stuff ? STUFF : 0); this.spaces[this.ni / 3] = this.space;
     this.idx[this.ni++] = a; this.idx[this.ni++] = b; this.idx[this.ni++] = c;
   }
   /** Leaves, cloth and other thin things made in fn are visible from both sides without a second layer of faces. */
@@ -101,7 +102,8 @@ export class Geo {
   /** Flat quad, corners counter-clockwise seen from the front. uv = optional [[u,v] x4] in metres. */
   quad(a, b, c, d, uv) {
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = d[0] - a[0], wy = d[1] - a[1], wz = d[2] - a[2];
-    const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+    const px = c[0] - a[0], py = c[1] - a[1], pz = c[2] - a[2], qx = d[0] - b[0], qy = d[1] - b[1], qz = d[2] - b[2];
+    const nx = py * qz - pz * qy, ny = pz * qx - px * qz, nz = px * qy - py * qx;           // from the diagonals: two corners may be one
     const lu = Math.hypot(ux, uy, uz), lw = Math.hypot(wx, wy, wz);
     uv ??= [[0, 0], [lu, 0], [lu, lw], [0, lw]];
     const i = this.vert(...a, nx, ny, nz, ...uv[0]);
@@ -237,7 +239,7 @@ export class Geo {
   /** Lumpy foliage ball plus loose leaf cards; colours = [dark, light]. */
   foliage(x, y, z, rx, ry, rz, colors, rnd, { leaves = 40, leaf = 0.16, sway = 0.03, seg = 9 } = {}) {
     if (this.simple) { leaves *= 0.25; seg = Math.min(seg, 8); }
-    const [lo, hi] = colors.map(c => (typeof c === 'string' ? rgb(c) : c)), rows = Math.max(2, Math.round(seg * 0.32));
+    const [lo, hi] = colors.map(c => (typeof c === 'string' ? rgb(c) : c)), rows = this.simple ? 2 : Math.max(2, Math.round(seg * 0.32));
     const p1 = rnd() * 6, p2 = rnd() * 6;
     const lump = (a, e) => 1 + 0.11 * Math.sin(a * 3 + p1) * Math.cos(e * 2 + p2) + 0.07 * Math.sin(a * 5 + e * 4 + p2);
     for (const half of [1, -1]) {                // two caps, each textured outwards from its pole so nothing is pinched
@@ -289,26 +291,37 @@ export class Geo {
     return g;
   }
   /**
-   * Finish into square chunks that can be culled one by one and share one vertex buffer: [{ geometry, twoSided, casters }].
-   * Two-sided chunks are twice as wide. The first `casters` indices of a chunk are what throws a shadow.
-   * Undersides lying on the ground are dropped.
+   * Finish into chunks that share one vertex buffer: one per room and side, outdoors one per square of `size` metres (leaves: twice as wide).
+   * [{ geometry, twoSided, space, box, shell }]: the first `shell` indices are the house, the rest is what stands in it. What is seen from
+   * several spaces is in the chunk of each. Leaves and cloth indoors are one chunk of space null. Undersides lying on the ground are dropped.
    */
   chunks(size) {
-    const { v, idx } = this, buf = this.buffer(), parts = new Map();
-    for (let t = 0; t < this.ni; t += 3) {
-      const a = idx[t] * STRIDE, b = idx[t + 1] * STRIDE, c = idx[t + 2] * STRIDE, f = this.flags[t / 3], two = f & TWO_SIDED;
-      if (v[a + 4] < -0.9 && v[a + 1] < 0.05 && v[b + 1] < 0.05 && v[c + 1] < 0.05) continue;
-      const s = (two ? 6 : 3) * size, key = Math.floor((v[a] + v[b] + v[c]) / s) * 1000 + Math.floor((v[a + 2] + v[b + 2] + v[c + 2]) / s) * 10 + two;
+    const { v, idx } = this, buf = this.buffer(), parts = new Map(), add = (key, two, space, f, t) => {
       let p = parts.get(key);
-      if (!p) parts.set(key, p = { two, cast: [], rest: [], box: new THREE.Box3() });
-      (f & CAST ? p.cast : p.rest).push(idx[t], idx[t + 1], idx[t + 2]);
-      for (const i of [a, b, c]) p.box.expandByPoint(point.set(v[i], v[i + 1], v[i + 2]));
+      if (!p) parts.set(key, p = { two, space, shell: [], rest: [], box: new THREE.Box3() });
+      (f & STUFF ? p.rest : p.shell).push(idx[t], idx[t + 1], idx[t + 2]);
+      for (let q = 0; q < 3; q++) { const i = idx[t + q] * STRIDE; p.box.expandByPoint(point.set(v[i], v[i + 1], v[i + 2])); }
+    };
+    for (let t = 0; t < this.ni; t += 3) {
+      const a = idx[t] * STRIDE, b = idx[t + 1] * STRIDE, c = idx[t + 2] * STRIDE, f = this.flags[t / 3], two = f & TWO_SIDED, w = (two ? 6 : 3) * size;
+      if (v[a + 4] < -0.9 && v[a + 1] < 0.05 && v[b + 1] < 0.05 && v[c + 1] < 0.05) continue;
+      const one = s => {
+        if (s < 0) add(-2 - (Math.floor((v[a] + v[b] + v[c]) / w) * 64 + Math.floor((v[a + 2] + v[b + 2] + v[c + 2]) / w)) * 2 - (two ? 1 : 0), two, -1, f, t);
+        else if (two) add('cloth', two, null, f, t); else add(s, two, s, f, t);
+      }, s = this.spaces[t / 3];
+      if (typeof s === 'number') one(s); else if (two) one(Math.max(...s)); else for (const q of s) one(q);
     }
     return [...parts.values()].map(p => {
-      const geometry = this.geometry(buf, p.cast.concat(p.rest));
-      geometry.boundingSphere = p.box.expandByScalar(0.1).getBoundingSphere(new THREE.Sphere());
-      return { geometry, twoSided: !!p.two, casters: p.cast.length };
+      const geometry = this.geometry(buf, p.shell.concat(p.rest));
+      geometry.boundingBox = p.box.expandByScalar(0.02); geometry.boundingSphere = p.box.getBoundingSphere(new THREE.Sphere());
+      return { geometry, twoSided: !!p.two, space: p.space, box: p.box, shell: p.shell.length };
     });
+  }
+  /** Everything that throws a shadow, over the buffer of another geometry of this builder. */
+  casters(geometry) {
+    const out = []; for (let t = 0; t < this.ni; t += 3) if (this.flags[t / 3] & CAST) out.push(this.idx[t], this.idx[t + 1], this.idx[t + 2]);
+    const g = new THREE.BufferGeometry(); for (const k of ['position', 'aTag']) g.setAttribute(k, geometry.attributes[k]);
+    g.setIndex(new THREE.BufferAttribute(Uint32Array.from(out), 1)); return g;
   }
 }
 

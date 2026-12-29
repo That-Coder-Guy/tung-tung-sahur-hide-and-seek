@@ -9,6 +9,13 @@ const clockText = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `$
 const PHASE_LABEL = { hiding: { hider: 'Find a *hiding place*', seeker: 'No peeking', none: 'Everybody is hiding' }, seeking: { hider: 'Tung Tung is *hunting*', seeker: '*Find* them all', none: 'Tung Tung is *hunting*' }, results: { hider: 'Round over', seeker: 'Round over', none: 'Round over' } };
 const PING_ICON = { slam: 'slam', step: 'foot', land: 'foot', cough: 'ear', taunt: 'taunt', decoy: 'clock', rustle: 'ear', hammer: 'hammer', ping: 'eye', reveal: 'eye', call: 'call' };
 
+/** A house with one bar per floor, the one the player is on lit up. */
+const floorIcon = (k, of) => {
+  const H = of > 2 ? 7 : 9, y = i => 28.5 - (i + 1) * H;
+  return `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2.500 ${y(of - 1) + 0.8} 16 ${y(of - 1) - 7} 29.500 ${y(of - 1) + 0.8}z" fill="#ff3d9a" stroke="#120818" stroke-width="2.6" stroke-linejoin="round"/>${Array.from({ length: of }, (_, i) => `<rect x="5.500" y="${y(i)}" width="21" height="${H}" fill="${i === k ? '#ffe11a' : '#6a2be8'}" stroke="#120818" stroke-width="2.6"/>`).join('')}</svg>`;
+};
+const chevrons = dl => { const n = Math.min(2, Math.abs(dl)), s = dl > 0 ? 1 : -1; return `<svg viewBox="0 0 24 ${8 + n * 7}" aria-hidden="true">${Array.from({ length: n }, (_, i) => { const m = 4 + i * 7 + (s > 0 ? 7 : 0); return `<path d="M4 ${m} 12 ${m - s * 6.500} 20 ${m}" />`; }).join('')}</svg>`; };
+
 export class Hud {
   /** on: { press(name), hold(pointerId, name), finger(pointer event that began on a button), menu() } */
   constructor(root, on) {
@@ -31,7 +38,7 @@ export class Hud {
       e.pointers = h('div.pointers'),
       e.blindfold = h('div.blindfold', { hidden: true }),
       e.reticle = h('div.reticle', { hidden: true }),
-      e.left = h('div.hud-left', {}, e.role = h('div.role-chip'), e.net = h('div.net', { hidden: true, role: 'status' })),
+      e.left = h('div.hud-left', {}, e.role = h('div.role-chip'), e.floor = h('div.floor-chip', { role: 'status' }), e.net = h('div.net', { hidden: true, role: 'status' })),
       h('div.hud-top', {},
         e.log = h('div.log', {}, e.time = h('div.log-time'), h('div.slit', {}, e.slitbar = h('i'))),
         e.label = h('div.phase-label'), e.kids = h('div.kids')),
@@ -44,7 +51,7 @@ export class Hud {
         e.breath = h('div.meter', { hidden: true }, e.breathText = h('span'), h('div.bamboo.air', {}, e.breathBar = h('i'))),
         e.stamina = h('div.meter', { hidden: true }, h('div.bamboo', {}, e.staminaBar = h('i'))),
         e.slam = h('button.slam', { type: 'button', tabIndex: -1, hidden: true, onpointerdown: ev => { ev.preventDefault(); this.on.press('slam'); } }, h('span', {}, e.slamBar = h('i')), e.slamText = h('b'), h('kbd', {}, 'R'))),
-      e.markers = h('div.markers'),
+      e.markers = h('div.markers'), e.stairs = h('div.markers'),
       e.abilities = h('div.abilities'),
       e.callout = h('div.callout', { hidden: true },
         e.callTitle = h('strong'), e.beatRow = h('div.beats', {}, ...(e.beats = [1, 2, 3].map(() => h('i', {}, 'Tung')))),
@@ -76,7 +83,7 @@ export class Hud {
     this.last.clear();
     this.root.classList.remove('blind', 'boarding');
     for (const el of [e.callout, e.blindfold, e.spectate, e.card, e.board, e.slit, e.reticle, e.work, e.breath, e.stamina, e.slam, e.net, e.stick]) el.hidden = true;
-    e.banner.replaceChildren(); e.feed.replaceChildren(); e.pointers.replaceChildren(); e.kids.replaceChildren(); e.abilities.replaceChildren(); e.markers.replaceChildren(); e.hints.replaceChildren();
+    e.banner.replaceChildren(); e.feed.replaceChildren(); e.pointers.replaceChildren(); e.kids.replaceChildren(); e.abilities.replaceChildren(); e.markers.replaceChildren(); e.stairs.replaceChildren(); e.floor.replaceChildren(); e.hints.replaceChildren();
     this.pointers.clear(); this.abilityEls.clear();
     clearTimeout(this.bannerTimer); clearTimeout(this.cardTimer);
   }
@@ -90,6 +97,11 @@ export class Hud {
     this.when('role', `${role}${m.me.color}${m.round}/${m.rounds}${m.score}${m.caught}`, () => {
       const lines = [role === 'seeker' ? 'Tung Tung' : role === 'hider' ? kidName(m.me.color) : 'You are watching', `Round ${m.round} of ${m.rounds}, ${m.score} aura`];
       e.role.replaceChildren(h('b', { svg: role === 'seeker' ? TUNG_FACE : kidFace(m.me.color) }), h('span', {}, lines[0], h('small', {}, lines[1])));
+    });
+    this.when('floor', m.floor && `${m.floor.k}${m.floor.of}${m.floor.name}`, key => {
+      e.floor.replaceChildren(...(key ? [h('b', { svg: floorIcon(m.floor.k, m.floor.of) }), h('span', {}, m.floor.name)] : []));
+      if (!key) return;
+      e.floor.classList.remove('moved'); void e.floor.offsetWidth; e.floor.classList.add('moved');       // starts the pulse again
     });
     this.when('kids', m.kids.map(k => `${k.color}${k.caught}`).join(), () => {
       e.kids.setAttribute('aria-label', `${m.kids.filter(k => !k.caught).length} of ${m.kids.length} kids still awake`);
@@ -161,6 +173,19 @@ export class Hud {
     });
   }
 
+  /** Signs at the stairs: [{ x, y (px), dl, n }] = n free hiding places one floor up or down. */
+  updateStairs(list) {
+    const box = this.el.stairs;
+    while (box.children.length < list.length) box.append(h('div.stairpin'));
+    [...box.children].forEach((el, i) => {
+      const p = list[i];
+      el.hidden = !p;
+      if (!p) return;
+      this.when(`stair${i}`, `${p.dl}${p.n}`, () => el.replaceChildren(h(`i.${p.dl > 0 ? 'up' : 'down'}`, { svg: chevrons(p.dl) }), h('b', { svg: ICONS.hide }), h('span', {}, String(p.n))));
+      el.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px)`;
+    });
+  }
+
   /** list: [{ id, slot, icon, label, key, ready 0..1, left ms, used, on, press or hold, count (left to use), touchOnly }] */
   updateAbilities(list) {
     this.when('abilitySet', `${this.touch}${list.map(a => a.id).join()}`, () => {
@@ -220,14 +245,19 @@ export class Hud {
     this.text(e.count, 'count', String(seconds));
   }
 
-  /** list: [{ id, angle (0 = ahead, clockwise), kind, color, alpha }] drawn on an ellipse around the screen centre */
+  /** list: [{ id, angle (0 = ahead, clockwise), kind, color, alpha, dl (floors up or down), over }] on an ellipse around the screen centre;
+      over = straight above or below, where a direction means nothing: those sit in the middle of the upper or lower edge */
   updatePointers(list) {
-    const seen = new Set(), { w: W, h: H } = this, rx = Math.min(W * 0.4, W / 2 - (this.touch && W > H ? 245 : 40)), ry = Math.min(H * 0.33, H / 2 - 110);
+    const seen = new Set(), { w: W, h: H } = this, rx = Math.min(W * 0.4, W / 2 - (this.touch && W > H ? 245 : 40)), ry = Math.min(H * 0.33, H / 2 - 150);
     for (const p of list) {
       seen.add(p.id);
       let el = this.pointers.get(p.id);
       if (!el) { el = h('div.pointer', { svg: ICONS[PING_ICON[p.kind]] }); el.style.setProperty('--c', p.color); this.pointers.set(p.id, el); this.el.pointers.append(el); }
-      el.style.transform = `translate(${(W / 2 + Math.sin(p.angle) * rx).toFixed(1)}px, ${(H / 2 - Math.cos(p.angle) * Math.max(60, ry)).toFixed(1)}px)`;
+      const dl = p.dl ?? 0;
+      if (el.dl !== dl) { el.dl = dl; el.classList.toggle('floors', !!dl); el.querySelector('.chev')?.remove(); if (dl) el.append(h(`i.chev.${dl > 0 ? 'up' : 'down'}`, { svg: chevrons(dl) })); }
+      el.classList.toggle('over', !!p.over);
+      el.style.transform = p.over ? `translate(${(W / 2).toFixed(1)}px, ${(H / 2 + (dl > 0 ? -1 : 1) * Math.max(60, ry)).toFixed(1)}px)`
+        : `translate(${(W / 2 + Math.sin(p.angle) * rx).toFixed(1)}px, ${(H / 2 - Math.cos(p.angle) * Math.max(60, ry)).toFixed(1)}px)`;
       el.style.setProperty('--a', `${p.angle.toFixed(3)}rad`);
       el.style.opacity = p.alpha.toFixed(2);
     }

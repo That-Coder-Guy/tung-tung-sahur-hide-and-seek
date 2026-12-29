@@ -96,18 +96,18 @@ export function bake(THREE, parts) {
  * aBone = index of the part, for the BONES option of lean.js. The parts themselves are left alone.
  */
 export function fuse(THREE, parts) {
-  const position = [], normal = [], color = [], bone = [], index = [], c = new THREE.Color();
+  const position = [], normal = [], color = [], bone = [], index = [], uv = [], c = new THREE.Color();
   parts.forEach(({ g, color: css, gain = 1 }, b) => {
-    const first = bone.length, { position: P, normal: N, color: C } = g.attributes;
+    const first = bone.length, { position: P, normal: N, color: C, uv: U } = g.attributes;
     c.set(css ?? '#ffffff');
     for (let i = 0; i < P.count; i++) {
-      position.push(P.getX(i), P.getY(i), P.getZ(i)); normal.push(N.getX(i), N.getY(i), N.getZ(i)); bone.push(b);
+      position.push(P.getX(i), P.getY(i), P.getZ(i)); normal.push(N.getX(i), N.getY(i), N.getZ(i)); uv.push(U ? U.getX(i) : 0, U ? U.getY(i) : 0); bone.push(b);
       if (C) color.push(C.getX(i) * gain, C.getY(i) * gain, C.getZ(i) * gain); else color.push(c.r * gain, c.g * gain, c.b * gain);
     }
     for (const i of g.index.array) index.push(first + i);
   });
   const out = new THREE.BufferGeometry();
-  for (const [name, data, size] of [['position', position, 3], ['normal', normal, 3], ['color', color, 3], ['aBone', bone, 1]]) out.setAttribute(name, new THREE.Float32BufferAttribute(data, size));
+  for (const [name, data, size] of [['position', position, 3], ['normal', normal, 3], ['color', color, 3], ['uv', uv, 2], ['aBone', bone, 1]]) out.setAttribute(name, new THREE.Float32BufferAttribute(data, size));
   out.setIndex(index);
   return out;
 }

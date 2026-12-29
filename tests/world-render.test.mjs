@@ -1,6 +1,7 @@
 // Structure checks of the rendered world without a GPU: budgets, damage tags, light grid, disposal.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { bakeLightGrid } from '../public/js/render/lighting.js';
 import * as THREE from '../public/vendor/three.module.min.js';
 import { buildWorld, buildWorldAsync } from '../public/js/render/world.js';
 import { PROP_MODELS, buildProps } from '../public/js/render/props.js';
@@ -8,22 +9,26 @@ import { Geo, STRIDE } from '../public/js/render/world-geo.js';
 import { createSky } from '../public/js/render/world-sky.js';
 import { applyLightGrid } from '../public/js/render/lighting.js';
 import { generateLevel } from '../public/js/shared/level.js';
-import { getBreakables, getOpenings, breakDistance } from '../public/js/shared/breakables.js';
+import { getOpenings } from '../public/js/shared/breakables.js';
+import { Ruin, slamCode } from '../public/js/shared/fracture.js';
+import { sliceStorey } from '../public/js/render/storeys.js';
+import { surveyLevel, buildWalls, isWallish } from '../public/js/render/world-house.js';
+import { createTags } from '../public/js/render/world-tags.js';
+import { PROPS, BOARD, WORLD, STOREY_H, WALL_H } from '../public/js/shared/constants.js';
 import { createHider, KIDS, TAUNT_MS } from '../public/js/render/kids.js';
-import { PROPS, BOARD, DAMAGE, SLAM, WORLD, CELL, WALL_H } from '../public/js/shared/constants.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
-const meshes = w => { const out = []; w.group.traverse(o => { if (o.isMesh && o.visible) out.push(o); }); return out; };
+const meshes = w => { const out = []; w.group.traverseVisible(o => { if (o.isMesh) out.push(o); }); return out; };
 const triangles = m => Math.min(m.geometry.drawRange.count, m.geometry.index?.count ?? m.geometry.attributes.position.count) / 3 * (m.isInstancedMesh ? m.count : m.geometry.instanceCount !== undefined && Number.isFinite(m.geometry.instanceCount) ? m.geometry.instanceCount : 1);
 const total = w => meshes(w).reduce((s, m) => s + triangles(m), 0);
 const finite = m => { const a = m.geometry.attributes.position, v = a.isInterleavedBufferAttribute ? a.data.array : a.array; return v.every(Number.isFinite); };
 
 test('every prop in the catalogue has a model that fits its footprint', () => {
   assert.deepEqual([...PROP_MODELS].sort(), Object.keys(PROPS).sort());
-  const damage = { use() {}, tag: () => 0, prop: [] };
+  const tags = { use() {}, tag: () => 0, prop: [] };
   for (const type of Object.keys(PROPS)) for (const rot of [0, 1]) {
-    const g = new Geo(), p = { id: 0, type, x: 10, z: 12, rot, spot: PROPS[type].spot ? 0 : -1 };
-    buildProps({ seed: 1, size: 80, props: [p], roomId: new Int16Array(6400).fill(-1), rooms: [] }, { g, glow: new Geo(), halo() {}, damage, material: null });
+    const g = new Geo(), p = { id: 0, type, storey: 0, x: 10, y: 0, z: 12, rot, spot: PROPS[type].spot ? 0 : -1 };
+    buildProps({ seed: 1, size: 80, props: [p], roomId: new Int16Array(6400).fill(-1), rooms: [] }, { g, glow: new Geo(), halo() {}, tags, material: null });
     if (type === 'tree') continue;                 // crowns may spread
     const w = (rot ? PROPS[type].d : PROPS[type].w) / 2 + 0.08, d = (rot ? PROPS[type].w : PROPS[type].d) / 2 + 0.08;
     for (let i = 0; i < g.n; i++) {
@@ -33,54 +38,90 @@ test('every prop in the catalogue has a model that fits its footprint', () => {
   }
 });
 
-test('generated levels stay inside the render budget, also after the biggest slam', () => {
-  for (const seed of [1, 2, 3]) for (const quality of ['high', 'low']) {
-    const level = generateLevel(seed), w = buildWorld(THREE, level, quality), pieces = getBreakables(level), damage = new Uint8Array(pieces.length), high = quality === 'high';
-    const shadow = m => { m.onBeforeShadow(); const n = triangles(m); m.onAfterShadow(); return n; };
-    const check = when => {
-      const all = meshes(w), t = total(w), s = all.filter(m => m.castShadow).reduce((n, m) => n + shadow(m), 0);
-      assert.ok(all.length < 75, `${all.length} meshes`);
-      assert.ok(t <= (high ? 265000 : 125000), `seed ${seed} ${quality} ${when}: ${t} triangles`);
-      assert.ok(high ? s < 90000 : s === 0, `seed ${seed} ${quality} ${when}: ${s} triangles in the shadow pass`);
-      assert.equal(total(w), t, 'the shadow pass leaves the draw ranges as they were');
-      for (const m of all) assert.ok(finite(m), 'finite positions');
-      return t;
-    };
-    w.setDamage(damage);
-    const before = check('intact'), at = level.rooms.filter(r => r.kind !== 'shed').sort((a, b) => b.cells - a.cells)[0];
-    for (const p of pieces) if (breakDistance(p, at.x, at.z) <= SLAM.radius) damage[p.id] = DAMAGE.BROKEN;
-    w.setDamage(damage, at);
-    for (let i = 0; i < 200; i++) w.update(1 / 60, 0, {});
-    check('smashed');
-    const eye = { position: new THREE.Vector3(at.x, 1.7, at.z) }, grass = () => meshes(w).filter(m => m.geometry.attributes.aFar).reduce((n, m) => n + m.count, 0), full = grass();
-    w.update(1 / 60, 0, { camera: eye }); const near = grass();
-    assert.ok(near < full * 0.8, `far grass is dropped: ${near} of ${full}`);
-    w.detail = 0.3; w.update(1 / 60, 0, { camera: eye });
-    assert.ok(grass() < near, 'detail thins it out further');
-    w.setDamage(new Uint8Array(pieces.length)); w.detail = 1; w.update(1 / 60, 0, { camera: { position: new THREE.Vector3(20, 1, 20) } });
-    assert.ok(total(w) <= before, 'no debris is left after a reset');
-    w.dispose();
+const look = (x, y, z, tx, ty, tz, fov = 70, aspect = 16 / 9) => { const c = new THREE.PerspectiveCamera(fov, aspect, 0.06, 260); c.position.set(x, y, z); c.lookAt(tx, ty, tz); c.updateMatrixWorld(); return c; };
+const drawn = (w, cam) => { const f = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); return meshes(w).filter(m => !m.frustumCulled || f.intersectsObject(m)); };
+
+test('every side of a wall that faces a room or the open has a face there', () => {
+  for (const seed of [1, 7, 13]) {
+    const level = generateLevel(seed), survey = surveyLevel(level), tags = createTags(level);
+    for (let k = 0; k < level.storeys; k++) {
+      const g = new Geo(65536, true), a = sliceStorey(level, k), have = []; tags.track(g); g.storey = k; buildWalls(g, a, survey.storeys[k], tags.slice(k));
+      for (let t = 0; t < g.ni; t += 3) { const o = [0, 1, 2].map(q => g.idx[t + q] * STRIDE), of = c => o.map(i => g.v[i + c]), lo = c => Math.min(...of(c)), hi = c => Math.max(...of(c)); have.push({ x0: lo(0), x1: hi(0), y0: lo(1), y1: hi(1), z0: lo(2), z1: hi(2), nx: g.v[o[0] + 3], nz: g.v[o[0] + 5], spaces: [].concat(g.spaces[t / 3]) }); }
+      const missing = [];
+      for (let i = 81; i < 6400 - 81; i++) if (a.struct[i] === 1) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const j = i + dx + dz * 80; if (isWallish(a.struct[j])) continue; const x = (i % 80 + 0.5 + dx / 2) / 2, z = (Math.floor(i / 80) + 0.5 + dz / 2) / 2;
+        if (!have.some(f => f.nx * dx + f.nz * dz > 0.9 && f.x0 - 0.06 <= x && f.x1 + 0.06 >= x && f.z0 - 0.06 <= z && f.z1 + 0.06 >= z && f.y0 <= 1.6 && f.y1 >= 1.6 && f.spaces.includes(a.roomId[j]))) missing.push([k, x, z]);
+      }
+      assert.deepEqual(missing.slice(0, 5), [], `seed ${seed}`);
+    }
   }
 });
 
-test('destruction: tags follow pieces, debris settles, state can be reset', () => {
-  const level = miniLevel(), w = buildWorld(THREE, level, 'high'), pieces = getBreakables(level), damage = new Uint8Array(pieces.length), before = meshes(w).length;
-  w.setDamage(null); w.setDamage(damage);
-  assert.equal(meshes(w).length, before, 'an intact map adds nothing');
-  const at = { x: 16, z: 18.5 };
-  for (const p of pieces) if (breakDistance(p, at.x, at.z) < 5) damage[p.id] = DAMAGE.BROKEN;
-  w.setDamage(damage, at); w.setDamage(damage, at);
-  for (let i = 0; i < 200; i++) w.update(1 / 60, 0, { doors: level.doors.map(() => true), camera: { position: { x: 16, y: 2, z: 20 } }, focus: at });
-  const ruined = total(w);
-  assert.ok(meshes(w).length > before && ruined > 0);
-  for (const m of meshes(w)) if (m.isInstancedMesh) assert.ok(m.instanceMatrix.array.slice(0, m.count * 16).every(Number.isFinite));
-  // the lit room lost its roof, so it now sees the sky
-  const sky = w.lightGrid.sample(at.x, at.z).sky;
-  assert.ok(sky > 0.95, `sky ${sky}`);
-  w.setDamage(new Uint8Array(pieces.length));
-  assert.equal(meshes(w).length, before, 'reset removes rubble and ruins');
-  assert.ok(w.lightGrid.sample(at.x, at.z).sky < 0.5);
-  w.dispose();
+test('every pane sits in its window', () => {
+  for (const seed of [1, 4]) {
+    const level = generateLevel(seed), w = buildWorld(THREE, level, 'low'), P = w.group.getObjectByName('glass').geometry.attributes.position; let far = 0; assert.ok(P.count >= level.windows.length * 4);
+    for (let i = 0; i < P.count; i++) { const x = P.getX(i), y = P.getY(i), z = P.getZ(i); if (!level.windows.some(o => Math.abs((o.axis === 'x' ? x - o.x : z - o.z)) < o.w / 2 + 0.01 && Math.abs((o.axis === 'x' ? z - o.z : x - o.x)) < 0.3 && y > o.y && y < o.y + 2.7)) far++; }
+    assert.equal(far, 0, `seed ${seed}`); w.dispose();
+  }
+});
+
+test('generated houses stay inside the render budget from everywhere, also after two slams', () => {
+  for (const seed of [1, 9, 13]) for (const quality of ['high', 'low']) {
+    const level = generateLevel(seed), w = buildWorld(THREE, level, quality), ruin = new Ruin(level), high = quality === 'high'; w.setRuin(ruin, ruin.sync([]));
+    const views = []; for (let k = 0; k < 12; k++) { const a = k / 12 * 6.283, r = k % 2 ? 17 : 13; views.push(look(20 + Math.cos(a) * r, 1.8 + k % 3, 20 + Math.sin(a) * r, 20, 2.5, 20)); }
+    for (const r of level.rooms) views.push(look(r.x, r.y + 1.6, r.z, r.x + Math.cos(r.id), r.y + 1.5, r.z + Math.sin(r.id)));
+    const check = (when, most, calls) => {
+      for (const cam of views) {
+        w.update(1 / 60, 0, { camera: cam }); const list = drawn(w, cam).filter(m => triangles(m) > 0), t = list.reduce((n, m) => n + triangles(m), 0);
+        assert.ok(t <= most && list.length <= calls, `seed ${seed} ${quality} ${when}: ${Math.round(t)} triangles, ${list.length} calls from ${cam.position.toArray().map(v => v.toFixed(1))}`);
+      }
+      for (const m of meshes(w)) assert.ok(finite(m), 'finite positions');
+      const casts = meshes(w).filter(m => m.castShadow); assert.equal(casts.length > 0, high); for (const m of casts) { const n = triangles(m); m.onBeforeShadow(); m.onAfterShadow(); assert.equal(triangles(m), n, 'the shadow pass leaves the draw ranges as they were'); }
+    };
+    check('whole', high ? 265000 : 95000, high ? 72 : 62);
+    const before = total(w);
+    for (const storey of [0, 1]) { const at = level.rooms.filter(r => r.storey === storey && r.kind !== 'shed').sort((a, b) => b.cells - a.cells)[0], code = slamCode(ruin.pieces, at.x, at.z, storey); for (let n = 3; n <= 9; n += 3) { w.setRuin(ruin, ruin.slamTo(code, n)); for (let i = 0; i < 6; i++) w.update(1 / 30, 0, { camera: views[0] }); } }
+    for (let i = 0; i < 150; i++) w.update(1 / 30, 0, { camera: views[0] });
+    check('smashed', high ? 330000 : 112000, high ? 84 : 74);
+    const grass = () => meshes(w).filter(m => m.geometry.attributes.aFar).reduce((n, m) => n + m.count, 0), full = grass(); w.detail = 0.3; w.update(1 / 60, 0, { camera: views.at(0) }); assert.ok(grass() < full || !full, 'detail thins it out');
+    w.detail = 1; w.setRuin(ruin, ruin.sync([])); w.update(1 / 60, 0, { camera: views.at(-1) }); w.update(1 / 60, 0, { camera: views.at(-1) });
+    assert.ok(total(w) <= before * 1.001, 'nothing is left of it in a new round'); w.dispose();
+  }
+});
+
+test('destruction: the static copy goes in the frame in which its remains are there, light follows, a new round heals', () => {
+  for (const quality of ['high', 'low']) {
+    const level = generateLevel(4), w = buildWorld(THREE, level, quality), ruin = new Ruin(level), room = level.rooms.find(r => r.storey === 1 && r.kind !== 'hall'), cam = look(room.x, room.y + 1.6, room.z, room.x + 1, room.y + 1.4, room.z); w.setRuin(ruin, ruin.sync([]));
+    const lum = (x, y, z) => { const s = w.lightGrid.sample(x, z, y); return s.r + s.g + s.b; }, before = w.lightGrid.data.slice(), code = slamCode(ruin.pieces, room.x, room.z, 1); w.update(1 / 60, 0, { camera: cam });
+    for (let n = 1; n <= 9; n++) { w.setRuin(ruin, ruin.slamTo(code, n)); w.slam({ x: room.x, y: room.y, z: room.z, storey: 1, age: n * 0.05 }); for (let i = 0; i < 4; i++) w.update(1 / 60, 0, { camera: cam }); }
+    assert.ok(w.lightGrid.uniforms.uLgPower.value < 1, 'the lamps flicker'); for (let i = 0; i < 260; i++) w.update(1 / 60, 0, { camera: cam }); assert.ok(w.lightGrid.uniforms.uLgPower.value > 0.99);
+    assert.ok(!w.lightGrid.busy && w.lightGrid.data.some((v, i) => Math.abs(v - before[i]) > 0.1), 'light went through the holes'); assert.ok(Number.isFinite(lum(room.x, room.y, room.z)));
+    const gone = ruin.pieces.filter(p => ruin.isGone(p.id)), tag = p => w.wreck.isDrawn(p.id); assert.ok(gone.length > 5 && gone.every(tag), 'each has its remains'); assert.ok(ruin.pieces.every(p => !tag(p) || ruin.ver[p.id] || !ruin.isWhole(p.id)), 'and nothing else has');
+    w.setRuin(ruin, ruin.sync([])); assert.deepEqual(w.lightGrid.data, before, 'a new round starts in the old light'); assert.ok(!ruin.pieces.some(tag)); w.update(1 / 60, 0, { camera: cam }); w.dispose();
+    // a late joiner sees the ruin at once, without anything flying
+    const late = buildWorld(THREE, level, quality), old = new Ruin(level); const log = [code % 1e9 && slamCode(old.pieces, room.x, room.z, 1)]; old.slamTo(log[0], 9); const seen = new Ruin(level); late.setRuin(seen, seen.sync(old.log)); late.update(1 / 60, 0, { camera: cam });
+    assert.ok(seen.pieces.filter(p => seen.isGone(p.id)).every(p => late.wreck.isDrawn(p.id)) && late.wreck.stats.live === 0); late.dispose();
+  }
+});
+
+test('one sees who is in the room, not who is upstairs or behind a closed door', () => {
+  const level = generateLevel(1), w = buildWorld(THREE, level, 'low'), a = level.rooms.find(r => r.kind === 'bedroom'), b = level.rooms.find(r => r.storey === 0 && r.kind !== 'shed' && r.kind !== 'hall'); assert.ok(w.sees(1, 1, 1), 'before the first picture everything');
+  w.update(1 / 60, 0, { camera: look(a.x, a.y + 1.6, a.z, a.x + 1, a.y + 1.2, a.z + 0.2) }); assert.ok(w.sees(a.x + 1.2, a.y + 0.9, a.z + 0.2)); assert.ok(!w.sees(b.x, b.y + 0.9, b.z)); w.dispose();
+});
+
+test('stairs: treads and risers without a gap, a face on the cupboard under them, no lamp over a flight', async () => {
+  const { buildStairs } = await import('../public/js/render/world-structure.js'), { planLamps } = await import('../public/js/render/world-lamps.js');
+  for (const seed of [1, 4, 5, 7, 9, 13]) {
+    const level = generateLevel(seed), survey = surveyLevel(level), g = new Geo(8192, true), tags = createTags(level); buildStairs(g, level, survey);
+    const m = new THREE.Mesh(g.build(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })), ray = new THREE.Raycaster();
+    for (const s of level.stairs) { const mx = (s.box.x0 + s.box.x1) / 2, mz = (s.box.z0 + s.box.z1) / 2, dx = mx - s.x, dz = mz - s.z, l = Math.hypot(dx, dz); let last = 0; for (let t = 0.05; t < 4.45; t += 0.1) { ray.set(new THREE.Vector3(s.x + dx / l * t, s.y + 2.99, s.z + dz / l * t), new THREE.Vector3(0, -1, 0)); const y = s.y + 2.99 - ray.intersectObject(m)[0].distance - s.y; assert.ok(y >= last - 0.01 && y <= last + 0.31 && y > 0.25, `seed ${seed}: ${y} after ${last}`); last = y; } assert.ok(last > 2.6); }
+    const lamps = planLamps(Array.from({ length: level.storeys }, (_, k) => sliceStorey(level, k)), survey.storeys, tags).filter(q => q.kind === 'pendant');
+    for (const q of lamps) assert.ok(!level.stairs.some(s => (s.storey === q.storey || s.storey + 1 === q.storey) && q.x > s.box.x0 && q.x < s.box.x1 && q.z > s.box.z0 && q.z < s.box.z1), `seed ${seed}: over a flight`);
+    for (const r of level.rooms) assert.ok(lamps.some(q => q.space === r.id), `seed ${seed}: no lamp in ${r.kind} ${r.id}`);
+    assert.ok(Math.max(...lamps.map(q => q.y - q.storey * STOREY_H)) < WALL_H);
+    const light = bakeLightGrid(level, planLamps(Array.from({ length: level.storeys }, (_, k) => sliceStorey(level, k)), survey.storeys, tags)); let dark = 0;       // no black corner in any room
+    level.roomId.forEach((r, i) => { if (r < 0 || level.struct[i]) return; const k = Math.floor(i / 6400), q = light.sample((i % 80 + 0.5) / 2, (Math.floor(i % 6400 / 80) + 0.5) / 2, k * STOREY_H + 1); if (q.r * 0.3 + q.g * 0.6 + q.b * 0.1 < 0.25) dark++; }); assert.ok(dark < 4, `seed ${seed}: ${dark} dark squares`); light.dispose();
+  }
 });
 
 const part = (w, name) => w.group.getObjectByName(name).children;
@@ -90,55 +131,11 @@ const corners = (mesh, i) => {                    // bounding box corners of one
   return [0, 1, 2, 3, 4, 5, 6, 7].map(k => new THREE.Vector3(k & 1 ? max.x : min.x, k & 2 ? max.y : min.y, k & 4 ? max.z : min.z).applyMatrix4(m));
 };
 
-test('boards: on both faces of intact and smashed openings, plank by plank, split, fall, reset', () => {
-  for (const quality of ['high', 'low']) {
-    const level = generateLevel(2), w = buildWorld(THREE, level, quality), pieces = getBreakables(level), ops = getOpenings(level), damage = new Uint8Array(pieces.length), none = new Uint8Array(ops.length);
-    const [whole, halves] = part(w, 'boards'), run = (s, opt = {}) => { for (let i = 0; i < s * 60; i++) w.update(1 / 60, 0, opt); }, clean = total(w), full = none.map(() => BOARD.hp);
-    const shown = () => [whole, halves].map(m => (m.visible ? m.count : 0)), debris = () => part(w, 'debris').reduce((n, m) => n + m.count, 0);
-    const fits = () => {
-      for (const o of ops) {
-        const faces = [0, 0], half = (o.axis === 'x' ? o.box.x1 - o.box.x0 : o.box.z1 - o.box.z0) / 2;
-        for (let i = 0; i < whole.count; i++) {
-          const c = corners(whole, i), along = c.map(p => (o.axis === 'x' ? p.x - o.x : p.z - o.z)), across = c.map(p => (o.axis === 'x' ? p.z - o.z : p.x - o.x));
-          if (Math.abs(along.reduce((a, b) => a + b) / 8) > half || Math.abs(across.reduce((a, b) => a + b) / 8) > 0.5) continue;
-          assert.ok(across.every(a => Math.abs(a) > CELL / 2 && Math.abs(a) < 0.5), `opening ${o.index}: outside the wall and close to it`);
-          assert.ok(along.every(a => Math.abs(a) < half + 0.35) && c.every(p => p.y > 0 && p.y < WALL_H + 0.05), `opening ${o.index}: covers the hole and little more`);
-          faces[across[0] > 0 ? 1 : 0]++;
-        }
-        assert.deepEqual(faces, [4, 4], `opening ${o.index} has its planks on both faces`);
-      }
-    };
-    w.setDamage(damage); w.setBoards(null); w.setBoards(none); run(0.1);
-    assert.deepEqual(shown(), [0, 0]);
-    // someone nails: the planks come one by one, the leaf stays shut, giving up takes them down again
-    const door = ops.find(o => o.kind === 'door'), counts = [0.2, 0.4, 0.6, 0.8, 1].map(k => { run(0.3, { building: [[door.index, k]] }); return whole.count; });
-    assert.deepEqual(counts, [0, 2, 4, 6, 8]);
-    run(0.1);
-    assert.deepEqual(shown(), [0, 0]); assert.ok(debris() > 0, 'they drop');
-    // finished ones appear in turn, and fit
-    w.setBoards(full); run(0.1); assert.ok(whole.count > 0 && whole.count <= ops.length * 2);
-    run(1.5); assert.deepEqual(shown(), [ops.length * 8, 0]); fits();
-    assert.ok(total(w) - clean < 25000, `${total(w) - clean} triangles for boards everywhere`);
-    // every hit splits one plank per face
-    w.setBoards(none.map(() => BOARD.hp - 1), { x: 20, z: 20 }); run(2);
-    assert.deepEqual(shown(), [ops.length * 6, ops.length * 4]);
-    // the last one clears the way, together with the piece
-    for (const o of ops) damage[o.piece] = DAMAGE.BROKEN;
-    const before = debris(); w.setDamage(damage, { x: 20, z: 20 }); w.setBoards(none, { x: 20, z: 20 }); run(3);
-    assert.deepEqual(shown(), [0, 0]); assert.ok(debris() > before);
-    w.setBoards(full); run(1.5); fits();
-    // a wall beside the hole goes too: posts take its place
-    for (const p of pieces) if (p.kind === 'wall' && breakDistance(p, door.x, door.z) < 1.2) damage[p.id] = DAMAGE.BROKEN;
-    w.setDamage(damage, door); run(0.1); assert.ok(whole.count >= ops.length * 8 + 4, 'posts');
-    for (const m of [whole, halves]) assert.ok(m.instanceMatrix.array.slice(0, m.count * 16).every(Number.isFinite));
-    // next round
-    w.setDamage(new Uint8Array(pieces.length)); w.setBoards(none); run(0.1);
-    assert.deepEqual(shown(), [0, 0]); assert.equal(debris(), 0, 'no rubble in a new round');
-    w.dispose();
-    // a late joiner sees them at once
-    const late = buildWorld(THREE, level, quality); late.setBoards(full); late.update(1 / 60, 0, {});
-    assert.equal(part(late, 'boards')[0].count, ops.length * 8); late.dispose();
-  }
+test('boards hold a door shut on the storey it is on', () => {
+  const level = generateLevel(2), w = buildWorld(THREE, level, 'low'), ruin = new Ruin(level), ops = getOpenings(level), door = ops.find(o => o.kind === 'door' && o.storey === 1), boards = new Uint8Array(ops.length); w.setRuin(ruin, ruin.sync([])); w.setBoards(boards);
+  const run = opened => { for (let i = 0; i < 60; i++) w.update(1 / 60, 0, { doors: level.doors.map(d => opened && d.id === door.door) }); }, leaves = () => { let a = 0; for (const n of ['doors', 'house doors', 'patio doors']) { const m = w.group.getObjectByName(n); if (m) for (const v of m.instanceMatrix.array) a += v; } return a; }, shut = (run(false), leaves());
+  run(true); assert.notEqual(leaves(), shut); run(false); boards[door.index] = BOARD.hp; w.setBoards(boards); run(true); assert.ok(Math.abs(leaves() - shut) < 1e-6);
+  const [whole] = part(w, 'boards'); assert.ok(whole.count === 8 && corners(whole, 0).every(p => p.y > STOREY_H && p.y < 2 * STOREY_H)); w.dispose();
 });
 
 test('phone sky: no corner of the dome has clip w = 0, whichever way one looks', () => {
@@ -167,8 +164,8 @@ test('phone sky: no corner of the dome has clip w = 0, whichever way one looks',
 });
 
 test('the shower curtain hangs at the wall, not between the camera and somebody beside the tub', () => {
-  const p = { id: 0, type: 'bathtub', x: 0, z: 0, rot: 0, spot: 0 }, damage = { use() {}, tag: () => 0, prop: [] }, material = new THREE.MeshBasicMaterial();
-  const props = buildProps({ seed: 1, size: 80, props: [p], roomId: new Int16Array(6400).fill(-1), rooms: [] }, { g: new Geo(), glow: new Geo(), halo() {}, damage, material, leafy: material });
+  const p = { id: 0, type: 'bathtub', storey: 0, x: 0, y: 0, z: 0, rot: 0, spot: 0 }, tags = { use() {}, tag: () => 0, prop: [] }, material = new THREE.MeshBasicMaterial();
+  const props = buildProps({ seed: 1, size: 80, props: [p], roomId: new Int16Array(6400).fill(-1), rooms: [] }, { g: new Geo(), glow: new Geo(), halo() {}, tags, material, leafy: material });
   props.shake(0, true);
   for (let i = 0; i < 60; i++) {
     props.update(1 / 60);
@@ -277,6 +274,22 @@ test('ten different kids, each one mesh inside the triangle budget', () => {
   }
 });
 
+test('from far away a kid has the same bones, size and eyes with a quarter of the triangles', () => {
+  KIDS.forEach((_, color) => {
+    const kid = createHider(THREE, { color, name: '', lightGrid: null }), size = () => { const all = posed(kid, () => ({}), 100); return { top: top(all), bones: new Set(all.map(c => c[3])) }; }, near = size();
+    kid.setFar(true);
+    const mesh = kidMesh(kid), n = triangles(mesh), far = size();
+    assert.ok(kid.far && finite(mesh) && n <= 1300, `kid ${color}: ${n} triangles`);
+    assert.ok(Math.abs(far.top - near.top) < 0.04, `kid ${color}: ${far.top} high instead of ${near.top}`);
+    assert.deepEqual([...near.bones].filter(b => !far.bones.has(b) && b < 26), [], `kid ${color} lost parts`);
+    const N = mesh.geometry.attributes.normal; let flat = 0;
+    for (let i = 0; i < N.count; i++) if (!(Math.hypot(N.getX(i), N.getY(i), N.getZ(i)) > 0.9)) flat++;
+    assert.equal(flat, 0, `kid ${color}: ${flat} corners without a normal`);
+    kid.setFar(false); assert.ok(triangles(kidMesh(kid)) > 3 * n);
+    kid.dispose();
+  });
+});
+
 test('kids keep their size, and the tail of the nightcap hangs behind or on the left', () => {
   for (let color = 0; color < 10; color++) {
     const kid = createHider(THREE, { color, name: '', lightGrid: null });
@@ -311,4 +324,19 @@ test('a caught kid ends up asleep: lying down, off the floor, with letters above
   assert.ok(Math.abs(height([HEAD]) - height(FEET)) < 0.35 && height(FEET) > 0.2, `head ${height([HEAD]).toFixed(2)}, feet ${height(FEET).toFixed(2)}`);
   assert.ok(height([29]) > height([HEAD]) && height([9]) < height([HEAD]));
   kid.dispose();
+});
+
+test('an open door between the camera and the player is not drawn, and comes back', () => {
+  const level = generateLevel(7), w = buildWorld(THREE, level, 'low'), ruin = new Ruin(level); w.setRuin(ruin, ruin.sync([]));
+  const leaves = () => { let n = 0; w.group.traverse(o => { if (/doors$/.test(o.name)) n += o.visible ? o.count : 0; }); return n; }; let hid = 0, tried = 0;
+  for (const d of level.doors.filter(d => !d.exterior && !d.storey).slice(0, 6)) {
+    const open = level.doors.map(q => q.id === d.id), [ax, az] = d.axis === 'x' ? [0, 1] : [1, 0]; tried++; let less = 0;
+    for (const s of [1, -1]) for (const side of [-1.2, 1.2]) {
+      const p = { x: d.x + ax * s * 0.5, y: d.y, z: d.z + az * s * 0.5 }, cam = look(p.x + ax * s * 0.7 + az * side, d.y + 1.7, p.z + az * s * 0.7 + ax * side, p.x, d.y + 1, p.z);
+      for (let i = 0; i < 60; i++) w.update(1 / 30, 0, { camera: cam, doors: open }); const shut = leaves();
+      for (let i = 0; i < 60; i++) w.update(1 / 30, 0, { camera: cam, focus: p, doors: open }); const now = leaves(); less += Math.max(0, shut - now);
+    }
+    hid += less > 0;
+  }
+  assert.ok(hid === tried, `${hid} of ${tried}`); w.dispose();
 });

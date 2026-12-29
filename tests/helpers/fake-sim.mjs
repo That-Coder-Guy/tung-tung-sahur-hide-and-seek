@@ -2,7 +2,7 @@
 //   'enter' k  (k = 1, 2, 3 ...)  -> score counts them, roundScore is the newest k, catches counts every k that is not previous + 1
 //   'start' / 'lobby'             -> phase, round
 import { DEFAULT_SETTINGS } from '../../public/js/shared/constants.js';
-import { cleanName, cleanColor } from '../../public/js/shared/protocol.js';
+import { cleanName, cleanColor, VERSION } from '../../public/js/shared/protocol.js';
 
 const blank = {
   color: 0, bot: false, role: 'none', status: 'alive', ep: 1, x: 0, y: 0, z: 0, yaw: 0, pitch: 0,
@@ -43,9 +43,9 @@ export class FakeSim {
   step(dt) { this.t += dt; }
   snapshot() {
     return {
-      v: 1, term: this.term, seq: ++this.seq, t: this.t, phase: this.phase, phaseStart: 0, phaseEnd: this.phase === 'lobby' ? 0 : this.t + 60000, round: this.round,
+      v: VERSION, term: this.term, seq: ++this.seq, t: this.t, phase: this.phase, phaseStart: 0, phaseEnd: this.phase === 'lobby' ? 0 : this.t + 60000, round: this.round,
       rounds: 0, seed: this.seed, seekerId: null, leaderId: this.players[0]?.id ?? null, eid: this.eid,
-      settings: { ...DEFAULT_SETTINGS }, doors: [], players: this.players.map(p => ({ ...p })), decoys: [], damage: new Uint8Array(0), boards: new Uint8Array(0),
+      settings: { ...DEFAULT_SETTINGS }, doors: [], players: this.players.map(p => ({ ...p })), decoys: [], log: [], boards: new Uint8Array(0),
       call: null, slam: null, events: [], results: null,
     };
   }

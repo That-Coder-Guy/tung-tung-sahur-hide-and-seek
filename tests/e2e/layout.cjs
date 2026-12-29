@@ -96,8 +96,17 @@ async function layout(kind) {
     await page.evaluate(() => window.__tung.hud.roleCard('hider', 0));
     await sleep(300);
     await check('kid');
+    // the name of the floor, while it is shown, lies on nothing else
+    const up = sim.level.hiderSpawns.find(s => s.storey) ?? sim.level.spots.find(s => s.storey).exit;
+    sim.place(me, up.x, up.y, up.z);
+    await page.waitForFunction(() => /Upstairs|Attic|Terrace|Balcony/i.test(document.querySelector('.floor-chip').textContent));
+    await check('upstairs', () => {
+      const chip = document.querySelector('.floor-chip'), boxes = q => [...document.querySelectorAll(q)].flatMap(el => { const range = document.createRange(); range.selectNodeContents(el); return [...range.getClientRects(), el.getBoundingClientRect()].filter(r => r.width && el.className !== 'phase-label' || r.height < 30 && r.width < innerWidth * 0.5); });
+      const mine = [...chip.children].map(el => el.getBoundingClientRect()), hit = q => boxes(q).some(r => mine.some(m => m.left < r.right && m.right > r.left && m.top < r.bottom && m.bottom > r.top));
+      return ['.log', '.phase-label', '.kids > *', '.callout:not([hidden])', '.round-btn', '.feed li'].filter(hit).map(q => `the floor lies on ${q}`);
+    });
     const spot = sim.level.spots.find(s => s.type === 'wardrobe') ?? sim.level.spots[0];
-    Object.assign(me, { spot: spot.id }); sim.place(me, spot.x, 0, spot.z);
+    Object.assign(me, { spot: spot.id }); sim.place(me, spot.x, spot.y, spot.z);
     await see(page, v => v.me.spot >= 0, 3000, 'to hide');
     await check('hidden');
     me.spot = -1;

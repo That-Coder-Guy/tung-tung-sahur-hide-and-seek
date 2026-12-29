@@ -16,13 +16,17 @@ test('house and yard model: identical to the C# original', () => {
   const golden = JSON.parse(read('house-yard.json'));
   assert.equal(sha(rulesOnly(HOUSE_YARD_XML)), golden.model, 'the model changed: regenerate tests/golden with make-golden.mjs');
   assert.ok(golden.runs.length >= 12);
-  const machine = new Interpreter(HOUSE_YARD_XML, 80, 80, 1);      // one instance for all seeds, like level.js
+  const machine = new Interpreter(HOUSE_YARD_XML, 80, 80, 6);      // one instance for all seeds, like level.js
   for (const { seed, counter, sha256 } of golden.runs) {
     const run = machine.run(seed);
     assert.equal(run.counter, counter, `seed ${seed}: step count`);
     assert.equal(sha(text(run)), sha256, `seed ${seed}: grid`);
   }
-  for (const { seed, rows } of golden.grids) assert.deepEqual(text(machine.run(seed)).match(/.{80}/g), rows, `seed ${seed}`);
+  for (const { seed, rows } of golden.grids) {                      // readable: shows where the first difference is
+    rows.forEach((row, i) => { if (row === '"') rows[i] = rows[i - 1]; });
+    assert.equal(rows.length, 80 * 6);
+    assert.deepEqual(text(machine.run(seed)).match(/.{80}/g), rows, `seed ${seed}`);
+  }
 });
 
 for (const { name, size, steps, runs } of JSON.parse(read('stock.json')))

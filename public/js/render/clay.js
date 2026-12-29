@@ -5,8 +5,8 @@ import { TAU, bake, clamp01, mix, lathe as turned } from './anim.js';
 export const EYE_GAIN = 1.32;
 export const pair = fn => [-1, 1].flatMap(fn);
 
-/** detail scales the segment counts: 1 = close-up. */
-export function kit(THREE, detail = 1) {
+/** detail scales the segment counts: 1 = close-up. rough = for far away: pictures become blots, coats have no lining. */
+export function kit(THREE, detail = 1, rough = false) {
   const n = (count, least = 3) => Math.max(Math.min(count, least), Math.round(count * detail));
   const ball = (w = 12, h = 8, ...arc) => new THREE.SphereGeometry(1, n(w, 6), n(h, 4), ...arc);
   const lathe = (profile, segments = 16, ...arc) => turned(THREE, profile, n(segments, 7), ...arc);
@@ -86,7 +86,7 @@ export function kit(THREE, detail = 1) {
       if (r < rows && i < sides) { const p = r * cols + i, q = r * cols + (i + 1) % cols; index.push(p, p + cols, q, q, p + cols, q + cols); }
     }
     const g = new THREE.BufferGeometry();
-    if (lining) { const m = position.length / 3; position.push(...position); for (let i = 0, all = index.length; i < all; i += 3) index.push(index[i] + m, index[i + 2] + m, index[i + 1] + m); }
+    if (lining && !rough) { const m = position.length / 3; position.push(...position); for (let i = 0, all = index.length; i < all; i += 3) index.push(index[i] + m, index[i + 2] + m, index[i + 1] + m); }
     g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3)); g.setIndex(index); g.computeVertexNormals();
     const point = (t, a, out) => { const f = Math.min(rows, Math.max(0, t * sub)), r = Math.min(rows - 1, Math.floor(f)); spot(r, r / sub, a, out); return out.lerp(spot(r + 1, (r + 1) / sub, a, v2), f - r); }, v2 = V();
     return { g, ...surface(point, metric) };
@@ -116,7 +116,7 @@ export function kit(THREE, detail = 1) {
     const position = [], normal = [], color = [], index = [], c = new THREE.Color(), P = new THREE.Vector3(), N = new THREE.Vector3();
     for (const [picture, t, a, size, turn = 0] of spots) {
       const { da, dt } = on.at(t, a), co = Math.cos(turn) * size, si = Math.sin(turn) * size;
-      picture.forEach(({ fan, strip, c: mid = [0, 0], color: css, rim = css }, layer) => {
+      (rough ? blot(picture) : picture).forEach(({ fan, strip, c: mid = [0, 0], color: css, rim = css }, layer) => {
         const first = position.length / 3, area = strip ? 1 : fan.reduce((s, [x, y], i) => { const [x2, y2] = fan[(i + 1) % fan.length]; return s + x * y2 - x2 * y; }, 0);
         (strip ?? [mid, ...fan]).forEach(([u, v], i) => {
           on.at(t + (u * si + v * co) / dt, a - (u * co - v * si) / da, lift + layer * 0.0014, P, N);
@@ -130,6 +130,13 @@ export function kit(THREE, detail = 1) {
     for (const [key, data] of [['position', position], ['normal', normal], ['color', color]]) g.setAttribute(key, new THREE.Float32BufferAttribute(data, 3));
     g.setIndex(index);
     return { g, painted: true, gloss };
+  }
+  /** A picture as seen from far away: its largest patch of colour, with four corners. */
+  function blot(picture) {
+    const area = ({ fan }) => (fan ? Math.abs(fan.reduce((s, [x, y], i) => { const [x2, y2] = fan[(i + 1) % fan.length]; return s + x * y2 - x2 * y; }, 0)) : 0), big = picture.reduce((a, b) => (area(b) > area(a) ? b : a));
+    if (!big.fan) return picture.slice(-1);               // a band: the inner one
+    const r = Math.sqrt(area(big) / 4), [x, y] = big.fan.reduce(([a, b], [u, v]) => [a + u / big.fan.length, b + v / big.fan.length], [0, 0]);
+    return [{ ...big, strip: [[x - r, y], [x, y - r], [x, y + r], [x + r, y]], fan: undefined }];
   }
   /** Hair or a felt patch lying on a surface between the angles a0 and a1: low(k) and high(k) = its edges as t, lift(k, j) = thickness, k and j from 0 to 1. */
   function pelt(on, [a0, a1], low, high, lift, cols = 14, rows = 4) {
@@ -161,30 +168,31 @@ export function kit(THREE, detail = 1) {
     return parts;
   }
   /** Eyeball, pupil and lid in units of the eye. The pupil sits around -Z. */
-  const eyeball = () => [{ g: ball(15, 4, 0, TAU, 0, Math.PI * 0.55).rotateX(-Math.PI / 2), color: '#ffffff', gain: EYE_GAIN, gloss: 1 }];
+  const eyeball = () => [{ g: (rough ? new THREE.SphereGeometry(1, 9, 2, 0, TAU, 0, Math.PI * 0.55) : ball(15, 4, 0, TAU, 0, Math.PI * 0.55)).rotateX(-Math.PI / 2), color: '#ffffff', gain: EYE_GAIN, gloss: 1 }];
   function pupil(iris) {
     const cap = (r, lift, w = 14, h = 2) => { const a = Math.asin(r); return new THREE.SphereGeometry(1, n(w, 7), h, 0, TAU, 0, a).rotateX(-Math.PI / 2).scale(1, 1, 1 + lift); };
+    if (rough) return [[0.62, 0.02, 9, iris, 1], [0.42, 0.04, 6, '#0b0410', 1], [0.2, 0.06, 4, '#ffffff', 1.8]].map(([r, lift, w, color, gain], i) => ({ g: new THREE.SphereGeometry(1, w, 1, 0, TAU, 0, Math.asin(r)).rotateX(-Math.PI / 2).scale(1, 1, 1 + lift), rot: i > 1 ? [0.27, 0.27, 0] : [0, 0, 0], color, gain, gloss: i > 1 ? 0 : 0.4 }));
     return [
       { g: cap(0.62, 0.01), color: '#1a0b1f' }, { g: cap(0.55, 0.022), color: iris }, { g: cap(0.42, 0.036, 11, 1), color: '#0b0410' },
       { g: cap(0.18, 0.047, 8, 1), rot: [0.27, 0.27, 0], color: '#ffffff', gain: 1.8, gloss: 0 }, { g: cap(0.09, 0.05, 6, 1), rot: [-0.3, -0.27, 0], color: '#ffffff', gain: 1.5, gloss: 0 },
     ].map(p => ({ ...p, gloss: p.gloss ?? 0.4 }));
   }
   /** Half a shell over the eye, with a dark edge so that a shut eye reads as one. */
-  const lid = color => [{ g: ball(14, 4, 0, TAU, 0, Math.PI / 2), color, gloss: 0.02 }, { g: new THREE.SphereGeometry(1.03, n(14, 9), 1, Math.PI, Math.PI, Math.PI / 2 - 0.13, 0.19), color: `#${new THREE.Color(color).multiplyScalar(0.12).getHexString()}`, gloss: 0 }];
+  const lid = color => (rough ? [{ g: new THREE.SphereGeometry(1, 9, 2, 0, TAU, 0, Math.PI / 2), color, gloss: 0.02 }] : [{ g: ball(14, 4, 0, TAU, 0, Math.PI / 2), color, gloss: 0.02 }, { g: new THREE.SphereGeometry(1.03, n(14, 9), 1, Math.PI, Math.PI, Math.PI / 2 - 0.13, 0.19), color: `#${new THREE.Color(color).multiplyScalar(0.12).getHexString()}`, gloss: 0 }]);
 
   /**
    * groups = [{ bone, parts, pivot }] -> one geometry with aBone and aGloss. parts as for bake(), plus gloss (0 matt .. 1 wet, default 0),
    * gain (brightness) and instead of color either tint: (x, y, z, i) => css for soft colours per vertex or painted: true, colours are in the geometry. What faces down is a little darker.
    */
   function assemble(groups) {
-    const data = { position: [], normal: [], color: [], aBone: [], aGloss: [] }, index = [], c = new THREE.Color();
-    const add = (g, bone, pivot, gloss, gain, tint) => {
+    const data = { position: [], normal: [], color: [], aBone: [], aGloss: [] }, index = [], kept = [], c = new THREE.Color();
+    const add = (g, bone, pivot, gloss, gain, tint, pic) => {
       const first = data.aBone.length, { position: P, normal: N, color: C } = g.attributes;
       for (let i = 0; i < P.count; i++) {
         const k = gain * (0.9 + 0.12 * N.getY(i));
         if (tint) c.set(tint(P.getX(i), P.getY(i), P.getZ(i), i)); else c.setRGB(C.getX(i), C.getY(i), C.getZ(i), THREE.LinearSRGBColorSpace);
         data.position.push(P.getX(i) - pivot[0], P.getY(i) - pivot[1], P.getZ(i) - pivot[2]); data.normal.push(N.getX(i), N.getY(i), N.getZ(i));
-        data.color.push(c.r * k, c.g * k, c.b * k); data.aBone.push(bone); data.aGloss.push(clamp01(gloss));
+        data.color.push(c.r * k, c.g * k, c.b * k); data.aBone.push(bone); kept.push(!!pic); data.aGloss.push(clamp01(gloss));
       }
       for (const i of g.index ? g.index.array : P.array.keys()) if (g.index || i < P.count) index.push(first + i);
       g.dispose();
@@ -197,14 +205,57 @@ export function kit(THREE, detail = 1) {
         if (tint) {
           const k = p.scale ?? 1, size = new THREE.Vector3(...(Array.isArray(k) ? k : [k, k, k]));
           add(p.g.applyMatrix4(m.compose(new THREE.Vector3(...(p.at ?? [0, 0, 0])), q.setFromEuler(e.set(...(p.rot ?? [0, 0, 0]))), size)), bone, pivot, gloss, gain, tint);
-        } else if (painted) add(p.g, bone, pivot, gloss, gain); else sorted.set(key, [...(sorted.get(key) ?? []), p]);
+        } else if (painted) add(p.g, bone, pivot, gloss, gain, null, true); else sorted.set(key, [...(sorted.get(key) ?? []), p]);
       }
       for (const [key, list] of sorted) add(bake(THREE, list), bone, pivot, ...key.split(':').map(Number));
     }
     const out = new THREE.BufferGeometry();
     for (const key in data) out.setAttribute(key, new THREE.Float32BufferAttribute(data[key], key.startsWith('a') ? 1 : 3));
-    out.setIndex(index);
+    out.setIndex(index); out.userData.pictures = kept;
     return out;
   }
   return { THREE, detail, ball, lathe, torus, rod, pillow, warp, sweep, slab, cloth, skull, print, pelt, mouth, eyeball, pupil, lid, assemble };
+}
+
+/**
+ * The same shape with fewer triangles: vertices of one part and one colour that are closer together than a cell become one, and what collapses is gone.
+ * size(bone, vertex) = [x, y, z], how large a unit of this part is in metres, or null for vertices that stay; at most `most` triangles come out.
+ */
+export function simplify(THREE, geometry, size, most) {
+  const { position: P, color: C, aBone: B } = geometry.attributes, I = geometry.index.array, count = P.count, names = Object.keys(geometry.attributes);
+  const attempt = cell => {
+    const at = new Map(), of = new Int32Array(count), groups = [], index = [], seen = new Set();
+    for (let v = 0; v < count; v++) {
+      const bone = B ? B.getX(v) : 0, unit = size(bone, v);
+      if (!unit) { of[v] = groups.length; groups.push([v]); continue; }
+      const [x, y, z] = unit, step = (A, i, k, off) => Math.round(A[i](v) * k + off);
+      const key = [bone, step(P, 'getX', x / cell, 0.13), step(P, 'getY', y / cell, 0.21), step(P, 'getZ', z / cell, 0.17), step(C, 'getX', 2.2, 0), step(C, 'getY', 2.2, 0), step(C, 'getZ', 2.2, 0)].join();
+      let to = at.get(key);
+      if (to === undefined) { at.set(key, to = groups.length); groups.push([]); }
+      groups[to].push(v); of[v] = to;
+    }
+    for (let i = 0; i < I.length; i += 3) {
+      const a = of[I[i]], b = of[I[i + 1]], c = of[I[i + 2]];
+      if (a === b || b === c || a === c) continue;
+      const low = Math.min(a, b, c), key = low === a ? `${a},${b},${c}` : low === b ? `${b},${c},${a}` : `${c},${a},${b}`;
+      if (!seen.has(key)) { seen.add(key); index.push(a, b, c); }
+    }
+    return { groups, index };
+  };
+  let lo = 0.003, hi = 0.12, best = null;
+  for (let i = 0; i < 7; i++) { const cell = Math.sqrt(lo * hi), got = attempt(cell); if (got.index.length / 3 <= most) { best = got; hi = cell; } else lo = cell; }
+  best ??= attempt(hi);
+  const out = new THREE.BufferGeometry();
+  for (const name of names) {
+    const A = geometry.attributes[name], n = A.itemSize, data = new Float32Array(best.groups.length * n);
+    best.groups.forEach((g, i) => {
+      for (let j = 0; j < n; j++) { let sum = 0; for (const v of g) sum += A.array[v * n + j]; data[i * n + j] = sum / g.length; }
+      if (name !== 'normal') return;
+      const l = Math.hypot(data[i * 3], data[i * 3 + 1], data[i * 3 + 2]), up = l < 0.01;                      // two sides that cancel out: up is as good as any
+      for (let j = 0; j < 3; j++) data[i * 3 + j] = up ? (j === 1 ? 1 : 0) : data[i * 3 + j] / l;
+    });
+    out.setAttribute(name, new THREE.Float32BufferAttribute(data, n));
+  }
+  out.setIndex(best.index); out.boundingSphere = geometry.boundingSphere;
+  return out;
 }

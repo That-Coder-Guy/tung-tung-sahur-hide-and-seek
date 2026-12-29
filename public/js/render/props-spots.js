@@ -1,4 +1,4 @@
-// The seven hiding places: ordinary things, each with one sign that somebody could be in there (SPOT_SIGNS): the bed skirt is lifted, a wardrobe
+// The eight hiding places: ordinary things, each with one sign that somebody could be in there (SPOT_SIGNS): the bed skirt is lifted, a wardrobe
 // door stands ajar, a lid sits askew. Near the player they also get a soft light round their feet, see spot-glow.js.
 // Local space as in props.js: front = -Z, y = 0 on the ground.
 import { rng } from '../shared/constants.js';
@@ -8,7 +8,7 @@ import { METAL, CLOTH, CERAMIC, PAPER, WICKER } from './world-look.js';
 import { pick, panel, cushion, pillow, folded, LIGHT, DEEP } from './props-kit.js';
 
 /** What tells a hiding place from the same thing without one. */
-export const SPOT_SIGNS = { bed: 'skirt lifted at the foot', wardrobe: 'door ajar', bathtub: 'curtain half drawn, towel over the edge', laundry: 'lid askew, a sleeve hanging out', bush: 'a dark way in between the leaves', bin: 'lid askew', doghouse: 'flap in the doorway' };
+export const SPOT_SIGNS = { cupboard: 'door ajar', bed: 'skirt lifted at the foot', wardrobe: 'door ajar', bathtub: 'curtain half drawn, towel over the edge', laundry: 'lid askew, a sleeve hanging out', bush: 'a dark way in between the leaves', bin: 'lid askew', doghouse: 'flap in the doorway' };
 
 // ---- a bed with a wooden headboard ----------------------------------------------------------------
 function bed(g, { rnd, style }) {
@@ -16,7 +16,7 @@ function bed(g, { rnd, style }) {
   for (const s of [-1, 1]) { g.paint(c, G); if (S) g.box(s * 0.7, 0, 0.94, 0.07, 1.1, 0.07, 0, 'b'); else g.lathe(s * 0.7, 0, 0.94, post, 8); g.box(s * 0.7, 0, -0.93, 0.075, 0.42, 0.075, 0, 'b'); g.box(s * 0.715, 0.2, 0, 0.03, 0.16, 1.8, 0, 'fk'); }
   g.box(0, 0.2, -0.945, 1.36, 0.16, 0.03, 0, 'lr'); g.box(0, 0.94, 0.94, 1.36, 0.08, 0.045, 0.016); g.box(0, 0.5, 0.94, 1.36, 0.07, 0.035, 0, 'lr');
   if (slats) for (let i = 0; i < 7; i++) g.box(-0.54 + i * 0.18, 0.56, 0.94, 0.09, 0.39, 0.02, 0, 'tb'); else { g.box(0, 0.56, 0.95, 1.36, 0.39, 0.02, 0, 'tblr'); for (const x of [-0.45, 0, 0.45]) panel(g, x, 0.575, 0.928, 0.42, 0.36, c, G, { rail: 0.05, back: 0 }); }
-  g.paint('#1d1a1c'); g.box(0, 0.19, 0, 1.38, 0.01, 1.84, 0, 'tlrfk'); g.box(0, 0.005, 0.05, 1.3, 0.008, 1.7, 0, 'blrfk');          // dark under there
+  g.paint(CLOTH.oatmeal, L.STRIPES); g.box(0, 0.19, 0, 1.38, 0.01, 1.84, 0, 'tlrfk'); if (!g.parts) { g.paint('#1d1a1c'); g.box(0, 0.005, 0.05, 1.3, 0.008, 1.7, 0, 'blrfk'); }          // ticking from below, dark under there
   g.paint(CLOTH.white, L.FABRIC); g.loft(0, 0.34, 0.0, [[0, 1.36, 1.82, 0.07], [0.03, 1.39, 1.85, 0.09], [0.19, 1.39, 1.85, 0.09], [0.22, 1.33, 1.79, 0.09]], { capEnd: true });
   // skirt: pleated cloth from the frame to the floor, at the foot it is pushed up on one side
   const skirt = (n, at, low) => { g.paint(CLOTH.oatmeal, L.FABRIC); g.thin(() => g.skin([0, 1].map(up => Array.from({ length: n + 1 }, (_, i) => at(i / n, up, up ? 0.34 : low(i / n), (i & 1) * (up ? 0.004 : 0.02)))), { closed: false })); };
@@ -98,11 +98,26 @@ function doghouse(g, { rnd }) {
 }
 function bush(g, { rnd }) { g.paint('#5f4a38'); for (let i = 0; i < 5; i++) { const a = i * 1.3 + rnd(); g.tube([[Math.cos(a) * 0.08, 0, Math.sin(a) * 0.08], [Math.cos(a) * 0.3, 0.42, Math.sin(a) * 0.3]], 0.022, 4); } }
 
-export const SPOT_MODELS = { bed, wardrobe, bathtub, laundry, bush, bin, doghouse };
+// ---- the cupboard under the stairs: its closet is part of the flight (world-structure.js), a mop and a bucket stand in it --------------
+function cupboard(g) {
+  g.paint('#a8743f', L.GRAIN); g.tube([[-0.3, 0.03, 0.2], [-0.12, 1.5, 0.34]], 0.016, 5); g.paint(CLOTH.white, L.FABRIC); for (let i = 0; i < 5; i++) g.ball(-0.38 + i * 0.04, 0.09, 0.2 + (i % 2) * 0.05, 0.035, 0.1, 0.05, 5);
+  g.paint(METAL.steel); g.lathe(0.24, 0, 0.18, [[0.13, 0], [0.17, 0.28], [0.18, 0.28], [0.15, 0.26]], 10);
+}
+
+export const SPOT_MODELS = { cupboard, bed, wardrobe, bathtub, laundry, bush, bin, doghouse };
 
 // ---- moving parts, see props.js -------------------------------------------------------------------------
 const PLAIN = () => '#ffffff', GREEN = [0.36, 0.42, 0.34];
 export const SPOT_MOVERS = {
+  cupboard: [{
+    at: [-0.54, 0.02, -0.53], tint: PLAIN,
+    build(g) {
+      const c = 0.535; g.paint('#f3f0e8'); g.box(c, 0, 0, 1.06, 2.05, 0.045, 0);
+      for (const x of [0.29, 0.78]) for (const [y, h] of [[0.16, 0.76], [1.04, 0.86]]) panel(g, x, y, -0.0235, 0.38, h, '#f3f0e8', L.FLAT, { rail: 0.05 });
+      g.paint(METAL.brass); g.ball(0.98, 0.98, -0.06, 0.032, 0.032, 0.03, 8);
+    },
+    pose(o, open, shake) { o.rotation.y = 0.17 + open * 1.73 + Math.abs(shake) * 0.12; },
+  }],
   bed: [{                                         // the quilt
     at: [0, 0.46, 0.34], tint: (rnd, style) => style.cloth[0],
     build(g) {

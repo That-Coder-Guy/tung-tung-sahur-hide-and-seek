@@ -2,7 +2,8 @@
 export const CELL = 0.5;              // metres per MarkovJunior cell
 export const GRID = 80;               // cells per side -> 40 m x 40 m
 export const WORLD = GRID * CELL;
-export const WALL_H = 2.7, DOOR_H = 2.25, SILL_H = 0.85, WINDOW_TOP = 2.15, FENCE_H = 2.0;
+export const STOREY_H = 3, SLAB_H = 0.3, STAIR_RISE = 0.3, TREAD_T = 0.35, RAIL_H = 0.9, RAIL_T = 0.1;
+export const WALL_H = 2.7, DOOR_H = 2.19375, SILL_H = 0.84375, WINDOW_TOP = 2.19375, FENCE_H = 2.0;
 
 export const MAX_PLAYERS = 10, MIN_PLAYERS = 2;
 export const TICK_MS = 50;            // simulation step on the host
@@ -27,7 +28,7 @@ export const DOOR = { reach: 1.8, toggleCooldownMs: 350 };
 export const CALL = { cooldownMs: 28000, beatMs: 520, beats: 3, radius: 16, answerFromMs: 0, answerWindowMs: 1300, revealMs: 4500 };
 export const TAUNT = { cooldownMs: 9000, points: 15, radius: 14 };
 export const DECOY = { perRound: 1, fuseMs: 3000, ringMs: 9000 };
-export const NOISE = { sprintEveryMs: 420, sprintRadius: 11, landRadius: 9, doorRadius: 12 };
+export const NOISE = { sprintEveryMs: 420, sprintRadius: 11, landRadius: 9, crashRadius: 15, doorRadius: 12 };
 export const FINAL = { lastMs: 30000, pingEveryMs: 10000 };     // "Sahur is near": seeker speeds up, hiders get pinged
 
 export const SCORE = { survivePerSec: 1, surviveBonus: 100, catch: 60, allCaught: 100 };
@@ -48,6 +49,7 @@ export const PROPS = {
   bed:       { w: 1.5, d: 2.0, h: 0.6,  spot: true },
   wardrobe:  { w: 1.5, d: 1.0, h: 2.1,  spot: true },
   bathtub:   { w: 2.0, d: 1.0, h: 0.65, spot: true },
+  cupboard:  { w: 1.5, d: 1.0, h: 2.1,  spot: true, solid: false },   // under the stairs, inside the flight's own box
   laundry:   { w: 1.0, d: 1.0, h: 1.0,  spot: true },
   sofa:      { w: 2.0, d: 1.0, h: 0.8 },
   armchair:  { w: 1.0, d: 1.0, h: 0.8 },
@@ -74,9 +76,9 @@ export const PROPS = {
   flowers:   { w: 0.5, d: 0.5, h: 0,    solid: false },
 };
 // floor kinds stored per cell in Level.floor
-export const FLOOR = { GRASS: 0, PATH: 1, PATIO: 2, WATER: 3, WOOD: 4, TILE: 5, CARPET: 6, CONCRETE: 7 };
+export const FLOOR = { GRASS: 0, PATH: 1, PATIO: 2, WATER: 3, WOOD: 4, TILE: 5, CARPET: 6, CONCRETE: 7, DECK: 8, GRAVEL: 9 };
 // structure kinds stored per cell in Level.struct
-export const STRUCT = { OPEN: 0, WALL: 1, WINDOW: 2, DOOR: 3, FENCE: 4, HEDGE: 5 };
+export const STRUCT = { OPEN: 0, WALL: 1, WINDOW: 2, DOOR: 3, FENCE: 4, HEDGE: 5, STAIR: 6, VOID: 7 };
 export const HEDGE_H = 1.7;
 
 // forward(yaw) = (-sin yaw, -cos yaw) on (x, z); right(yaw) = (cos yaw, -sin yaw). Models face -Z at yaw 0.
@@ -95,14 +97,14 @@ export function rng(seed) {
 }
 
 // ---- destruction + ultimate --------------------------------------------------------------
-// One swing breaks one thing. Walls crack first and open on the second hit. The map's outer fence never breaks.
-export const BREAK_HP = { wall: 2, window: 1, door: 1, hedge: 1, prop: 1, roof: 1 };
+// What a blow does to walls and floors is in fracture.js; doors, windows, furniture, hedges and rails break at the first one. The map's outer
+// fence never breaks. DAMAGE: what the client shows of a whole piece.
 export const DAMAGE = { INTACT: 0, CRACKED: 1, BROKEN: 2 };
 // Sahur's ground slam: charges by itself while seeking, a little faster with every catch.
 export const SLAM = {
   chargeMs: 75000, catchCharge: 0.1,          // full bar = 1
   windupMs: 900,                              // leaps and raises the bat, cannot steer
-  radius: 11, speed: 12,                      // the shock wave runs outwards at `speed` m/s and breaks all it reaches
+  radius: 9, near: 4.5, speed: 12,                                 // the shock wave runs outwards at `speed` m/s and breaks all it reaches
   stunMs: 1500, dodgeHeight: 0.25,            // hiders it touches are knocked down, unless they are in the air
   knockOut: 5, knockUp: 3.6, recoverMs: 700,  // Sahur is stuck for a moment after the impact
 };
@@ -115,3 +117,11 @@ export const BOARD = {
   buildMs: 1800, pryMs: 900,    // hold still this long to nail up / to pull down again
   reach: 1.8, noiseRadius: 10, knockEveryMs: 450,
 };
+
+// ---- storeys -----------------------------------------------------------------------------
+/** Storey of a body whose feet are at y. The top tread of a flight already counts as the floor it leads to. */
+export const MAX_STOREYS = 3;
+export const storeyAt = y => clamp(Math.floor((y + 0.35) / STOREY_H), 0, MAX_STOREYS - 1);
+/** How far away something sounds: every floor in between muffles like `MUFFLE` metres of air. */
+export const MUFFLE = 5;
+export const ears = (a, b) => Math.hypot(a.x - b.x, a.z - b.z) + MUFFLE * Math.abs(storeyAt(a.y) - storeyAt(b.y));

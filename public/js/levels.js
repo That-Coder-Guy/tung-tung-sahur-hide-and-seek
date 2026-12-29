@@ -1,39 +1,34 @@
 // Maps for this page. prepareLevel() makes one in a worker while the game keeps running, getLevel() hands it out. Where
 // workers are refused, or one is not finished yet, the map is made right here: the result is the same, it only takes longer.
 import { generateLevel } from './shared/level.js';
+import { adoptNav } from './shared/nav.js';
 import { Sim } from './shared/sim.js';
+import { startWorker } from './workers.js';
 
-const KEEP = 4, SILENT_MS = 12000;                           // a worker that has not answered by then never will
+const KEEP = 4, SILENT_MS = 15000;                           // a worker that has not answered by then never will
 const ready = new Map(), waiting = new Map();                // seed -> level; seed -> { promise, done, timer }
-let worker = null, attempt = 0;
+const listeners = new Set();
+let worker = null;                                           // a promise of one, or of null
 
-/** From a file next to this one, or from a blob that loads it: pages without an origin may only do the latter. */
-const STARTS = [
-  url => new Worker(url, { type: 'module' }),
-  url => {
-    const blob = URL.createObjectURL(new Blob([`import ${JSON.stringify(url)};`], { type: 'text/javascript' }));
-    return Object.assign(new Worker(blob, { type: 'module' }), { blob });
-  },
-];
+/** Tells about every map this page gets hold of, those it has already included. @returns stop() */
+export function onLevel(tell) { for (const [seed, level] of ready) tell(seed, level); listeners.add(tell); return () => listeners.delete(tell); }
 
-function hire() {
-  while (!worker && attempt < STARTS.length) {
-    try {
-      worker = STARTS[attempt](new URL('./level-worker.js', import.meta.url).href);
-      worker.onmessage = ({ data: { seed, level } }) => finish(seed, level);
-      worker.onerror = e => { e.preventDefault?.(); fire(); };
-    } catch { attempt++; }
-  }
-  return worker;
-}
-/** This way of starting a worker does not work: the next one, or in the end this page, takes over its orders. */
+const hire = () => (worker ??= startWorker('level-worker.js').then(w => {
+  if (!w) return null;
+  w.onmessage = ({ data: { seed, level, nav } }) => { if (nav && waiting.has(seed)) adoptNav(level, nav); finish(seed, level); };
+  w.onerror = e => { e.preventDefault?.(); fire(); };
+  return w;
+}));
+/** It has died or gone quiet: this page takes over its orders. */
 function fire() {
-  worker?.terminate();
-  if (worker?.blob) URL.revokeObjectURL(worker.blob);
-  worker = null; attempt++;
-  for (const seed of waiting.keys()) order(seed);
+  worker?.then(w => w?.terminate());
+  worker = Promise.resolve(null);
+  for (const seed of waiting.keys()) finish(seed);
 }
-function order(seed) { if (hire()) worker.postMessage(seed); else finish(seed); }
+async function order(seed) {
+  const w = await hire();
+  if (w) w.postMessage(seed); else finish(seed);
+}
 
 function finish(seed, level = ready.get(seed) ?? generateLevel(seed)) {
   const job = waiting.get(seed);
@@ -43,6 +38,7 @@ function finish(seed, level = ready.get(seed) ?? generateLevel(seed)) {
   job.done(keep(seed, level));
 }
 function keep(seed, level) {
+  if (ready.get(seed) !== level) for (const tell of listeners) tell(seed, level);
   ready.delete(seed); ready.set(seed, level);
   if (ready.size > KEEP) ready.delete(ready.keys().next().value);
   return level;
@@ -53,7 +49,7 @@ export function prepareLevel(seed) {
   if (ready.has(seed)) return Promise.resolve(keep(seed, ready.get(seed)));
   const known = waiting.get(seed);
   if (known) return known.promise;
-  const job = { timer: setTimeout(() => { attempt = STARTS.length; fire(); }, SILENT_MS) };
+  const job = { timer: setTimeout(fire, SILENT_MS) };
   job.promise = new Promise(done => { job.done = done; });
   waiting.set(seed, job);
   order(seed);

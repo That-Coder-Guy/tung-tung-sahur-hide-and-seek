@@ -1,9 +1,9 @@
 // Peer-hosted multiplayer over the claude.ai `room` capability (docs/room-capability.md), presence only.
 // Every peer publishes { c: client state, j: joined at, vis }, the elected host { h: {term, s: snapshot, resign?}, j, vis }.
 // Presence is lossy "latest state wins", so everything here is absolute state that is re-evaluated from room.peers().
-import { MAX_PLAYERS, clamp } from '../shared/constants.js';
-import { encodeSnapshot, decodeSnapshot } from '../shared/protocol.js';
-import { HostRunner, netError, normalizeCode } from './host.js';
+import { MAX_PLAYERS, PHASE, clamp } from '../shared/constants.js';
+import { encodeSnapshot, decodeSnapshot, VERSION } from '../shared/protocol.js';
+import { HostRunner, netError, normalizeCode, versionError } from './host.js';
 
 export const ROOM = {
   maxBytes: 3900,          // presence hard limit is 4096
@@ -24,7 +24,11 @@ export const ROOM = {
   advertMs: 1000,
 };
 const MAX_TERM = 1e6;
+const ACTIVE = new Set([PHASE.HIDING, PHASE.SEEKING]);
 const LOBBY = 'lobby';
+const BACK_SOON = 2;             // goodbye of a page that closes: it may be a reload, so a round keeps the seat for a while
+const ROOM_PREFIX = `g-v${VERSION}-`;           // version 1 used 'g-'
+const ADVERT = `g${VERSION}`;                   // presence key of a game in the lobby; version 1 used 'g' and does not see these
 const utf8 = new TextEncoder();
 export const byteLength = value => utf8.encode(JSON.stringify(value)).length;
 
@@ -66,11 +70,20 @@ function useLobby(room, clock) {
   return { joined: entry.joined, release };
 }
 
-/** Turns lobby presence (untrusted) into the list of open games, fullest first. */
+/** Is this code taken by a game of another version, and by none of ours? */
+function isForeign(peers, code) {
+  const versions = new Set();
+  for (const { presence, kind, isMe } of peers) if (kind !== 'agent' && !isMe && presence && typeof presence === 'object') {
+    for (const [key, g] of Object.entries(presence)) if (/^g\d*$/.test(key) && normalizeCode(g?.code) === code) versions.add(key);
+  }
+  return versions.size > 0 && !versions.has(ADVERT);
+}
+
+/** Turns lobby presence (untrusted) into the list of open games of this version, fullest first. */
 function readAdverts(peers) {
   const byCode = new Map();
   for (const { presence, kind, isMe } of peers) {
-    const g = presence?.g, code = normalizeCode(g?.code);
+    const g = presence?.[ADVERT], code = normalizeCode(g?.code);
     if (kind === 'agent' || isMe || !code || !Number.isInteger(g.n) || !Number.isInteger(g.max)) continue;
     const row = {
       code, players: clamp(g.n, 0, 99), max: clamp(g.max, 0, 99),
@@ -128,6 +141,8 @@ export class RoomTransport {
     this.tokens = 2;
     this.dirty = false;
     this.advert = null;
+    this.lookout = null;            // the lobby, until it is clear that there is a game under this code or none
+    this.fresh = fresh;
   }
 
   async connect() {
@@ -142,6 +157,10 @@ export class RoomTransport {
     this.joinedAt = Math.round(this.wallClock());
     this.startedAt = this.lastTick = this.lastPublish = this.lastRefill = clock.now();
     this.electFrom = this.startedAt;
+    if (!this.fresh) {
+      const look = this.lookout = { lobby: useLobby(this.ns, clock), net: null };
+      look.lobby.joined.then(net => { look.net = net; }, () => {});
+    }
     this.offlineAt = null;
     this.vis = !!this.visible();
     this.#call({ j: this.joinedAt, vis: this.vis, c: this.cs, h: null, bye: null });
@@ -153,7 +172,7 @@ export class RoomTransport {
 
   async #joinWithRetry() {
     for (let attempt = 0; ; attempt++) {
-      try { return await this.ns.join('g-' + this.code.toLowerCase()); } catch (err) {
+      try { return await this.ns.join(ROOM_PREFIX + this.code.toLowerCase()); } catch (err) {
         if (err?.code !== 'upstream_error' || attempt >= 2) {
           throw netError(err?.code ?? 'unreachable', 'Could not join the room. Please try again.');
         }
@@ -244,7 +263,7 @@ export class RoomTransport {
       const known = this.seen.get(p.peer), pr = p.presence;
       if (typeof pr !== 'object' || pr === null || !Number.isFinite(pr.j)) continue;       // not (yet) a game peer
       if (known?.obj === p) { known.at = now; continue; }
-      this.seen.set(p.peer, { at: now, obj: p, j: pr.j, vis: pr.vis === true, bye: !!pr.bye });
+      this.seen.set(p.peer, { at: now, obj: p, j: pr.j, vis: pr.vis === true, bye: pr.bye === BACK_SOON ? BACK_SOON : +!!pr.bye });
       this.#readClaim(p.peer, pr.h, now);
       if (typeof p.by === 'string' && p.by && !p.guest) this.#know(p.peer, p.by);
       if (pr.c && !pr.bye) uplinks.push([p.peer, pr.c]);
@@ -252,7 +271,8 @@ export class RoomTransport {
     for (const [id, p] of this.seen) {
       const gone = now - p.at > ROOM.goneMs;
       if (gone) { this.seen.delete(id); this.claims.delete(id); }
-      if (p.bye) this.runner?.drop(id);               // the claim of a host saying goodbye is still needed
+      if (p.bye === BACK_SOON && this.runner?.inRound) this.runner.disconnected(id);
+      else if (p.bye) this.runner?.drop(id);          // the claim of a host saying goodbye is still needed
     }
     // During a round the runner itself decides how long to wait for somebody who has vanished: they may well come back.
     if (this.runner && !this.runner.inRound) {
@@ -315,6 +335,7 @@ export class RoomTransport {
   #follow(claim) {
     if (claim.S === this.lastSnapshot) return;
     this.lastSnapshot = claim.S;
+    this.#endLookout();
     this.lastTerm = claim.term;
     this.handlers.snapshot(claim.S, `${claim.peer}/${claim.term}`);
   }
@@ -336,14 +357,21 @@ export class RoomTransport {
     if (!this.net.connected() || now < this.electFrom) return;
     // Resigned: the state is frozen and waiting, go at once. Vanished or silent: allow for a glitch. None ever: listen first.
     const [since, wait] = !this.lastSnapshot ? [this.startedAt, this.foundMs] : [this.needHost, resigned ? 0 : ROOM.hostLeftMs];
-    if (now - since >= wait + this.#rank() * ROOM.rankMs) this.#becomeHost();
+    if (now - since < wait + this.#rank() * ROOM.rankMs) return;
+    if (!this.lastSnapshot && this.lookout?.net && isForeign(this.lookout.net.peers(), this.code)) { this.#fail(versionError()); this.net.leave(); }
+    else this.#becomeHost();
   }
 
   #becomeHost() {
+    this.#endLookout();
     this.needHost = null;
     this.maxTerm = Math.min(this.maxTerm + 1, MAX_TERM);
-    const peers = new Set([this.selfId]);
-    for (const [id, p] of this.seen) if (!p.bye) peers.add(id);
+    const peers = new Set([this.selfId]), away = [];
+    for (const [id, p] of this.seen) {
+      if (p.bye === BACK_SOON && ACTIVE.has(this.lastSnapshot?.phase)) away.push(id);
+      else if (p.bye) continue;
+      peers.add(id);
+    }
     const term = this.maxTerm;
     let runner;
     const start = restore => new HostRunner({
@@ -357,6 +385,7 @@ export class RoomTransport {
     this.resignedAt = null;
     this.nextResignAt = 0;
     for (const id of runner.members) if (!peers.has(id)) runner.drop(id);
+    for (const id of away) runner.disconnected(id);
     this.#admit([...this.seen].filter(([, p]) => !p.bye && p.obj.presence.c).sort(([, a], [, b]) => a.j - b.j)
       .map(([id, p]) => [id, p.obj.presence.c]));
     runner.publish();
@@ -367,9 +396,14 @@ export class RoomTransport {
     if (this.cs && !this.runner.has(this.selfId)) this.runner.admit(this.selfId, this.cs);
     for (const [id, c] of uplinks) {
       const person = this.people.get(id);                     // a reloaded page is a new peer, but the same person
-      if (person) this.runner.reclaim(id, former => this.people.get(former) === person);
+      if (person) this.runner.reclaim(id, former => this.people.get(former) === person && !this.#present(former));
       this.runner.admit(id, c);
     }
+  }
+
+  #present(id) {
+    const p = this.seen.get(id);
+    return id === this.selfId || (!!p && !p.bye && this.clock.now() - p.at < 500);
   }
 
   #onHosted(runner, encoded, S) {
@@ -436,29 +470,33 @@ export class RoomTransport {
     if (advert.failed && now - advert.at > 5000) this.#stopAdvert();       // and join again on the next tick
     if (!advert.net || now - advert.at < ROOM.advertMs) return;
     const host = S.players.find(p => p.id === this.selfId)?.name ?? '';
-    const g = { code: this.code, n: this.runner.humans, max: MAX_PLAYERS, phase: S.phase, host };
-    const key = JSON.stringify(g);
+    const game = { code: this.code, n: this.runner.humans, max: MAX_PLAYERS, phase: S.phase, host };
+    const key = JSON.stringify(game);
     if (key === advert.key) return;
     advert.key = key;
     advert.at = now;
-    advert.net.presence({ g }).catch(() => { advert.key = ''; });
+    advert.net.presence({ [ADVERT]: game }).catch(() => { advert.key = ''; });
   }
 
   #stopAdvert() {
     if (!this.advert) return;
     const { net, lobby } = this.advert;
     this.advert = null;
-    net?.presence({ g: null }).catch(() => {});
+    net?.presence({ [ADVERT]: null }).catch(() => {});
     lobby.release();
   }
 
   // ---- end -------------------------------------------------------------------------------
 
-  #fatal(err) {
+  #fatal(err) { this.#fail(netError(err?.code ?? 'closed', 'The connection to the room was closed.')); }
+
+  #fail(err) {
     if (this.closed) return;
     this.#shutDown();
-    this.handlers.error(netError(err?.code ?? 'closed', 'The connection to the room was closed.'));
+    this.handlers.error(err);
   }
+
+  #endLookout() { this.lookout?.lobby.release(); this.lookout = null; }
 
   #shutDown() {
     this.closed = true;
@@ -466,25 +504,26 @@ export class RoomTransport {
     this.runner?.stop();
     this.runner = null;
     this.isHost = false;
+    this.#endLookout();
     this.#stopAdvert();
   }
 
-  /** The page is closing or reloading. A reload is a new peer, so this is a goodbye (the ws transport keeps its seat instead). */
-  unload() { this.leave(); }
+  /** The page is closing or reloading. */
+  unload() { this.leave(BACK_SOON); }
 
   /** Says goodbye (a host leaves its final state for the next one), then leaves the room. */
-  async leave() {
+  async leave(bye = 1) {
     if (this.closed) return;
     let h = null;
     if (this.runner) {
       if (this.resignedAt === null) this.#resign(this.clock.now());
-      const wrap = s => ({ j: this.joinedAt, vis: false, bye: 1, h: { term: this.runner.term, s, resign: true } });
+      const wrap = s => ({ j: this.joinedAt, vis: false, bye, h: { term: this.runner.term, s, resign: true } });
       const s = this.runner.encoded && fitSnapshot(this.runner.encoded, this.runner.snapshot, wrap);
       if (s) ({ h } = wrap(s));
     }
     this.#shutDown();
     // hold the door until the goodbye is on its way; presence vanishes with leave()
-    const sent = this.net.presence({ c: null, h, vis: false, bye: 1 }).catch(() => {});
+    const sent = this.net.presence({ c: null, h, vis: false, bye }).catch(() => {});
     await Promise.race([sent, new Promise(done => this.clock.after(300, done))]);
     await new Promise(done => this.clock.after(150, done));
     this.net.leave();

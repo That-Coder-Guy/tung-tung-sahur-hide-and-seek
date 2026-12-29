@@ -31,17 +31,17 @@ async function begin(pages, leader, settings) {
   await leader.game.click('#btn-start');
   return Promise.all(pages.map(p => see(p, v => v.phase === 'hiding' && v.level === v.seed && v.screen === 'game', 15000, 'the round to start')));
 }
-/** Waits until all pages (and `truth`, the host's own array) agree on everything that is broken, in state and in collision world. */
+/** Waits until all pages (and `truth`, the host's own list of blows) agree on everything that is broken, in state and in collision world. */
 async function agree(pages, truth, what) {
   let views;
   await until(async () => {
     views = await Promise.all(pages.map(look));
     const [a] = views;
-    return views.every(v => v.damage === a.damage && v.world === a.damage && v.boards === a.boards && v.worldBoards === a.boards && v.doors === a.doors && v.snapDoors === a.snapDoors && v.seed === a.seed && v.level === a.seed)
-      && (!truth || truth() === a.damage);
+    return views.every(v => v.log === a.log && v.world === a.log && v.ruin === a.ruin && v.boards === a.boards && v.worldBoards === a.boards && v.doors === a.doors && v.snapDoors === a.snapDoors && v.seed === a.seed && v.level === a.seed)
+      && (!truth || truth() === a.log);
   }, 6000, `everybody to agree on ${what}`).catch(err => { log(views.map(v => [v.seed, v.level, v.damage.replace(/0/g, '').length, v.world.replace(/0/g, '').length, v.doors, v.snapDoors, v.boards, v.worldBoards].join(' '))); throw err; });
   const broken = [...views[0].damage].filter(d => d === '2').length;
-  log(`${what}: ${pages.length} pages agree, ${broken} of ${views[0].damage.length} pieces broken, doors ${views[0].doors}, boards ${views[0].boards}`);
+  log(`${what}: ${pages.length} pages agree, ${broken} of ${views[0].damage.length} pieces gone, ${views[0].damage.replace(/[02]/g, '').length} hurt, doors ${views[0].doors}, boards ${views[0].boards}`);
   return broken;
 }
 const noErrors = pages => { for (const p of pages) assert.deepEqual(p.errors, [], `${p.name} reported errors`); };
@@ -50,11 +50,11 @@ const by = (v, id) => v.players.find(p => p.id === id);
 /** Runs fn(sim) inside the page that hosts a room, for things that would take too long to play out. */
 const rules = (host, fn) => host.game.evaluate(`(${fn})(window.__tung.session.transport.runner.sim)`);
 const endPhase = host => rules(host, sim => { sim.phaseEnd = sim.t + 200; });
-/** Doors and windows by distance from this player: [{ index, x, z, side: [point on one side, point on the other], damage }]. */
+/** Doors on the ground floor by distance from this player: [{ index, x, z, side: [point on one side, point on the other] }]. */
 const openings = page => page.game.evaluate(() => {
   const g = window.__tung.game, a = g.actor, free = p => g.level.walkable[Math.floor(p.x * 2) + Math.floor(p.z * 2) * g.level.size];
   return g.openings.map(({ index, piece, kind, x, z, axis }) => ({ index, piece, kind, x, z, side: [-1, 1].map(s => (axis === 'x' ? { x, z: z + s } : { x: x + s, z })), d: Math.hypot(x - a.x, z - a.z) }))
-    .filter(o => o.kind === 'door' && o.side.every(free)).sort((p, q) => p.d - q.d);
+    .filter(o => o.kind === 'door' && !g.level.doors.find(d => d.x === o.x && d.z === o.z).storey && o.side.every(free)).sort((p, q) => p.d - q.d);
 });
 /** Walks to a point and looks at another, with the real input. */
 async function goTo(page, to, at, ms = 14000) {
@@ -131,7 +131,7 @@ const scenarios = {
       log('graphics lost and restored without losing time');
       // Sahur knocks while Ann sits in a hiding place; she presses E twice, with the real key
       await ann.evaluate(() => {
-        const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot), spot = sim.level.spots.find(s => s.type === 'wardrobe') ?? sim.level.spots[0];
+        const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot), spot = sim.level.spots.find(s => s.type === 'wardrobe' && !s.storey) ?? sim.level.spots.find(s => !s.storey);
         sim.startSwing = sim.startSlam = () => {};
         me.spot = spot.id; sim.place(me, spot.x, 0, spot.z); sim.phaseEnd = sim.t + 100;
         const { fx } = window.__tung.game, words = window.words = [], real = fx.text.bind(fx);
@@ -160,6 +160,40 @@ const scenarios = {
       assert.equal((await S()).phase, 'lobby', 'a double click on Skip starts nothing');
       noErrors([ann]);
     } finally { await web.stop(); }
+  },
+
+  /** Practice as players get it, with the rules in a worker: on a server and in a sandboxed frame; pause, both roles, and the worker dying. */
+  async 'practice-worker'({ context }) {
+    const web = await serveArtifact(PORT);
+    try {
+      for (const framed of [false, true]) {
+        const ann = await openClient(context, web.url, { name: framed ? 'Framed' : 'Ann', framed, worker: true });
+        await ann.game.click('#btn-practice');
+        await inGame(ann);
+        const where = await ann.game.evaluate(() => { const { runner } = window.__tung.session.transport; return [!!runner.worker, !!runner.sim]; });
+        log(`${ann.name}: ${where[0] ? 'in a worker' : 'in the page'}`);
+        assert.deepEqual(where, [true, false]);
+        await act(ann, 'settings', { hideSec: 10, seekSec: 60 });
+        await ann.game.click('#btn-start');
+        const at = await see(ann, v => v.phase === 'hiding' && v.level === v.seed && v.screen === 'game' && v.me.role === 'hider', 15000, 'to hide first');
+        await fly(ann, 'wander');
+        await see(ann, v => v.walked > 4 && Math.hypot(v.me.x - at.me.x, v.me.z - at.me.z) > 0.5, 9000, 'to walk, for the host as well');
+        await ann.game.evaluate(() => { window.__tung.input.enabled = true; document.getElementById('pause').showModal(); window.__tung.session.transport.runner.setPaused(true); });
+        await sleep(300);
+        const { t } = await look(ann);
+        await sleep(700);
+        assert.equal((await look(ann)).t, t, 'the game stands still');
+        await ann.game.evaluate(() => { document.getElementById('pause').close(); });
+        await see(ann, v => v.phase === 'seeking', 14000, 'the hunt');
+        if (framed) continue;
+        await ann.game.evaluate(() => { const { runner } = window.__tung.session.transport; runner.worker.terminate(); runner.worker.onerror({}); });
+        const on = await look(ann);
+        await see(ann, v => v.phase === 'seeking' && v.t > on.t + 1500 && v.seed === on.seed && v.log.startsWith(on.log), 6000, 'the game to go on in the page');
+        await agree([ann], null, 'after the worker had died');
+        log('the worker died, the round goes on');
+        assert.deepEqual(ann.errors.filter(e => !/404/.test(e)), []);          // this server has no ./api
+      }
+    } finally { web.close(); }
   },
 
   /** Server: a code nobody uses, and a page that sleeps through its own round. */
@@ -196,7 +230,7 @@ const scenarios = {
       await joinByCode(ben, code.toLowerCase());
       await cat.click('#rooms button:has-text("Ann")', { timeout: 6000 });
       await inGame(cat);
-      const { sim } = server.rooms.get(code).runner, truth = () => sim.world.damage.join('');
+      const { sim } = server.rooms.get(code).runner, truth = () => sim.world.ruin.log.join();
       log(`game ${code}: created, joined by code and from the list`);
       let views = await begin([ann, ben, cat], ann, { bots: 1 });
       assert.deepEqual(views[0].players.filter(p => !p.bot).map(p => p.name), ['Ann', 'Ben', 'Cat']);
@@ -272,13 +306,62 @@ const scenarios = {
       await until(async () => { await press(seeker, 'primary'); return (await look(kid)).boards[door.index] !== '2'; }, 6000, 'one plank less');
       await shot(seeker, 'ws-boards-seeker');
       const { me: at } = await look(seeker), [, beyond] = [near, far].sort((p, q) => Math.hypot(p.x - at.x, p.z - at.z) - Math.hypot(q.x - at.x, q.z - at.z));      // he may have come from either side
+      const free = await until(async () => { await press(seeker, 'primary'); const v = await look(kid); return v.boards[door.index] === '0' && v.damage[door.piece] === '2' && v; }, 9000, 'the boards to be smacked down');
       await fly(seeker, 'go', beyond);
-      const free = await see(kid, v => v.boards[door.index] === '0', 8000, 'the boards to be smacked down');
       assert.equal(free.damage[door.piece], '2', 'the door is gone as well');
       await allShow([...three, dan], door, false, 'smacked through');
       await see(seeker, v => Math.hypot(v.me.x - beyond.x, v.me.z - beyond.z) < 0.8, 8000, 'to walk through the hole');
       await agree([...three, dan], null, 'smacked through');
       noErrors([...three, dan]);
+    } finally { await server.stop(); }
+  },
+
+  /** Server: Sahur walks upstairs, beats the floor until he falls through it, and a kid drops down the same hole. All see the same hole and where both are. */
+  async 'ws-floors'({ context }) {
+    const server = await spawnGameServer(PORT);
+    try {
+      const three = await Promise.all(['Ann', 'Ben', 'Cat'].map(name => openClient(context, server.url, { name }))), [ann, ben, cat] = three;
+      const code = await create(ann);
+      await Promise.all([ben, cat].map(p => joinByCode(p, code)));
+      const views = await begin(three, ann, { hideSec: 10, seekSec: 120 }), seeker = three[views.findIndex(v => v.me.role === 'seeker')], [kid, other] = three.filter(p => p !== seeker);
+      const id = views[three.indexOf(seeker)].id, kidId = views[three.indexOf(kid)].id;
+      const at = await seeker.game.evaluate(async () => {                 // open floor upstairs with a room below, close to the middle of its room
+        const { floorUnder, overlaps } = await import(new URL('js/shared/physics.js', document.baseURI).href), { world, level } = window.__tung.game, room = (x, z, k) => level.roomId[Math.floor(x * 2) + Math.floor(z * 2) * 80 + k * 6400];
+        const clear = (x, z) => [0, 1].every(k => room(x, z, k) >= 0 && Math.abs(floorUnder(world, x, k * 3 + 0.1, z, 0.5) - k * 3) < 0.01 && !overlaps(world, x, k * 3, z, 0.9, 1.9)) && soft(x, z);
+        const soft = (x, z) => { for (let b = -3; b < 3; b++) for (let a = -3; a < 3; a++) if (world.ruin.floor[x * 4 + a + (z * 4 + b) * 160 + 25600] !== 1) return false; return true; };        // the landings of the stairs never break
+        const from = level.seekerSpawn, all = [];
+        for (let x = 2; x < 38; x += 0.5) for (let z = 2; z < 38; z += 0.5) if (clear(x, z)) all.push({ x, y: 3, z });
+        return all.sort((p, q) => Math.hypot(p.x - from.x, p.z - from.z) - Math.hypot(q.x - from.x, q.z - from.z))[0];
+      });
+      await see(seeker, v => v.phase === 'seeking', 14000, 'seeking');
+      await fly(seeker, 'go', at);
+      await see(seeker, v => v.me.y > 2.9 && Math.hypot(v.me.x - at.x, v.me.z - at.z) < 0.6, 45000, 'to walk upstairs');
+      await fly(seeker, 'hands');
+      await seeker.game.evaluate(() => { const { input } = window.__tung; input.setMove(0, 0); input.pitch = -1.1; });
+      let blows = 0, hole = null;                                       // without moving or turning
+      await until(async () => {
+        const { me } = await look(seeker);
+        if (me.y < 0.5) { hole = { x: me.x, y: 3, z: me.z }; return true; }
+        await press(seeker, 'primary'); blows++; await sleep(900); return false;
+      }, 25000, 'to fall through the floor');
+      await Promise.all([kid, other].map(p => see(p, v => by(v, id).y < 0.5, 3000, 'Sahur one floor down')));
+      log(`through the floor after ${blows} blows, everybody sees him downstairs`);
+      await agree(three, null, 'a hole in the floor');
+      await fly(seeker, 'idle');
+      const edge = await kid.game.evaluate(async hole => {                // where one can stand upstairs with nothing between oneself and the hole
+        const nav = await import(new URL('js/shared/nav.js', document.baseURI).href), g = window.__tung.game, a = g.actor;
+        const all = Array.from({ length: 1500 }, () => nav.randomReachable(g.world, Math.random, { x: hole.x + 1.5, y: 3, z: hole.z }, 4, { storey: 1 })).concat(Array.from({ length: 1500 }, () => nav.randomReachable(g.world, Math.random, a, 40, { storey: 1 })));
+        const far = p => Math.hypot(p.x - hole.x, p.z - hole.z), part = (p, t) => ({ x: p.x + (hole.x - p.x) * t, y: 3, z: p.z + (hole.z - p.z) * t });
+        return all.filter(p => p.y > 2.9 && far(p) > 0.8 && far(p) < 4 && nav.clearLine(g.world, p, part(p, Math.max(0, 1 - 0.9 / far(p))))).sort((p, q) => far(p) - far(q))[0];
+      }, hole);
+      await goTo(kid, edge, hole, 30000);
+      await fly(kid, 'hands');
+      await kid.game.evaluate(() => window.__tung.input.setMove(0, 0.35));           // at a run one is over a small hole before one falls
+      await see(seeker, v => by(v, kidId).y < 0.5, 20000, 'the kid one floor down as well');
+      log('the kid is down, too');
+      await agree(three, null, 'afterwards');
+      await shot(seeker, 'ws-floors-seeker');
+      noErrors(three);
     } finally { await server.stop(); }
   },
 
@@ -502,8 +585,9 @@ const scenarios = {
       await endPhase(host);
       await see(pages[1], v => v.phase === 'seeking', 4000, 'seeking');
       for (const p of pages) await fly(p, 'wander');
-      await rules(host, sim => {
-        for (const piece of sim.pieces) if (piece.id % 10 < 7) sim.damagePiece(piece, 1 + piece.id % 2);        // 7 of 10 pieces hit, half of them only cracked
+      await rules(host, async sim => {
+        const { hitCode } = await import(new URL('js/shared/fracture.js', document.baseURI).href);
+        for (const b of sim.pieces) if (b.id % 10 < 7 && sim.world.ruin.log.length < 300) sim.wreck(sim.world.ruin.hit(hitCode(b, b.x, b.y, b.z, b.x + 1, b.y, b.z + 1)));        // hundreds of blows, one for 7 of 10 pieces
         window.sizes = [];
         window.__tung.session.on('snapshot', () => window.sizes.push(JSON.stringify(window.__tung.session.transport.runner?.encoded ?? '').length));
       });
@@ -516,13 +600,13 @@ const scenarios = {
       const sizes = (await host.evaluate(() => window.sizes)).sort((a, b) => a - b), at = q => sizes[Math.floor((sizes.length - 1) * q)];
       log(`${after.players.length} players; snapshot ${at(0.5)} bytes (median), ${at(1)} at most; ${((after.t - before.t) / (Date.now() - from) * 100).toFixed(0)}% speed; host page main thread ${(load * 100).toFixed(0)}% busy (scene included, drawing not)`);
       await sleep(1500);
-      const { stats, damage } = await crowd.evaluate(() => ({ stats: window.crowd.map(c => c.mock.stats), damage: window.crowd.map(c => c.session.snapshot.damage.join('')) }));
+      const { stats, logs } = await crowd.evaluate(() => ({ stats: window.crowd.map(c => c.mock.stats), logs: window.crowd.map(c => c.session.snapshot.log.length) }));
       log(`crowd: presence at most ${Math.max(...stats.map(s => s.largest))} bytes, ${Math.max(...stats.map(s => s.perSecond))} calls a second`);
       await budget(pages);
       assert.ok(at(1) <= 3000 && stats.every(s => !s.rejected));
       assert.equal(after.players.length, 10);
-      const seen = (await look(host)).damage;                    // bats and slams go on, so views may differ by what is under way
-      for (const d of damage) assert.ok([...d].filter((v, i) => v !== seen[i]).length < 30 && [...d].filter(v => v !== '0').length > 200);
+      const seen = (await look(host)).log.split(',').length;     // bats and slams go on, so views may differ by what is under way
+      for (const n of logs) assert.ok(Math.abs(n - seen) < 20 && n > 200, `${n} of ${seen} blows`);
       noErrors([...pages, crowd]);
     } finally { web.close(); }
   },

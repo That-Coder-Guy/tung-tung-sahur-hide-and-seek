@@ -1,6 +1,6 @@
 // Dedicated server: serves public/ and runs one authoritative HostRunner per room code over WebSockets.
 //   PORT=3000 node server/server.js
-// Client -> server: {t:'hello',code,name,color,token?,again?}, {t:'s',d:clientState}, {t:'bye'}
+// Client -> server: {t:'hello',v,code,name,color,token?,again?}, {t:'s',d:clientState}, {t:'bye'}
 // Server -> client: {t:'welcome',id,token,code}, {t:'snap',d:snapshot}, {t:'err',code,message} followed by a close
 import http from 'node:http';
 import path from 'node:path';
@@ -12,7 +12,8 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { MAX_PLAYERS } from '../public/js/shared/constants.js';
-import { HostRunner, normalizeCode } from '../public/js/net/host.js';
+import { VERSION } from '../public/js/shared/protocol.js';
+import { HostRunner, normalizeCode, versionError } from '../public/js/net/host.js';
 import { createClock } from '../public/js/net/timer.js';
 
 const gzip = promisify(gzipCb);
@@ -31,7 +32,7 @@ export const LIMITS = {
   pingMs: 5000,              // two unanswered pings and the connection is dead
   bufferedBytes: 64 * 1024,  // slow receivers skip snapshots instead of queueing them
 };
-const CLOSE = { BAD_REQUEST: 4000, FULL: 4002, REPLACED: 4003, SERVER_FULL: 4004, ABUSE: 4008, RESTART: 1012, BUSY: 1013 };
+const CLOSE = { BAD_REQUEST: 4000, FULL: 4002, REPLACED: 4003, SERVER_FULL: 4004, VERSION: 4005, ABUSE: 4008, RESTART: 1012, BUSY: 1013 };
 
 // ---- rooms --------------------------------------------------------------------------------
 
@@ -147,6 +148,7 @@ function createGameServer({ clock, limits, SimClass }) {
   }
 
   function enterRoom(ws, msg, ip) {
+    if (msg.v !== VERSION) { refuse(ws, CLOSE.VERSION, 'version', versionError().message); return null; }        // a page from before the last update
     const code = normalizeCode(msg.code);
     if (!code) { refuse(ws, CLOSE.BAD_REQUEST, 'bad_code', 'Room codes are 3 to 12 letters or digits.'); return null; }
     let room = rooms.get(code);
@@ -292,7 +294,7 @@ export async function startServer({ port = 3000, host, publicDir = PUBLIC_DIR, l
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.setHeader('Allow', 'GET, HEAD'); sendText(res, 405, 'Method not allowed'); return; }
     const urlPath = req.url.split(/[?#]/, 1)[0];
-    if (urlPath === '/api/info') sendJson(res, { tung: 1, rooms: game.rooms.size });
+    if (urlPath === '/api/info') sendJson(res, { tung: 1, v: VERSION, rooms: game.rooms.size });
     else if (urlPath === '/api/rooms') sendJson(res, game.list());
     else serveFile(req, res, urlPath).catch(() => { if (!res.headersSent) sendText(res, 500, 'Server error'); else res.destroy(); });
   });

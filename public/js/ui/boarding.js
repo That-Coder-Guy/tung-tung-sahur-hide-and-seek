@@ -3,6 +3,7 @@
 import { BOARD, ROLE, SWING, clamp, fwd } from '../shared/constants.js';
 import { holdsBoards } from '../shared/breakables.js';
 import { raycast } from '../shared/physics.js';
+import { sameFloor } from './floors.js';
 
 const IN_OPENING = 0.05;                     // like on the host: a body whose centre is this close to the hole stands in it
 const UNHEARD_MS = 1200, GONE_MS = 500;      // the host said no if it has not begun by then, or no longer reports the job for so long (it may be the previous one)
@@ -18,12 +19,13 @@ export function findOpening(world, openings, a, yaw, others) {
   const [fx, fz] = fwd(yaw);
   let best = null, bestScore = Infinity;
   for (const o of openings) {
+    if (!sameFloor(a, o)) continue;
     const dx = o.x - a.x, dz = o.z - a.z, d = Math.hypot(dx, dz), score = d - 0.9 * (dx * fx + dz * fz) / (d || 1);
     if (d <= BOARD.reach && score < bestScore && handsOn(world, a, o)) { best = o; bestScore = score; }
   }
   if (!best) return null;
   const pry = world.boards[best.index] > 0;
-  if (!pry && !holdsBoards(best, world.damage)) return null;
+  if (!pry && !holdsBoards(best, world.ruin)) return null;
   const leaf = best.door >= 0 && world.doors[best.door] ? world.level.doors[best.door].box : null;
   const inWay = q => outside(best.box, q) < IN_OPENING || (leaf && outside(leaf, q) < ROLE.hider.radius);
   return { o: best, pry, blocked: pry ? null : inWay(a) ? 'self' : others.some(inWay) ? 'other' : null };
@@ -32,7 +34,7 @@ export function findOpening(world, openings, a, yaw, others) {
 /** Nothing but the opening itself between the player and a point just in front of it. */
 function handsOn(world, a, o) {
   const along = o.axis === 'x', side = (along ? a.z - o.z : a.x - o.x) < 0 ? -0.35 : 0.35;
-  const dx = o.x + (along ? 0 : side) - a.x, dz = o.z + (along ? side : 0) - a.z, dy = -a.y, d = Math.hypot(dx, dy, dz);
+  const dx = o.x + (along ? 0 : side) - a.x, dz = o.z + (along ? side : 0) - a.z, dy = o.y - a.y, d = Math.hypot(dx, dy, dz);
   const hit = d > 1e-6 ? raycast(world, a.x, a.y + 1, a.z, dx / d, dy / d, dz / d, d) : null;
   return !hit || hit.solid.board === o.index || hit.solid.brk === o.piece;
 }

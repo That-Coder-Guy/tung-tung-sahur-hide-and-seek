@@ -1,10 +1,11 @@
 // Client entry to multiplayer: detectBackend(), listRooms(), createSession(). A Session looks the same whether the
-// game runs in this page (solo), on an elected peer of a claude.ai room, or on the Node server.
+// game runs on this device (solo), on an elected peer of a claude.ai room, or on the Node server.
 import { SEND_MS, MAX_PLAYERS } from '../shared/constants.js';
-import { encodeClient, decodeSnapshot, MAX_ACTIONS } from '../shared/protocol.js';
-import { HostRunner, normalizeCode, randomCode, netError } from './host.js';
+import { encodeClient, decodeSnapshot, MAX_ACTIONS, VERSION } from '../shared/protocol.js';
+import { normalizeCode, randomCode, netError, versionError } from './host.js';
 import { RoomTransport, listRoomGames } from './room-transport.js';
 import { WsTransport, defaultWsUrl } from './ws-transport.js';
+import { LocalTransport } from './solo.js';
 import { SimClock, systemClock } from './timer.js';
 
 export { normalizeCode, randomCode };
@@ -29,7 +30,8 @@ export async function detectBackend({ win = globalThis, fetchFn = globalThis.fet
   if (win.origin === 'null') return { kind: 'none' };          // sandboxed without an origin of its own
   try {
     const res = await fetchFn('./api/info', { signal: AbortSignal.timeout(4000), cache: 'no-store' });
-    if (res.ok && (await res.json())?.tung === 1) return { kind: 'ws' };
+    const info = res.ok ? await res.json() : null;
+    if (info?.tung === 1) return { kind: 'ws', ...((info.v ?? 1) !== VERSION && { outdated: true }) };      // the server has been updated under this page
   } catch { /* no server, or it is too busy */ }
   return { kind: 'none' };
 }
@@ -37,7 +39,7 @@ export async function detectBackend({ win = globalThis, fetchFn = globalThis.fet
 /** Calls cb([{ code, players, max, phase, host }]) now and on every change. @returns stop() */
 export function listRooms(backend, cb, { clock = systemClock(), fetchFn = globalThis.fetch } = {}) {
   if (backend.kind === 'room') return listRoomGames(backend.room, cb, clock);
-  if (backend.kind !== 'ws') { cb([]); return () => {}; }
+  if (backend.kind !== 'ws' || backend.outdated) { cb([]); return () => {}; }
   let stopped = false, busy = false, shown = null;
   const poll = async () => {
     if (busy) return;
@@ -57,8 +59,8 @@ export function listRooms(backend, cb, { clock = systemClock(), fetchFn = global
 
 /**
  * Joins (or founds) a game. Resolves once this client has an identity; the first 'snapshot' follows shortly after.
- * Rejects with an Error whose .code is one of bad_code | no_backend | unreachable | full | server_full | limit_reached | ...
- * mode 'online' without a code opens a new game under a random one. `seed` fixes the first map if this page hosts.
+ * Rejects with an Error whose .code is one of bad_code | no_backend | unreachable | full | server_full | limit_reached | version (reload the page) | ...
+ * mode 'online' without a code opens a new game under a random one. `host`: see net/solo.js. `seed` fixes the first map if this page hosts.
  */
 export async function createSession(options) {
   const { backend = { kind: 'none' }, mode = 'online', name = 'Player', color = 0, visible, clock = systemClock() } = options;
@@ -70,7 +72,8 @@ export async function createSession(options) {
   }
   const session = new Session({ code, mode, name, color, clock });
   const common = { code, clock, visible: isVisible, handlers: session.handlers, seed: options.seed, SimClass: options.SimClass };
-  if (mode === 'solo') session.transport = new LocalTransport(common);
+  if (mode === 'solo') session.transport = new LocalTransport({ ...common, host: options.host });
+  else if (backend.outdated) throw versionError();
   else if (backend.kind === 'room') session.transport = new RoomTransport({ ...common, room: backend.room, fresh: !options.code, wallClock: options.wallClock });
   else if (backend.kind === 'ws') {
     let storage = null;
@@ -81,29 +84,6 @@ export async function createSession(options) {
   } else throw netError('no_backend', 'Multiplayer is not available here.');
   await session.open();
   return session;
-}
-
-/** Solo: the whole game runs in this page. */
-class LocalTransport {
-  constructor({ clock, handlers, seed, SimClass }) {
-    Object.assign(this, { clock, handlers, seed, SimClass });
-    this.selfId = 'me';
-    this.isHost = true;
-  }
-
-  async connect() {
-    this.runner = new HostRunner({
-      clock: this.clock, seed: this.seed, SimClass: this.SimClass,
-      onSnapshot: encoded => {
-        const S = decodeSnapshot(encoded);
-        if (S) this.handlers.snapshot(S, 'solo');
-      },
-    });
-    this.handlers.status('online');
-  }
-
-  send(cs) { this.runner.admit(this.selfId, cs); }
-  async leave() { this.runner.stop(); }
 }
 
 class Session {

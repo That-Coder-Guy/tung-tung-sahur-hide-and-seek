@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   encodeSnapshot, decodeSnapshot, encodeClient, decodeClient, cleanName, cleanSettings, cleanColor,
-  SNAPSHOT_MAX_BYTES, CLIENT_MAX_BYTES, MAX_EVENTS, MAX_ACTIONS,
+  SNAPSHOT_MAX_BYTES, CLIENT_MAX_BYTES, MAX_EVENTS, MAX_ACTIONS, VERSION,
 } from '../public/js/shared/protocol.js';
 import { rng, DEFAULT_SETTINGS } from '../public/js/shared/constants.js';
+import { MAX_LOG } from '../public/js/shared/fracture.js';
 
 const bytes = o => new TextEncoder().encode(JSON.stringify(o)).length;
 const wire = o => JSON.parse(JSON.stringify(o));
@@ -20,20 +21,20 @@ const makePlayer = (i, over = {}) => ({
   planks: i % 4, boardOp: i === 2 ? 3 : -1, boardAt: i === 2 ? T - 700 : 0, ...over,
 });
 const makeSnapshot = (over = {}) => ({
-  v: 1, term: 3, seq: 4567, t: T, phase: 'seeking', phaseStart: T - 60000, phaseEnd: T + 120000, round: 2, rounds: 5, seed: 987654321, eid: 510,
+  v: VERSION, term: 3, seq: 4567, t: T, phase: 'seeking', phaseStart: T - 60000, phaseEnd: T + 120000, round: 2, rounds: 5, seed: 987654321, eid: 510,
   seekerId: 'player-1', leaderId: 'player-0', settings: { ...DEFAULT_SETTINGS }, doors: [true, false, true, false],
-  damage: Uint8Array.from({ length: 461 }, (_, i) => (i % 7 === 0 ? 2 : i % 11 === 0 ? 1 : 0)), boards: Uint8Array.of(0, 2, 1, 0, 0, 2, 0), slam: { at: T - 600, x: 20.25, z: 11.5, by: 'player-1' },
+  log: [...Array.from({ length: 41 }, (_, i) => i * 977), 200000 + 36 * 2 ** 18, 5, 201234], boards: Uint8Array.of(0, 2, 1, 0, 0, 2, 0), slam: { at: T - 600, x: 20.25, y: 3, z: 11.5, by: 'player-1' },
   players: Array.from({ length: 6 }, (_, i) => makePlayer(i)),
-  decoys: [{ id: 2, x: 12.34, z: 5.67, ringAt: T + 1000, until: T + 10000, by: 'player-0' }],
-  call: { at: T - 900, by: 'player-1', x: 11, z: 12, targets: ['player-0', 'player-2', 'player-5'], answered: ['player-0'], failed: ['player-5'], done: false },
+  decoys: [{ id: 2, x: 12.34, y: 6.45, z: 5.67, ringAt: T + 1000, until: T + 10000, by: 'player-0' }],
+  call: { at: T - 900, by: 'player-1', x: 11, y: 3.3, z: 12, targets: ['player-0', 'player-2', 'player-5'], answered: ['player-0'], failed: ['player-5'], done: false },
   events: [
     { id: 491, t: T - 1800, type: 'swing', by: 'player-1' },
-    { id: 492, t: T - 1700, type: 'hit', by: 'player-1', target: 'player-4', x: 3.21, z: 4.56 }, { id: 493, t: T - 1600, type: 'whiff', by: 'player-1' },
-    { id: 495, t: T - 1500, type: 'search', by: 'player-1', spot: 4, found: true }, { id: 496, t: T - 1400, type: 'door', door: 2, open: false, by: 'player-2', x: 9.5, z: 8, r: 12 },
+    { id: 492, t: T - 1700, type: 'hit', by: 'player-1', target: 'player-4', x: 3.21, y: 3.02, z: 4.56 }, { id: 493, t: T - 1600, type: 'whiff', by: 'player-1' },
+    { id: 495, t: T - 1500, type: 'search', by: 'player-1', spot: 4, found: true }, { id: 496, t: T - 1400, type: 'door', door: 2, open: false, by: 'player-2', x: 9.5, y: 6, z: 8, r: 12 },
     { id: 497, t: T - 1300, type: 'enter', by: 'player-3', spot: 7 }, { id: 498, t: T - 1200, type: 'leave', by: 'player-3', spot: 7 },
-    { id: 499, t: T - 1100, type: 'noise', x: 1.5, z: 2.5, r: 11, kind: 'rustle', by: 'player-3' }, { id: 500, t: T - 900, type: 'call', by: 'player-1', x: 11, z: 12 },
-    { id: 501, t: T - 800, type: 'reveal', target: 'player-5', x: 1, z: 2 }, { id: 502, t: T - 700, type: 'answer', by: 'player-0' },
-    { id: 503, t: T - 600, type: 'taunt', by: 'player-0', points: 15 }, { id: 504, t: T - 500, type: 'decoy', by: 'player-0', x: 12.34, z: 5.67 },
+    { id: 499, t: T - 1100, type: 'noise', x: 1.5, y: 0, z: 2.5, r: 11, kind: 'rustle', by: 'player-3' }, { id: 500, t: T - 900, type: 'call', by: 'player-1', x: 11, y: 3.3, z: 12 },
+    { id: 501, t: T - 800, type: 'reveal', target: 'player-5', x: 1, y: 6.4, z: 2 }, { id: 502, t: T - 700, type: 'answer', by: 'player-0' },
+    { id: 503, t: T - 600, type: 'taunt', by: 'player-0', points: 15 }, { id: 504, t: T - 500, type: 'decoy', by: 'player-0', x: 12.34, y: 6.45, z: 5.67 },
     { id: 505, t: T - 400, type: 'break', piece: 460, by: 'player-1' }, { id: 506, t: T - 400, type: 'join', by: 'player-5' }, { id: 510, t: T, type: 'left', name: 'Gone Kid' },
   ],
   results: null, ...over,
@@ -42,7 +43,8 @@ const makeSnapshot = (over = {}) => ({
 test('snapshot round trip keeps everything, quantised to cm and 0.01 rad', () => {
   for (const S of [makeSnapshot(),
     makeSnapshot({ phase: 'results', results: { winner: 'hiders', reason: 'seeker_left', final: true }, call: null, decoys: [], events: [] }),
-    makeSnapshot({ phase: 'lobby', phaseEnd: 0, players: [], seekerId: null, leaderId: null, call: null, decoys: [], events: [], doors: [], damage: new Uint8Array(500), boards: new Uint8Array(24), slam: null })]) {
+    makeSnapshot({ phase: 'lobby', phaseEnd: 0, players: [], seekerId: null, leaderId: null, call: null, decoys: [], events: [], doors: [], log: [], boards: new Uint8Array(24), slam: null }),
+    makeSnapshot({ log: Array.from({ length: MAX_LOG }, (_, i) => (i * 7919) % 2 ** 18 + (i % 60 ? 0 : 36 * 2 ** 18)), doors: Array(48).fill(true), boards: new Uint8Array(96).fill(1) })]) {
     const D = decodeSnapshot(wire(encodeSnapshot(S)));
     assert.ok(D);
     for (const key of Object.keys(S)) if (key !== 'players') assert.deepEqual(D[key], S[key], key);
@@ -61,9 +63,9 @@ test('snapshot round trip keeps everything, quantised to cm and 0.01 rad', () =>
 });
 
 test('every event type survives the trip', () => {
-  const by = 'player-1', target = 'player-2', x = 1.25, z = 30.5;
-  const list = [['phase', { phase: 'seeking' }], ['slam', { by, x, z }], ['impact', { by, x, z }], ['break', { piece: 455, by }], ['crack', { piece: 0, by }], ['knock', { target }], ['dodge', { by: target }],
-    ['boardUp', { op: 3, by }], ['boardHit', { op: 0, by, left: 1 }], ['boardOff', { op: 22, by: target }], ['noise', { x, z, r: 10, kind: 'hammer', by: target }]]
+  const by = 'player-1', target = 'player-2', x = 1.25, y = 5.75, z = 30.5;
+  const list = [['phase', { phase: 'seeking' }], ['slam', { by, x, y, z }], ['impact', { by, x, y, z }], ['break', { piece: 455, by }], ['crack', { piece: 0, by }], ['knock', { target }], ['dodge', { by: target }],
+    ['boardUp', { op: 3, by }], ['boardHit', { op: 0, by, left: 1 }], ['boardOff', { op: 22, by: target }], ['noise', { x, y, z, r: 10, kind: 'hammer', by: target }], ['noise', { x, y, z, r: 15, kind: 'crash', by: target }]]
     .map(([type, data], i) => ({ id: 600 + i, t: T - 100 + i, type, ...data }));
   assert.deepEqual(decodeSnapshot(wire(encodeSnapshot(makeSnapshot({ events: list, eid: 700 })))).events, list);
 });
@@ -89,15 +91,15 @@ test('worst-case snapshot stays within 3000 bytes', () => {
   const id = i => `${i}`.padStart(22, 'x');
   const wide = '\u6f22'.repeat(16);                          // 3 bytes per character
   const players = Array.from({ length: 10 }, (_, i) => makePlayer(i, {
-    id: id(i), name: wide, ep: 123, x: 38.88, y: 1.23, z: 37.77, yaw: -3.01, pitch: -1.44, spot: i ? 20 + i : -1, breath: 0.77,
+    id: id(i), name: wide, ep: 123, x: 38.88, y: 7.23, z: 37.77, yaw: -3.01, pitch: -1.44, spot: i ? 20 + i : -1, breath: 0.77,
     swingAt: i ? 0 : T - 9999, swingReadyAt: i ? 0 : T + 1300, callReadyAt: i ? 0 : T + 27999, tauntReadyAt: i ? T + 8999 : 0, revealUntil: i ? T + 4499 : 0,
     noSpotUntil: i ? T + 1499 : 0, score: 12345, roundScore: 1234, seeks: 10, catches: 45, caughtAt: i > 5 ? T - 299999 : 0, ack: 12345, ult: 0.99, slamAt: i ? 0 : T - 1999, stunUntil: i ? T + 1499 : 0, planks: 3, boardOp: i ? 10 + i : -1, boardAt: i ? T - 1799 : 0, role: i ? 'hider' : 'seeker',
   }));
-  const events = Array.from({ length: 16 }, (_, i) => ({ id: 123000 + i * 9, t: T - 1999, type: 'noise', x: 38.88, z: 37.77, r: 14, kind: 'taunt', by: id(9) }));
+  const events = Array.from({ length: 16 }, (_, i) => ({ id: 123000 + i * 9, t: T - 1999, type: 'noise', x: 38.88, y: 6.45, z: 37.77, r: 14, kind: 'taunt', by: id(9) }));
   const S = makeSnapshot({
-    t: T, seq: 123456, players, events, eid: 123200, damage: Uint8Array.from({ length: 560 }, (_, i) => 1 + (i % 2)), boards: new Uint8Array(26).fill(2), slam: { at: T - 1000, x: 38.88, z: 37.77, by: id(0) }, doors: Array(20).fill(true), seekerId: id(0), leaderId: id(9), settings: { hideSec: 60, seekSec: 420, rounds: 10, bots: 9, seekerMode: 'rotate' },
-    decoys: players.slice(1).map((p, i) => ({ id: 80 + i, x: 38.88, z: 37.77, ringAt: T - 8999, until: T + 1, by: p.id })),
-    call: { at: T - 2900, by: id(0), x: 38.88, z: 37.77, targets: players.slice(1).map(p => p.id), answered: players.slice(1, 5).map(p => p.id), failed: players.slice(5).map(p => p.id), done: true },
+    t: T, seq: 123456, players, events, eid: 123200, log: Array.from({ length: MAX_LOG }, (_, i) => 2 ** 18 - 1 - i + (i % 60 ? 0 : 36 * 2 ** 18)), boards: new Uint8Array(60).fill(2), slam: { at: T - 1000, x: 38.88, y: 6.45, z: 37.77, by: id(0) }, doors: Array(30).fill(true), seekerId: id(0), leaderId: id(9), settings: { hideSec: 60, seekSec: 420, rounds: 10, bots: 9, seekerMode: 'rotate' },
+    decoys: players.slice(1).map((p, i) => ({ id: 80 + i, x: 38.88, y: 6.45, z: 37.77, ringAt: T - 8999, until: T + 1, by: p.id })),
+    call: { at: T - 2900, by: id(0), x: 38.88, y: 6.45, z: 37.77, targets: players.slice(1).map(p => p.id), answered: players.slice(1, 5).map(p => p.id), failed: players.slice(5).map(p => p.id), done: true },
   });
   const size = bytes(encodeSnapshot(S));
   assert.ok(decodeSnapshot(wire(encodeSnapshot(S))));
@@ -113,17 +115,17 @@ test('worst-case snapshot stays within 3000 bytes', () => {
 
 test('client state round trip and size limit', () => {
   const cs = { name: 'Budi', color: 4, ep: 12, x: 12.345, y: 0.5, z: 39.9, yaw: 9.5, pitch: -0.7, crouch: true, sprint: false, air: true, moving: true, t: T + 0.4,
-    actions: [[5, 'door', 3], [6, 'swing', 1.23456, T - 100.5], [7, 'settings', { bots: 4, seekerMode: 'bot' }], [8, 'answer']] };
+    actions: [[5, 'door', 3], [6, 'swing', 1.23456, -0.7071, T - 100.5], [7, 'settings', { bots: 4, seekerMode: 'bot' }], [8, 'answer']] };
   const D = decodeClient(wire(encodeClient(cs)));
   close(D.x, 12.345, 0.0051, 'x');
   close(Math.cos(D.yaw - 9.5), 1, 1e-4, 'yaw');
   for (const k of ['name', 'color', 'ep', 'crouch', 'sprint', 'air', 'moving']) assert.equal(D[k], cs[k]);
   assert.equal(D.t, T);
-  assert.deepEqual(D.actions, [[5, 'door', 3], [6, 'swing', 1.235, T - 100], [7, 'settings', { bots: 4, seekerMode: 'bot' }], [8, 'answer']]);
+  assert.deepEqual(D.actions, [[5, 'door', 3], [6, 'swing', 1.235, -0.71, T - 100], [7, 'settings', { bots: 4, seekerMode: 'bot' }], [8, 'answer']]);
 
   const full = { hideSec: 60, seekSec: 420, rounds: 10, bots: 9, seekerMode: 'rotate' };
   cs.name = '\u6f22'.repeat(16); cs.t = 1e12; cs.ep = 1e9;
-  for (const make of [i => [1e9 - 40 + i, 'settings', full], i => [1e9 - 40 + i, 'swing', -3.141, 1e12 - i]]) {
+  for (const make of [i => [1e9 - 40 + i, 'settings', full], i => [1e9 - 40 + i, 'swing', -3.141, -1.57, 1e12 - i]]) {
     cs.actions = Array.from({ length: 30 }, (_, i) => make(i));
     const enc = encodeClient(cs), dec = decodeClient(wire(enc));
     assert.ok(bytes(enc) <= CLIENT_MAX_BYTES, `${bytes(enc)} bytes`);
@@ -135,10 +137,23 @@ test('client state round trip and size limit', () => {
 test('unusable actions turn into acked no-ops, hopeless ones are dropped', () => {
   const base = wire(encodeClient({ name: 'A', color: 0, ep: 1, x: 1, y: 0, z: 1, yaw: 0, pitch: 0, t: 0, actions: [] }));
   const actions = raw => { base[10] = raw; return decodeClient(wire(base)).actions; };
-  assert.deepEqual(actions([[1, 'fly'], [2, 'door', -1], [3, 'door', '1'], [4, 'swing', 1], [5, 'settings', 7], [6, '__proto__'], [7, 'constructor'], [8, 'board', -1]]),
+  assert.deepEqual(actions([[1, 'fly'], [2, 'door', -1], [3, 'door', '1'], [4, 'swing', 1, 2], [5, 'settings', 7], [6, '__proto__'], [7, 'constructor'], [8, 'board', -1]]),
     [1, 2, 3, 4, 5, 6, 7, 8].map(n => [n, 'none']));
   assert.deepEqual(actions([['1', 'start'], [0, 'start'], [-4, 'start'], [1.5, 'start'], null, 'start', [2e9, 'start'], [3, 'taunt', 'extra']]), [[3, 'taunt']]);
   assert.deepEqual(actions([[1, 'settings', { bots: 999, hideSec: 'x', rounds: null, evil: 1, seekerMode: 'nope' }]]), [[1, 'settings', { bots: 9 }]]);
+});
+
+test('a swing carries where he looks, up and down too; without it, it is nothing', () => {
+  const sent = a => decodeClient(wire(encodeClient({ name: 'A', color: 0, ep: 0, x: 0, y: 6.2, z: 0, yaw: 0, pitch: 1.2, t: 0, actions: [a] })));
+  assert.deepEqual(sent([1, 'swing', 0.5, -1.4, 77]).actions, [[1, 'swing', 0.5, -1.4, 77]]);
+  for (const bad of [[1, 'swing', 0.5, 77], [1, 'swing', 0.5, 3, 77], [1, 'swing', 0.5, null, 77]]) assert.deepEqual(sent(bad).actions, [[1, 'none']]);
+  assert.equal(sent([1, 'skip']).y, 6.2);
+});
+
+test('snapshots of any other version are refused', () => {
+  const good = wire(encodeSnapshot(makeSnapshot()));
+  for (const v of [1, 3, '2', undefined]) assert.equal(decodeSnapshot({ ...good, v }), null);
+  assert.equal(decodeSnapshot({ v: 1, t: 5, m: [], q: [] }), null, 'the format of version 1');
 });
 
 test('skip is an action of its own', () => {
@@ -181,6 +196,12 @@ function mutate(root, rand) {
     if (key === undefined) return;
     if (node[key] && typeof node[key] === 'object' && rand() < 0.75) { node = node[key]; continue; }
     const r = rand();
+    if (typeof node[key] === 'string' && node[key].length > 100 && r < 0.9) {              // the packed part: other characters, or the end missing
+      const a = [...node[key]];
+      for (let k = 0; k < 1 + rand() * 3; k++) a[Math.floor(rand() * a.length)] = 'ABCxyz019-_ \u00e9'[Math.floor(rand() * 13)];
+      node[key] = a.join('').slice(0, rand() < 0.2 ? Math.floor(rand() * a.length) : undefined);
+      return;
+    }
     if (r < 0.15) { if (Array.isArray(node)) node.splice(key, 1); else delete node[key]; }
     else if (r < 0.25 && Array.isArray(node)) node.splice(key, 0, structuredClone(node[key]));
     else if (r < 0.5 && typeof node[key] === 'number') node[key] += Math.floor((rand() - 0.5) * 10 ** Math.floor(rand() * 8));
@@ -208,7 +229,7 @@ test('decodeSnapshot survives 20000 hostile inputs', () => {
 
 test('decodeClient survives 20000 hostile inputs', () => {
   const rand = rng(2);
-  const good = wire(encodeClient({ name: 'A', color: 1, ep: 2, x: 3, y: 0, z: 4, yaw: 1, pitch: 0, t: 5, actions: [[1, 'door', 2], [2, 'swing', 1, 2], [4, 'board', 2], [3, 'settings', { bots: 2 }]] }));
+  const good = wire(encodeClient({ name: 'A', color: 1, ep: 2, x: 3, y: 0, z: 4, yaw: 1, pitch: 0, t: 5, actions: [[1, 'door', 2], [2, 'swing', 1, 0, 2], [4, 'board', 2], [3, 'settings', { bots: 2 }]] }));
   let accepted = 0;
   for (let i = 0; i < 20000; i++) {
     let o;

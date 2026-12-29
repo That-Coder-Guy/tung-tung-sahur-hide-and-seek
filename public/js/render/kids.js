@@ -7,7 +7,7 @@ import { TAU, clamp01, mix, smooth, easeOut, damp, acquire, release, idOf, bend,
 import { applyLightGrid } from './lighting.js';
 import { SHINE } from './lean.js';
 import { createHeading, createBlink, finishCharacter } from './characters.js';
-import { kit, EYE_GAIN } from './clay.js';
+import { kit, simplify, EYE_GAIN } from './clay.js';
 import { MODELS, wave } from './kid-models.js';
 
 export { KIDS, kidIndex };
@@ -15,6 +15,7 @@ export const TAUNT_MS = 2000, CAUGHT_GHOST_MS = 1250;
 
 // order of the parts of a kid; X = its four special ones, CLOUD and ZZZ = what it sleeps on once it is caught
 const BONE = { BODY: 0, HEAD: 1, EYE: 2, PUPIL: 4, LID: 6, MOUTH: 8, CLOUD: 9, X: 10, LIMB: 14, HAND: 22, FOOT: 24, PLANK: 26, MALLET: 27, STARS: 28, ZZZ: 29, COUNT: 30 };
+const FAR_TRIS = 1300, UNIT = [1, 1, 1], SELDOM = [0.4, 0.4, 0.4];
 const LEG = 0.123, ANKLE = 0.045, HIP_X = 0.085;
 
 // ---- shapes ------------------------------------------------------------------------------------
@@ -38,9 +39,18 @@ function things(k) {
 /** Parts for one of several limbs that look alike: assemble() uses its geometries up. */
 const copy = parts => parts.map(p => ({ ...p, g: p.g.clone() }));
 
-/** Geometry and measurements of kid i, shared by everybody who plays it. */
+/** Geometry and measurements of kid i, shared by everybody who plays it. far = the same bones with FAR_TRIS triangles. */
 function sculpt(THREE, i, detail) {
-  const k = kit(THREE, detail), model = MODELS[i](k), { plank, mallet, stars, cloud, zzz } = things(k), limb = new Array(8).fill(0).map((_, n) => ({ bone: BONE.LIMB + n, parts: copy(model.limbs[(n < 4 ? 0 : 2) + n % 2]) }));
+  const near = figure(THREE, i, kit(THREE, detail)), { geometry: g } = figure(THREE, i, kit(THREE, 0.45, true)), { eyes, mouth, limb: [upper, fore, thigh, shin] } = near.model;
+  // from ten metres nobody counts buttons, but everybody sees eyes and pictures: those stay as they are. Things seldom held get fewer triangles than the body.
+  const scales = [[upper, near.model.arm], [fore, near.model.arm], [thigh, LEG], [shin, LEG]].map(([r, l]) => [r, l, r]);
+  const far = simplify(THREE, g, (b, v) => (g.userData.pictures[v] || (b >= BONE.EYE && b < BONE.MOUTH) ? null : b === BONE.MOUTH ? [mouth.w, mouth.h, mouth.w]
+    : b >= BONE.LIMB && b < BONE.HAND ? scales[(b - BONE.LIMB) >> 1] : b >= BONE.PLANK || b === BONE.CLOUD ? SELDOM : UNIT), FAR_TRIS);
+  g.dispose();
+  return { ...near, far };
+}
+function figure(THREE, i, k) {
+  const model = MODELS[i](k), { plank, mallet, stars, cloud, zzz } = things(k), limb = new Array(8).fill(0).map((_, n) => ({ bone: BONE.LIMB + n, parts: copy(model.limbs[(n < 4 ? 0 : 2) + n % 2]) }));
   const sides = [0, 1], hip = [0, model.hip, 0], groups = [
     { bone: BONE.BODY, parts: model.body, pivot: hip }, { bone: BONE.HEAD, parts: model.head.parts, pivot: model.head.pivot },
     ...sides.flatMap(n => [{ bone: BONE.EYE + n, parts: k.eyeball() }, { bone: BONE.PUPIL + n, parts: k.pupil(model.eyes.iris) }, { bone: BONE.LID + n, parts: k.lid(model.eyes.lid) },
@@ -127,10 +137,10 @@ function pryAt(ms, out) {
 
 /**
  * opts: { color: CSS colour (one of PLAYER_COLORS) or index 0..9, name, lightGrid, patchMaterial }.
- * Besides the Character interface: kid (index), setColor(color or index), joke() waves hello at once.
+ * Besides the Character interface: kid (index), setFar(on) for far away, setColor(color or index), joke() waves hello at once.
  */
 export function createKid(THREE, opts = {}) {
-  let index = kidIndex(opts.color ?? 0) % MODELS.length, name = opts.name ?? '', key = null, C = null;
+  let far = false, shapes = null, index = kidIndex(opts.color ?? 0) % MODELS.length, name = opts.name ?? '', key = null, C = null;
   const detail = opts.lightGrid?.lean ? 0.58 : 0.78;
   const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), M = () => new THREE.Matrix4();
   const matrices = new Float32Array(BONE.COUNT * 16), group = new THREE.Group(), skin = createSkin(THREE, new THREE.BufferGeometry(), opts, matrices);
@@ -161,11 +171,11 @@ export function createKid(THREE, opts = {}) {
     if (next === key) return;
     const fresh = acquire(next, () => sculpt(THREE, index, detail));
     undress();
-    key = next; C = fresh.model; skin.mesh.geometry = fresh.geometry;
+    key = next; shapes = fresh; C = fresh.model; skin.mesh.geometry = far ? fresh.far : fresh.geometry;
     p = { x: C.x.map(extra), hang: C.hang, at: V(), headAt: V(), look: { x: 0, y: 0 }, kick: [0, 0], reach };
     joke = null;
   }
-  function undress() { if (key) release(key, ({ geometry }) => geometry.dispose()); key = null; }
+  function undress() { if (key) release(key, set => { set.geometry.dispose(); set.far.dispose(); }); key = null; }
 
   const heading = createHeading(), blink = createBlink(), step = {}, blow = {}, heave = {};
   const hands = [V(), V()], hip = V(), foot = V(), knee = V(), shoulder = V(), elbow = V(), pole = V(), grip = V(), shift = V();
@@ -432,9 +442,10 @@ export function createKid(THREE, opts = {}) {
     update,
     setColor(next) { index = kidIndex(next) % MODELS.length; dress(); character.setName(name); },
     joke() { joke = wave; jokeT = 0; },
+    setFar(on) { if (on !== far) { far = on; skin.mesh.geometry = far ? shapes.far : shapes.geometry; } },          // the same bones, fewer triangles
     dispose() { undress(); skin.dispose(); },
   });
-  Object.defineProperty(character, 'kid', { get: () => index });
+  Object.defineProperties(character, { kid: { get: () => index }, far: { get: () => far } });
   const setTag = character.setName;
   character.setName = next => { if (next) name = next; setTag(next); };
   return character;

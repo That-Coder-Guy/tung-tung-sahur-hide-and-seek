@@ -1,24 +1,30 @@
 // AI players. A BotBrain turns what its player could see and hear into the same held input and actions a human would send.
 // Fairness: positions of others are only read through sees() (field of view, range, line of sight), sound events, or while the
 // game itself shows a marker on them. Memory of what was perceived lives in this.target / this.threat / this.lead.
-import { PHASE, ROLE, SWING, DOOR, CALL, TAUNT, NOISE, STAMINA, SLAM, DAMAGE, BOARD, CELL, fwd, angDiff, clamp, rng } from './constants.js';
-import { raycast, lineOfSight } from './physics.js';
+import { STOREY_H, STRUCT, storeyAt, ears, PHASE, ROLE, SWING, DOOR, CALL, TAUNT, NOISE, STAMINA, SLAM, BOARD, fwd, angDiff, clamp, rng } from './constants.js';
+import { raycast, lineOfSight, floorUnder, roomAt, cellOf } from './physics.js';
 import { getBreakables, getOpenings, holdsBoards, breakDistance } from './breakables.js';
-import { findPath, clearLine, distanceField, fieldAt, randomReachable } from './nav.js';
+import { findPath, clearLine, distanceField, fieldAt, randomReachable, connected } from './nav.js';
 
 const SEEKER_FOV = 110 * Math.PI / 180, HIDER_FOV = 200 * Math.PI / 180;
 const SIGHT = 18, SIGHT_CROUCHED = 10;     // metres at which a standing / crouched body is noticed
 const REACTION_MS = 250;
 const FOOTFALL = 5;                         // walking is heard this far away
-const UNCONVINCING = { decoy: 0.4, step: 0.65, door: 0.65, land: 0.65, ping: 0.4, hammer: 0.35, boardOff: 0.5 };      // chance that the seeker ignores a sound
+const UNCONVINCING = { decoy: 0.4, step: 0.65, door: 0.65, land: 0.65, crash: 0.3, ping: 0.4, hammer: 0.35, boardOff: 0.5 };      // chance that the seeker ignores a sound
 const EARSHOT = { break: 14, crack: 14, slam: 20, boardHit: 14, boardOff: BOARD.noiseRadius };        // metres
 const SMASH = 3.5, PRY = 2.5;               // what boards on the way cost Sahur and hiders, metres per hit left
 const STUCK_MS = 1200, STUCK_DIST = 0.4;
+const PATIENCE_MS = 4000;                   // in plain view, but he gets no closer: Sahur takes the house apart instead
+const WHIFF_MS = 70000;                     // nothing seen or heard of anybody for this long: a hunch where to look next
+const UPSTAIRS = 2.5, STAY = 0.3;           // how much a hider likes each higher storey, for equal room to hide; chance to stay on the storey once the hunt is on
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const yawTo = (a, b) => Math.atan2(a.x - b.x, a.z - b.z);
+const level3 = (a, b) => Math.abs((a.y ?? 0) - (b.y ?? 0)) < 1.6;                       // on the same floor
+const within3 = (a, b, r) => level3(a, b) && dist(a, b) < r;
 const isFree = p => p.status === 'alive' && !(p.spot >= 0);
 
+const plans = new WeakMap();                          // world -> when a bot last looked for a way out { t }, and how far Sahur has to everywhere { his }
 export class BotBrain {
   constructor(id, seed, skill = 1) {
     this.id = id;
@@ -51,9 +57,9 @@ export class BotBrain {
 
   reset(round) {
     Object.assign(this, {
-      round, phase: null, yaw: null, yawV: 0, path: null, goal: null, pathUntil: 0, noPathT: 0, anchor: null, dodge: null, doorT: 0, boardT: 0, closeDoor: -1,
+      round, phase: null, yaw: null, yawV: 0, path: null, goal: null, pathUntil: 0, noPathT: 0, anchor: null, dodge: null, doorT: 0, boardT: 0, closeDoor: -1, jams: [], trouble: [], smash: null,
       // seeker
-      target: null, sightings: new Map(), lead: null, checks: [], checked: new Map(), visits: new Map(), shrugged: new Map(), scan: null, place: null, lungeAt: 1.4, nextCallT: 0, readyT: 0, clueT: -1e9,
+      target: null, sightings: new Map(), lead: null, checks: [], checked: new Map(), visits: new Map(), floors: [], shrugged: new Map(), scan: null, place: null, lungeAt: 1.4, nextCallT: 0, readyT: 0, clueT: -1e9, siege: null, sight: null, whiffT: 0,
       // hider
       threat: null, alarmT: 0, fleeUntil: 0, plan: null, chore: null, refused: new Map(), startT: 0, heardCall: 0, answerAt: 0, exposedT: 0, wave: null, hop: false,
       decoyT: 0, airOut: 0.03 + this.rnd() * 0.2,
@@ -79,10 +85,10 @@ export class BotBrain {
     for (const e of this.view.events) {
       if (e.by === this.id || !(e.type in EARSHOT || e.type === 'noise' || e.type === 'door')) continue;
       const at = e.type === 'door' ? this.level.doors[e.door] : e.op >= 0 ? getOpenings(this.level)[e.op] : e.piece >= 0 ? getBreakables(this.level)[e.piece] : e;
-      const r = e.type === 'noise' ? e.r : EARSHOT[e.type] ?? NOISE.doorRadius, d = dist(this.actor, at);
+      const r = e.type === 'noise' ? e.r : EARSHOT[e.type] ?? NOISE.doorRadius, d = ears(this.actor, at);
       if (d > r) continue;
       const err = d * 0.12;
-      out.push({ kind: e.kind ?? e.type, by: e.by, d, t: this.t, x: at.x + this.between(-err, err), z: at.z + this.between(-err, err) });
+      out.push({ kind: e.kind ?? e.type, by: e.by, d, t: this.t, x: at.x + this.between(-err, err), y: at.y ?? 0, z: at.z + this.between(-err, err) });
     }
     return out;
   }
@@ -93,7 +99,7 @@ export class BotBrain {
       this.spotPieces = Object.assign([], { level: this.level });
       for (const b of getBreakables(this.level)) if (b.spot >= 0) this.spotPieces[b.spot] = b.id;
     }
-    return this.world.damage[this.spotPieces[spot.id]] === DAMAGE.BROKEN;
+    return this.world.ruin.isGone(this.spotPieces[spot.id]);
   }
 
   // ---- seeker --------------------------------------------------------------------------------------------------
@@ -102,11 +108,17 @@ export class BotBrain {
     if (this.phase !== PHASE.SEEKING) return;                        // blindfolded, counting
     const { slamAt } = this.me;
     if (slamAt && this.t - slamAt < SLAM.windupMs + SLAM.recoverMs) return this.watchThemFly();         // rooted
-    this.dash = 0.75 * this.skill + (1 - this.skill) * 0.5;           // Sahur's bots are a shade slower than a determined human
+    this.dash = 0.71 * this.skill + (1 - this.skill) * 0.5;           // Sahur's bots are a shade slower than a determined human
     this.lookForHiders();
     this.listenForHiders();
     if (this.wantsToSlam()) { this.actions.push(['slam']); this.readyT = 0; return; }
-    if (this.target) return this.chase();
+    if (this.smash && !(this.target?.d < 2.5)) return this.smashThrough();
+    if (this.target) {
+      this.whiffT = this.t;
+      if (this.isBeyondReach()) return this.besiege();
+      if (this.target) return this.chase();
+    }
+    if (this.t - Math.max(this.whiffT, this.phaseStart) > WHIFF_MS) this.sniff();
     if (this.glimpse && !(this.lead?.weight > 3)) { this.gaze = { yaw: yawTo(this.actor, this.glimpse) }; return; }      // stops: was there something?
     if (this.view.self.callReadyAt <= this.t && this.t > this.nextCallT && this.t - this.phaseStart > 15000 && this.chance(0.07)) {
       this.actions.push(['call']);
@@ -124,7 +136,8 @@ export class BotBrain {
     if (this.view.call && !this.view.call.done) return false;
     this.readyT ||= this.t;
     if (this.target && this.target.d < SLAM.radius - 2) this.clueT = this.t;
-    if (this.target?.d < 2.5) return false;                          // the bat will do
+    if (this.target?.d < 2.5 && !this.siege) return false;           // the bat will do
+    if (this.siege) return this.target && dist(this.actor, this.target) < (level3(this.actor, this.target) ? SLAM.radius : SLAM.near) - 0.5;
     return (this.t - this.clueT < 1500 && this.chance(3)) || (this.t - this.readyT > 45000 && !this.target);
   }
 
@@ -133,7 +146,7 @@ export class BotBrain {
     this.path = null;
     for (const e of this.view.events) {
       const p = e.type === 'knock' && this.view.players.find(q => q.id === e.target), d = p ? dist(this.actor, p) : Infinity;
-      if (p && !(this.lead?.weight > 3 && this.lead.d < d)) { this.lead = { x: p.x, z: p.z, d, t: this.t, weight: 4 }; this.checks = []; this.scan = this.target = null; }
+      if (p && !(this.lead?.weight > 3 && this.lead.d < d)) { this.lead = { x: p.x, y: p.y, z: p.z, d, t: this.t, weight: 4 }; this.checks = []; this.scan = this.target = null; }
     }
     if (this.lead?.weight > 3) this.gaze = { yaw: yawTo(this.actor, this.lead) };
   }
@@ -147,23 +160,23 @@ export class BotBrain {
       if (p.status !== 'alive') { this.sightings.delete(p.id); if (this.target?.id === p.id) this.target = null; continue; }
       if (p.revealUntil > this.t) {                                  // the game shows a marker: everyone would walk there
         if (p.spot >= 0) this.suspect(p.spot, true);
-        else if (!best) best = { id: p.id, x: p.x, z: p.z, vx: 0, vz: 0, t: this.t, d: dist(this.actor, p), rank: dist(this.actor, p) };
+        else if (!best) best = { id: p.id, x: p.x, y: p.y, z: p.z, vx: 0, vz: 0, t: this.t, d: dist(this.actor, p), rank: ears(this.actor, p) };
         continue;
       }
       const s = this.sightings.get(p.id);
       if (!this.sees(p, SEEKER_FOV)) { if (s && this.t - s.at(-1).t > 400) this.sightings.delete(p.id); continue; }
       const track = s ?? [], d = dist(this.actor, p);
-      track.push({ t: this.t, x: p.x, z: p.z });
+      track.push({ t: this.t, x: p.x, y: p.y, z: p.z });
       if (!s) this.sightings.set(p.id, track);
       const notice = this.target?.id === p.id || p.stunUntil > this.t ? REACTION_MS : (REACTION_MS + 55 * d + (p.moving ? 0 : 400) + (p.crouch ? 300 : 0)) / this.skill;
       if (this.t - track[0].t < notice) { if (track.length > 2) this.glimpse = p; continue; }
       // React to where the body was a moment ago, extrapolated: this is what makes the aim human.
       while (track.length > 2 && track[1].t <= this.t - REACTION_MS) track.shift();
       const old = track[0], mid = track[Math.min(3, track.length - 1)], span = Math.max(0.05, (mid.t - old.t) / 1000);
-      const seen = { id: p.id, vx: (mid.x - old.x) / span, vz: (mid.z - old.z) / span, t: this.t };
+      const seen = { id: p.id, y: old.y, vx: (mid.x - old.x) / span, vz: (mid.z - old.z) / span, t: this.t };
       seen.x = old.x + seen.vx * (this.t - old.t) / 1000; seen.z = old.z + seen.vz * (this.t - old.t) / 1000;
       seen.d = dist(this.actor, seen);
-      seen.rank = seen.d * (this.target?.id === p.id ? 0.6 : 1);     // stick with the current prey
+      seen.rank = ears(this.actor, seen) * (this.target?.id === p.id ? 0.6 : 1);     // stick with the current prey
       if (!best || seen.rank < best.rank) best = seen;
     }
     if (best) { this.target = best; this.scan = null; this.lead = null; }
@@ -177,7 +190,7 @@ export class BotBrain {
   watches(spot) {
     const me = this.actor;
     if (dist(me, spot) > SIGHT || Math.abs(angDiff(yawTo(me, spot), me.yaw)) > SEEKER_FOV / 2) return false;
-    return lineOfSight(this.world, { x: me.x, y: me.y + ROLE.seeker.eye, z: me.z }, { x: spot.exit.x, y: 0.9, z: spot.exit.z });
+    return lineOfSight(this.world, { x: me.x, y: me.y + ROLE.seeker.eye, z: me.z }, { x: spot.exit.x, y: spot.y + 0.9, z: spot.exit.z });
   }
 
   listenForHiders() {
@@ -190,70 +203,133 @@ export class BotBrain {
       const source = n.kind + n.by;                                  // footsteps repeat: shrug them off (or not) for a few seconds
       if (this.target || this.t < (this.shrugged.get(source) ?? 0)) continue;
       if (this.rnd() < (UNCONVINCING[n.kind] ?? 0)) { this.shrugged.set(source, this.t + 5000); continue; }
-      const weight = { ping: 3, cough: 3, taunt: 3, step: 2, land: 2, decoy: 1.5, door: 1, rustle: 1, hammer: 2.5, boardOff: 1.5 }[n.kind] - n.d * 0.05;
+      const weight = { ping: 3, cough: 3, taunt: 3, step: 2, land: 2, crash: 3, decoy: 1.5, door: 1, rustle: 1, hammer: 2.5, boardOff: 1.5 }[n.kind] - n.d * 0.05;
       if (!this.lead || weight >= this.lead.weight || this.t - this.lead.t > 6000) { this.lead = { ...n, weight }; this.scan = null; }
     }
+  }
+
+  /** Has the prey been in view for a while without getting closer? It stands on a lamp, a rail, a ledge without a way to it. */
+  isBeyondReach() {
+    const { target, sight } = this, d = dist(this.actor, target) + 2 * Math.abs(target.y - this.actor.y);
+    if (sight?.id !== target.id || (!this.siege && (d < sight.d - 0.7 || this.t - sight.seen > 4000))) { this.sight = { id: target.id, d, t: this.t, seen: this.t }; this.siege = null; return false; }
+    if (this.t - target.t < 300) {
+      sight.seen = this.t;
+      if (this.siege && this.t - this.siege.from > 500 && level3(this.actor, target) && connected(this.world, this.actor, target, { boards: SMASH })) { this.siege = this.sight = null; return false; }      // it came down
+    }
+    if (this.t - sight.t < PATIENCE_MS) return false;
+    this.siege ??= { from: this.t, until: this.t + 20000, at: null };
+    if (this.t > this.siege.until) { this.siege = this.sight = null; if (this.t - target.t > 1000) this.target = null; return false; }
+    return true;
+  }
+  /** Gets as near as he can and beats at whatever is between them, or lets the ground slam bring the prey down. */
+  besiege() {
+    const { target, siege } = this, me = this.actor;
+    if (!siege.at || this.t > siege.next) {
+      siege.next = this.t + 5000;
+      siege.at = this.nearTo(target, 14);
+    }
+    if (siege.at && !this.goTo(siege.at, { sprint: true, within: 0.4, drops: 'tall' })) return;
+    this.path = null;
+    const yaw = yawTo(me, target), d = Math.max(0.3, dist(me, target)), pitch = clamp(Math.atan2(target.y + 0.4 - me.y - 1.35, d), -1.2, 1.2);
+    this.gaze = { yaw, pitch };
+    if (this.view.self.swingReadyAt > this.t || d > 2.4 || Math.abs(angDiff(yaw, me.yaw)) > 0.4) return;
+    this.actions.push(['swing', yaw, pitch, this.t]);
+  }
+  /** The place on foot closest to p, out of a handful. */
+  nearTo(p, tries) {
+    let best = null;
+    for (let i = 0; i < tries; i++) {
+      const q = randomReachable(this.world, this.rnd, p, i < tries / 2 ? 3 : 7, { boards: SMASH, storey: i % 3 ? storeyAt(p.y) : Math.max(0, storeyAt(p.y) - 1) }), d = dist(q, p) + 1.5 * Math.abs(q.y - p.y);
+      if (!(d >= best?.d) && connected(this.world, this.actor, q, { boards: SMASH })) best = { ...q, d };
+    }
+    return best;
+  }
+  /** A hunch: roughly where somebody is who has kept out of sight and out of earshot for too long. */
+  sniff() {
+    this.whiffT = this.t;
+    const near = this.view.players.filter(p => p.role === 'hider' && isFree(p)).sort((a, b) => ears(this.actor, a) - ears(this.actor, b))[0];
+    if (!near || this.lead) return;
+    const at = this.nearTo({ x: near.x + this.between(-3, 3), y: near.y, z: near.z + this.between(-3, 3) }, 10);
+    if (at) { this.lead = { x: at.x, y: at.y, z: at.z, d: dist(this.actor, at), t: this.t, weight: 1.2, kind: 'whiff' }; this.scan = null; }
   }
 
   chase() {
     const goal = this.target, me = this.actor, age = this.t - goal.t;
     if (age > 250) {                                                 // out of sight: run to where it was heading
-      const ahead = { x: goal.x + goal.vx * 0.8, z: goal.z + goal.vz * 0.8 };
-      if (!goal.guess) goal.guess = clearLine(this.world, goal, ahead) ? ahead : { x: goal.x, z: goal.z };
-      if (!this.goTo(goal.guess, { sprint: true, within: 0.7 }) && age < 3500) return;
+      const ahead = { x: goal.x + goal.vx * 0.8, y: goal.y, z: goal.z + goal.vz * 0.8 };
+      if (!goal.guess) goal.guess = clearLine(this.world, goal, ahead) ? ahead : { x: goal.x, y: goal.y, z: goal.z };
+      if (!this.goTo(goal.guess, { sprint: true, within: 0.7, drops: 'tall' }) && age < 3500) return;
       this.target = null;
       this.startScan(goal.vx || goal.vz ? Math.atan2(-goal.vx, -goal.vz) : me.yaw);
       this.checkAround(me, 7, 0.25, 1);
       return;
     }
-    const d = dist(me, goal), lead = Math.min(0.5, d / 8), ahead = { x: goal.x + goal.vx * lead, z: goal.z + goal.vz * lead };
+    const d = dist(me, goal), lead = Math.min(0.5, d / 8), ahead = { x: goal.x + goal.vx * lead, y: goal.y, z: goal.z + goal.vz * lead };
     if (d < 9 && clearLine(this.world, me, ahead)) this.steer(ahead, { sprint: true });
     else if (d < 9 && clearLine(this.world, me, goal)) this.steer(goal, { sprint: true });
-    else if (!this.breach(goal, d)) this.goTo(goal, { sprint: true, within: 0.3, drift: 0.8, refresh: 600 });
+    else if (!this.breach(goal, d)) this.goTo(goal, { sprint: true, within: 0.3, drift: 0.8, refresh: 600, drops: 'tall' });
     if (d < 4) this.gaze = { yaw: yawTo(me, goal) };
 
     // Swing when the prey should be in reach by the time the bat comes round. The threshold varies, so some swings miss.
     const T = SWING.windupMs / 1000 + 0.05, slow = 0.6 * ROLE.seeker.walk, [fx, fz] = fwd(me.yaw);
     const hit = { x: goal.x + goal.vx * T - fx * slow * T, z: goal.z + goal.vz * T - fz * slow * T };
-    if (this.view.self.swingReadyAt > this.t || dist(me, hit) > this.lungeAt || d > 3 || Math.abs(angDiff(yawTo(me, goal), me.yaw)) > 0.6) return;
-    this.actions.push(['swing', me.yaw + this.between(-0.2, 0.2) / this.skill, this.t]);
+    if (this.view.self.swingReadyAt > this.t || dist(me, hit) > this.lungeAt || d > 3 || Math.abs(goal.y - me.y) > 2 || Math.abs(angDiff(yawTo(me, goal), me.yaw)) > 0.6) return;
+    this.actions.push(['swing', me.yaw + this.between(-0.2, 0.2) / this.skill, 0, this.t]);
     this.lungeAt = this.between(1.5, 2.6);
   }
 
   /** The prey is in view behind a window or hedge and the way round is long: straight through it. */
   breach(goal, d) {
     const me = this.actor, dx = (goal.x - me.x) / d, dz = (goal.z - me.z) / d;
-    if (d > 7 || d < 0.5) return false;
-    const hit = raycast(this.world, me.x, 0.5, me.z, dx, 0, dz, d), kind = hit?.solid.kind;
-    if (kind !== 'sill' && kind !== 'hedge') return false;
+    if (d > 7 || d < 0.5 || Math.abs(goal.y - me.y) > 1.6 || !me.grounded) return false;
+    const hit = raycast(this.world, me.x, me.y + 0.5, me.z, dx, 0, dz, d), kind = hit?.solid.kind;
+    if ((kind !== 'wall' && kind !== 'hedge') || hit.solid.brk < 0) return false;
     this.gaze = { yaw: yawTo(me, goal) };
     if (hit.dist > 1.1) {
-      const at = { x: me.x + dx * hit.dist, z: me.z + dz * hit.dist };
-      if (!clearLine(this.world, me, { x: at.x - dx * 0.8, z: at.z - dz * 0.8 })) return false;
+      const at = { x: me.x + dx * hit.dist, y: me.y, z: me.z + dz * hit.dist };
+      if (!clearLine(this.world, me, { x: at.x - dx * 0.8, y: me.y, z: at.z - dz * 0.8 })) return false;
       const way = findPath(this.world, me, goal, { boards: SMASH });
       if (way && way.cost < d + 5) return false;
       this.steer(at, { sprint: true });
-    } else if (this.me.swingReadyAt <= this.t && Math.abs(angDiff(yawTo(me, goal), me.yaw)) < 0.4) this.actions.push(['swing', yawTo(me, goal), this.t]);
+    } else if (this.me.swingReadyAt <= this.t && Math.abs(angDiff(yawTo(me, goal), me.yaw)) < 0.4) this.actions.push(['swing', yawTo(me, goal), 0, this.t]);
     return true;
+  }
+
+  /** Stuck in a hole that is too low for him: one blow at what still hangs there (mostly) or stands in his way. */
+  smashThrough() {
+    const me = this.actor, { x, z, until } = this.smash, yaw = yawTo(me, { x, z });
+    const pitch = [0.85, 0.6, 0].find(p => raycast(this.world, me.x, me.y + 1.35, me.z, -Math.sin(yaw) * Math.cos(p), Math.sin(p), -Math.cos(yaw) * Math.cos(p), SWING.range)?.solid.kind === 'wall');
+    if (this.t > until || pitch === undefined) { this.smash = null; return; }
+    this.path = null;
+    this.gaze = { yaw, pitch };
+    if (this.me.swingReadyAt > this.t || Math.abs(angDiff(yaw, me.yaw)) > 0.3) return;
+    this.actions.push(['swing', yaw, pitch, this.t]);
+    this.smash = null;
+    this.jams = [];
   }
 
   followLead() {
     const n = this.lead;
+    if (n.unsure === undefined) {                                  // somebody on a lamp or a rail: as near as his feet take him
+      n.unsure = !connected(this.world, this.actor, n, { boards: SMASH });
+      if (n.unsure) Object.assign(n, this.nearTo(n, 10));
+    }
     if (!this.goTo(n, { sprint: n.weight > 3 || (n.weight > 1.5 && n.d > 5), within: 1 })) return;
+    if (n.unsure || n.kind === 'whiff') this.clueT = this.t;        // somebody is about, overhead perhaps: the slam will tell
     this.lead = null;
     this.startScan(this.actor.yaw);
     this.checkAround(n, 5, 0.25, 1);
   }
 
   nearestSpots(at, radius) {
-    return this.level.spots.filter(s => dist(s, at) < radius && !this.isSmashed(s)).sort((a, b) => dist(a, at) - dist(b, at));
+    return this.level.spots.filter(s => within3(s, at, radius) && !this.isSmashed(s)).sort((a, b) => dist(a, at) - dist(b, at));
   }
   /** Queue some of the hiding spots around a point, closest first; ones checked lately are left alone. */
   checkAround(at, radius, probability, max) {
     for (const s of this.nearestSpots(at, radius)) {
       if (max <= 0) break;
       if (this.t - (this.checked.get(s.id) ?? -1e9) < 25000 || this.rnd() > probability * this.skill || !lineOfSight(this.world,
-        { x: at.x, y: 1.75, z: at.z }, { x: s.x, y: s.box.y1 + 0.1, z: s.z })) continue;
+        { x: at.x, y: (at.y ?? 0) + 1.75, z: at.z }, { x: s.x, y: s.box.y1 + 0.1, z: s.z })) continue;
       this.suspect(s.id);
       max--;
     }
@@ -269,7 +345,7 @@ export class BotBrain {
   checkSpot(check) {
     const spot = this.level.spots[check.id], me = this.actor, box = spot.box;
     if (!check.swungAt && this.isSmashed(spot)) { this.checks.shift(); return; }
-    const gap = Math.hypot(me.x - clamp(me.x, box.x0, box.x1), me.z - clamp(me.z, box.z0, box.z1));
+    const gap = level3(me, spot) ? Math.hypot(me.x - clamp(me.x, box.x0, box.x1), me.z - clamp(me.z, box.z0, box.z1)) : 99;
     const facing = Math.abs(angDiff(yawTo(me, spot), me.yaw));
     const inReach = gap < 1.2 && this.touches(spot);
     if (check.swungAt) {
@@ -283,11 +359,11 @@ export class BotBrain {
     if (!inReach && gap > 1.5) { this.checks.shift(); return; }       // could not get there
     this.gaze = { yaw: yawTo(me, spot) };
     if (facing > 0.35 || this.view.self.swingReadyAt > this.t || !this.chance(6)) return;
-    this.actions.push(['swing', yawTo(me, spot), this.t]);
+    this.actions.push(['swing', yawTo(me, spot), 0, this.t]);
     check.swungAt = this.t;
   }
   touches(spot) {
-    const me = this.actor, dx = spot.x - me.x, dy = spot.box.y1 * 0.7 - 1.3, dz = spot.z - me.z, d = Math.hypot(dx, dy, dz);
+    const me = this.actor, dx = spot.x - me.x, dy = spot.y + (spot.box.y1 - spot.y) * 0.7 - me.y - 1.3, dz = spot.z - me.z, d = Math.hypot(dx, dy, dz);
     const hit = raycast(this.world, me.x, me.y + 1.3, me.z, dx / d, dy / d, dz / d, d);
     return !hit || hit.solid.prop === spot.prop;
   }
@@ -303,27 +379,31 @@ export class BotBrain {
   patrol() {
     if (!this.place) {
       let best = -Infinity;
+      const here = storeyAt(this.actor.y);
       for (const [id, p] of this.places().entries()) {
         const idle = Math.min(90, (this.t - (this.visits.get(id) ?? this.phaseStart - 60000)) / 1000);
-        const score = idle * 0.35 - dist(this.actor, p) * 0.7 + this.rnd() * 8;
+        const away = storeyAt(p.y) === here ? 0 : Math.min(60, (this.t - (this.floors[storeyAt(p.y)] ?? this.phaseStart - 30000)) / 1000);
+        const score = idle * 0.35 - ears(this.actor, p) * 0.7 + p.worth * 1.5 + away * 0.15 + this.rnd() * 8;
         if (score > best) { best = score; this.place = { id, ...p }; }
       }
-      this.place.goal = randomReachable(this.world, this.rnd, this.place, this.place.r, { boards: SMASH });
+      this.place.goal = randomReachable(this.world, this.rnd, this.place, this.place.r, { boards: SMASH, storey: storeyAt(this.place.y) });
       this.place.hurry = this.rnd() < 0.3;
     }
     const { goal, hurry, id, r } = this.place;
     if (!this.goTo(goal, { sprint: hurry && this.actor.stamina > 0.3 && dist(this.actor, goal) > 6, within: 0.6 })) return;
     this.visits.set(id, this.t);
+    this.floors[storeyAt(this.actor.y)] = this.t;
     this.place = null;
     this.startScan(this.actor.yaw);
     this.checkAround(this.actor, r + 3, 0.13, 1);
   }
   places() {
     if (this.placeList?.level === this.level) return this.placeList;
-    const list = this.level.rooms.map(r => ({ x: r.x, z: r.z, r: Math.min(2.5, Math.min(r.x1 - r.x0, r.z1 - r.z0) / 2) }));
+    const list = this.level.rooms.map(r => ({ x: r.x, y: r.y, z: r.z, r: Math.min(2.5, Math.min(r.x1 - r.x0, r.z1 - r.z0) / 2) }));
     for (let x = 5; x < 40; x += 7.5) for (let z = 5; z < 40; z += 7.5) {      // yard: a coarse grid of everything not indoors
-      if (!this.level.rooms.some(r => x > r.x0 - 2 && x < r.x1 + 2 && z > r.z0 - 2 && z < r.z1 + 2)) list.push({ x, z, r: 3 });
+      if (!this.level.rooms.some(r => x > r.x0 - 2 && x < r.x1 + 2 && z > r.z0 - 2 && z < r.z1 + 2)) list.push({ x, y: 0, z, r: 3 });
     }
+    for (const p of list) p.worth = Math.min(3, this.level.spots.filter(s => within3(s, p, p.r + 2)).length) - 1;       // where there is nothing to hide in he looks last
     return this.placeList = Object.assign(list, { level: this.level });
   }
 
@@ -346,7 +426,7 @@ export class BotBrain {
   watchForSeeker() {
     const seeker = this.view.players.find(p => p.role === 'seeker' && p.status === 'alive'), me = this.actor;
     if (!seeker) { this.threat = null; return; }
-    const d = dist(me, seeker), inSpot = this.me.spot >= 0;
+    const d = ears(me, seeker), inSpot = this.me.spot >= 0;
     // On the run people keep glancing back (and the camera hangs behind them anyway).
     const seen = !inSpot && this.sees(seeker, this.t < this.fleeUntil ? 6.3 : HIDER_FOV), close = d < FOOTFALL && seeker.moving;
     let at = seen || close ? seeker : null;
@@ -355,7 +435,7 @@ export class BotBrain {
     if (at) {
       // Spotted: he has me in view and is not just glancing past.
       const spotted = seen && Math.abs(angDiff(yawTo(seeker, me), seeker.yaw)) < 0.7 && d < (me.crouch ? SIGHT_CROUCHED : 18);
-      this.threat = { x: at.x, z: at.z, t: this.t, seen, spotted, d: dist(me, at), seenT: seen ? this.t : this.threat?.seenT ?? -1e9 };
+      this.threat = { x: at.x, y: at.y ?? 0, z: at.z, t: this.t, seen, spotted, d: ears(me, at), seenT: seen ? this.t : this.threat?.seenT ?? -1e9 };
     } else if (this.threat && this.t - this.threat.t > 9000) this.threat = null;
     if (this.view.events.some(e => e.type === 'reveal' && e.target === this.id)) this.exposedT = this.t + this.between(300, 900);
     if (this.exposedT && this.t > this.exposedT) {                   // the marker gave me away: better be somewhere else
@@ -365,7 +445,7 @@ export class BotBrain {
       this.startFleeing();
     } else if (inSpot) {
       // He smashes his way from one hiding spot to the next, and this one may follow: the nervous ones make a run for it.
-      const rummage = this.view.events.some(e => e.type === 'search' && !e.found && dist(this.level.spots[e.spot], me) < 8);
+      const rummage = this.view.events.some(e => e.type === 'search' && !e.found && ears(this.level.spots[e.spot], me) < 8);
       if (rummage && this.rnd() < 0.7 - 0.4 * this.nerve) { this.actions.push(['leave']); this.startFleeing(); }
     }
   }
@@ -373,7 +453,7 @@ export class BotBrain {
   /** The bat goes up for a slam: most try to be in the air when the wave arrives. */
   jumpWave() {
     const slam = this.view.events.find(e => e.type === 'slam');
-    if (slam && dist(this.actor, slam) < SLAM.radius + 3) this.wave = { x: slam.x, z: slam.z, at: slam.t + SLAM.windupMs, jump: this.rnd() < 0.6 * this.skill, early: this.between(120, 300) };
+    if (slam && dist(this.actor, slam) < (level3(this.actor, slam) ? SLAM.radius : SLAM.near) + 3) this.wave = { x: slam.x, z: slam.z, at: slam.t + SLAM.windupMs, jump: this.rnd() < 0.6 * this.skill, early: this.between(120, 300) };
     if (slam && this.wave && this.me.boardOp >= 0) this.actions.push(['boardStop']);
     if (!this.wave) return;
     const eta = this.wave.at + dist(this.actor, this.wave) / SLAM.speed * 1000 - this.t;
@@ -399,9 +479,14 @@ export class BotBrain {
   flee() {
     const { threat } = this, me = this.actor, fresh = this.t - threat.t < 300;
     if (fresh && (threat.spotted || threat.d < 6)) this.fleeUntil = this.t + this.between(1800, 3200);
-    if (!this.escape || this.t > this.escape.until) this.escape = this.planEscape();
+    if ((!this.escape || this.t > this.escape.until) && this.myTurn()) {
+      const had = this.his ?? plans.get(this.world).his, his = this.his = this.t - this.his?.t < 500 ? this.his : this.fieldOfSahur();
+      if (his === had) { this.escape = this.planEscape(his.field); this.his = null; }              // else next time: a phone feels both at once
+      return;                                                                                      // and the way there is looked for in the next tick
+    }
+    if (!this.escape) return;
     const sprint = threat.d < 9 || fresh;
-    const arrived = this.goTo(this.escape, { sprint, windows: true, refresh: 1e9, within: 0.5, avoid: this.escape.avoid, boards: this.escape.boards, drift: 0.01 });
+    const arrived = this.goTo(this.escape, { sprint, windows: true, drops: true, refresh: 1e9, within: 0.5, avoid: this.escape.avoid, boards: this.escape.boards, drift: 0.01 });
     if (arrived) this.escape = null;
     this.slamDoor();
     // Out of his sight for a moment and next to a hiding spot: dive in.
@@ -412,93 +497,119 @@ export class BotBrain {
   }
 
   /** The point with the best head start on the seeker; hiders may use windows, he may not. Boards are pulled off only if nothing else helps. */
-  planEscape() {
-    const way = this.bestEscape();
+  planEscape(his) {
+    const way = this.bestEscape(his);
     if (way.lead > 2 || !this.world.boards.some(Boolean)) return way;
-    const pried = this.bestEscape(PRY);
+    const pried = this.bestEscape(his, PRY);
     return pried.lead > way.lead + 2 ? pried : way;
   }
-  bestEscape(boards) {
-    const { threat } = this, me = this.actor, avoid = [{ x: threat.x, z: threat.z, r: 5, cost: 5 }];
-    const mine = distanceField(this.world, me.x, me.z, { windows: true, avoid, boards, limit: 34 }), his = distanceField(this.world, threat.x, threat.z, { boards: SMASH, limit: 45 });
-    const eye = { x: threat.x, y: ROLE.seeker.eye, z: threat.z };
+  bestEscape(his, boards) {
+    const { threat } = this, me = this.actor, avoid = [{ x: threat.x, y: threat.y, z: threat.z, r: 5, cost: 5 }];
+    const mine = distanceField(this.world, me, { windows: true, drops: true, avoid, boards, limit: 34 });
+    const eye = { x: threat.x, y: threat.y + ROLE.seeker.eye, z: threat.z };
     let best = null;
     for (let i = 0; i < 40; i++) {
-      const p = randomReachable(this.world, this.rnd, me, i < 30 ? 14 : 26, { boards: PRY }), m = fieldAt(mine, p.x, p.z), h = Math.min(50, fieldAt(his, p.x, p.z));
+      const p = randomReachable(this.world, this.rnd, me, i < 30 ? 14 : 26, { boards: PRY }), m = fieldAt(mine, p), h = Math.min(50, fieldAt(his, p));
       if (m > 34) continue;
       const lead = h - m;
       let score = Math.min(lead, 10) + Math.min(h, 25) * 0.25 + this.rnd() * 2;
-      if (score > (best?.score ?? -Infinity) - 3 && !lineOfSight(this.world, eye, { x: p.x, y: 1, z: p.z })) score += 3;
+      if (score > (best?.score ?? -Infinity) - 3 && !lineOfSight(this.world, eye, { x: p.x, y: p.y + 1, z: p.z })) score += 3;
       if (!best || score > best.score) best = { ...p, score, lead };
     }
     best ??= { ...randomReachable(this.world, this.rnd, me, 10), lead: 0 };
     return { ...best, boards, avoid, until: this.t + this.between(1300, 2200) };
   }
 
+  /** How far Sahur has to walk. Whoever flees from the same place at the same time shares the answer. */
+  fieldOfSahur() {
+    const { x, y, z } = this.threat, { ruin } = this.world, last = plans.get(this.world), h = last?.his;
+    if (h && this.t - h.t < 500 && this.t >= h.t && h.version === ruin.version && Math.abs(h.y - y) < 0.3 && Math.hypot(h.x - x, h.z - z) < 0.6) return h;
+    const field = distanceField(this.world, this.threat, { boards: SMASH, drops: 'tall', limit: 36 }), his = { t: this.t, version: ruin.version, x, y, z, field };       // farther than that counts as 50
+    plans.set(this.world, { ...last, his });
+    return his;
+  }
+
   /** Shut the door just run through in his face, or board it up if he is far enough behind. */
   slamDoor() {
     const me = this.actor, { doors } = this.level;
     if (this.closeDoor < 0) {
-      this.closeDoor = doors.findIndex(d => this.world.doors[d.id] && dist(me, d) < 0.35);
+      this.closeDoor = doors.findIndex(d => this.world.doors[d.id] && within3(me, d, 0.35));
       if (this.closeDoor >= 0 && this.rnd() > 0.5) this.closeDoor = -2 - this.closeDoor;       // not this time
     }
     const door = doors[this.closeDoor < -1 ? -2 - this.closeDoor : this.closeDoor], d = door ? dist(me, door) : 0;
-    if (!door || d < 0.6) return;
-    const crowded = this.view.players.some(p => p.id !== this.id && isFree(p) && dist(p, door) < 1.5);
+    if (door && !level3(me, door)) this.closeDoor = -1;
+    if (!door || d < 0.6 || !level3(me, door)) return;
+    const crowded = this.view.players.some(p => p.id !== this.id && isFree(p) && within3(p, door, 1.5));
     const { threat } = this, alone = threat.d > 8 && this.t - threat.seenT > 400;
     const way = getOpenings(this.level).find(o => o.door === door.id);
-    if (d < DOOR.reach && !crowded && alone && this.me.planks > 0 && holdsBoards(way, this.world.damage) && this.rnd() < 0.7) this.actions.push(['board', way.index]);
+    if (d < DOOR.reach && !crowded && alone && this.me.planks > 0 && holdsBoards(way, this.world.ruin) && this.rnd() < 0.7) this.actions.push(['board', way.index]);
     else if (this.closeDoor >= 0 && this.world.doors[door.id] && d < DOOR.reach && !crowded) this.actions.push(['door', door.id]);
     this.closeDoor = -1;
   }
 
   isUsable(spot) { return !this.isSmashed(spot) && !this.view.spotsTaken.has(spot.id) && this.t > (this.refused.get(spot.id) ?? 0); }
 
+  /** First the storey, then the place on it: whoever just compares places finds the stairs too long, and everybody ends up on the ground floor. */
+  chooseStorey(spots) {
+    const here = storeyAt(this.actor.y);
+    if (this.phase === PHASE.SEEKING && this.rnd() < STAY) return here;
+    const share = Array.from({ length: this.level.storeys }, (_, k) => (spots.filter(s => s.storey === k).length + 0.5 * this.level.rooms.filter(r => r.storey === k).length) * (k ? UPSTAIRS : 1));
+    let left = this.rnd() * share.reduce((a, b) => a + b, 0);
+    const k = share.findIndex(n => (left -= n) < 0);
+    return k < 0 ? here : k;
+  }
+
   choosePlan() {
-    const me = this.actor, danger = this.threat ?? this.level.seekerSpawn;
+    const me = this.actor, danger = this.threat ?? this.level.seekerSpawn, usable = this.level.spots.filter(s => this.isUsable(s)), storey = this.chooseStorey(usable);
     const wantSpot = this.rnd() < (this.phase === PHASE.HIDING ? 0.75 : this.me.breath > 0.6 ? 0.7 : 0);
     let best = null;
-    if (wantSpot) for (const s of this.level.spots) {
-      if (!this.isUsable(s)) continue;
-      const score = Math.min(20, dist(s, danger)) * 0.35 - dist(s, me) * (this.phase === PHASE.HIDING ? 0.2 : 0.45) + this.rnd() * 8;
+    if (wantSpot) for (const s of usable) {
+      if (s.storey !== storey) continue;
+      const score = Math.min(20, ears(s, danger)) * 0.35 - ears(s, me) * (this.phase === PHASE.HIDING ? 0.2 : 0.45) + this.rnd() * 8;
       if (!best || score > best.score) best = { spot: s.id, score };
     }
     if (best) return best;
     // No spot: a corner out of sight.
-    const eye = { x: danger.x, y: ROLE.seeker.eye, z: danger.z };
+    const eye = { x: danger.x, y: (danger.y ?? 0) + ROLE.seeker.eye, z: danger.z };
     for (let i = 0; i < 24; i++) {
-      const p = randomReachable(this.world, this.rnd, me, 16);
-      let score = Math.min(18, dist(p, danger)) * 0.3 - dist(p, me) * 0.15 + this.rnd() * 3;
-      for (let k = 0; k < 8; k++) score += raycast(this.world, p.x, 0.6, p.z, Math.cos(k * 0.785), 0, Math.sin(k * 0.785), 2.5) ? 1 : 0;
-      if (!lineOfSight(this.world, eye, { x: p.x, y: 0.7, z: p.z })) score += 3;
-      if (!best || score > best.score) best = { spot: -1, x: p.x, z: p.z, score };
+      const p = randomReachable(this.world, this.rnd, me, i < 16 ? 16 : 40, { storey: i < 20 ? storey : undefined });
+      if (!p || this.isThoroughfare(p)) continue;
+      let score = Math.min(18, ears(p, danger)) * 0.3 - ears(p, me) * 0.15 + this.rnd() * 3;
+      for (let k = 0; k < 8; k++) score += raycast(this.world, p.x, p.y + 0.6, p.z, Math.cos(k * 0.785), 0, Math.sin(k * 0.785), 2.5) ? 1 : 0;
+      if (!lineOfSight(this.world, eye, { x: p.x, y: p.y + 0.7, z: p.z })) score += 3;
+      if (!best || score > best.score) best = { spot: -1, x: p.x, y: p.y, z: p.z, score };
     }
-    return best;
+    return best ?? { spot: -1, x: me.x, y: me.y, z: me.z, score: 0 };          // cut off from everything: here, then
+  }
+
+  /** Doorways and stairs have walls close by on both sides, but they are the last place to hide in, and nobody could shut the door. */
+  isThoroughfare(p) {
+    return this.level.struct[cellOf(p.x, p.y, p.z)] === STRUCT.STAIR
+      || getOpenings(this.level).some(o => o.door >= 0 && Math.abs(o.y - p.y) < 1.5 && breakDistance(o, p.x, p.z) < 0.6);
   }
 
   /** Now and then, the timid more often: board up a way into the room to hide in. One always stays open. */
   pickChore() {
     const { plan, me } = this, hiding = this.phase === PHASE.HIDING, at = plan.spot >= 0 ? this.level.spots[plan.spot].exit : plan;
     if (!(me.planks > 0) || (hiding ? this.view.phaseEnd - this.t < 9000 : this.threat) || this.rnd() > (hiding ? 0.65 : 0.4) - 0.3 * this.nerve) return null;
-    const room = this.roomAt(at.x, at.z);
+    const room = roomAt(this.level, at.x, at.y, at.z);
     if (room < 0) return null;
     const ways = [];
     for (const o of getOpenings(this.level)) for (const side of [-1, 1]) {
-      const p = k => (o.axis === 'x' ? { x: o.x, z: o.z + side * k } : { x: o.x + side * k, z: o.z }), inside = p(0.5);
-      if (!this.world.boards[o.index] && holdsBoards(o, this.world.damage) && this.roomAt(inside.x, inside.z) === room) ways.push({ op: o.index, door: o.door, ...p(0.8), until: this.t + 9000, tries: 0 });
+      const p = k => (o.axis === 'x' ? { x: o.x, y: o.y, z: o.z + side * k } : { x: o.x + side * k, y: o.y, z: o.z }), inside = p(0.5);
+      if (!this.world.boards[o.index] && holdsBoards(o, this.world.ruin) && roomAt(this.level, inside.x, inside.y, inside.z) === room) ways.push({ op: o.index, door: o.door, ...p(0.8), until: this.t + 9000, tries: 0 });
     }
     if (ways.length < 2) return null;
     // Mostly doors: Sahur does not fit through a window, but a hider does.
     const windows = this.rnd() < 0.25, some = ways.filter(w => (w.door < 0) === windows), list = some.length ? some : ways;
     return list[Math.floor(this.rnd() * list.length)];
   }
-  roomAt(x, z) { return this.level.roomId[Math.floor(x / CELL) + Math.floor(z / CELL) * this.level.size]; }
 
   doChore() {
     const c = this.chore, me = this.actor;
     const done = this.world.boards[c.op] || this.t > c.until || c.tries > 3;
     if (done) { this.chore = null; return; }
-    if (!this.goTo(c, { sprint: this.phase === PHASE.HIDING && dist(me, c) > 2, windows: true, within: 0.35 })) return;
+    if (!this.goTo(c, { sprint: this.phase === PHASE.HIDING && dist(me, c) > 2, windows: true, drops: this.phase === PHASE.HIDING, within: 0.35 })) return;
     if (dist(me, c) > 0.6) { this.chore = null; return; }
     const o = getOpenings(this.level)[c.op];
     this.gaze = { yaw: yawTo(me, o) };
@@ -520,7 +631,7 @@ export class BotBrain {
     const spot = this.level.spots[this.plan.spot], me = this.actor;
     if (!this.isUsable(spot)) { this.plan = null; return; }
     const hurry = this.plan.hurry || this.phase === PHASE.HIDING;
-    const there = this.goTo(spot.exit, { sprint: hurry && me.stamina > 0.1 && dist(me, spot.exit) > 2, windows: true, within: 0.45 });
+    const there = this.goTo(spot.exit, { sprint: hurry && me.stamina > 0.1 && dist(me, spot.exit) > 2, windows: true, drops: this.phase === PHASE.HIDING, within: 0.45 });
     if (dist(me, spot.exit) < 1.2) this.gaze = { yaw: yawTo(me, spot) };
     if (!there || this.t < this.me.noSpotUntil) return;
     if (this.threat && this.t - this.threat.seenT < 500) { this.startFleeing(); return; }     // not while he is watching
@@ -542,13 +653,14 @@ export class BotBrain {
   lurk() {
     const p = this.plan, me = this.actor;
     const wary = this.threat && this.t - this.threat.t < 4000 && this.threat.d < 12;
-    if (!this.goTo(p, { sprint: this.phase === PHASE.HIDING && dist(me, p) > 3, crouch: wary, windows: true, within: 0.4 })) return;
+    if (!this.goTo(p, { sprint: this.phase === PHASE.HIDING && dist(me, p) > 3, crouch: wary, windows: true, drops: this.phase === PHASE.HIDING, within: 0.4 })) return;
     this.crouching = true;
     if (!p.until) {
+      Object.assign(p, { x: me.x, y: me.y, z: me.z });                 // no way there (any more)? Then here
       p.until = this.t + this.between(14000, 34000);
       let open = 0;
       for (let k = 0; k < 8; k++) {                                  // face the most open direction
-        const yaw = k * 0.785, [x, z] = fwd(yaw), d = raycast(this.world, me.x, 0.6, me.z, x, 0, z, 12)?.dist ?? 12;
+        const yaw = k * 0.785, [x, z] = fwd(yaw), d = raycast(this.world, me.x, me.y + 0.6, me.z, x, 0, z, 12)?.dist ?? 12;
         if (d > open) { open = d; p.yaw = yaw; }
       }
     }
@@ -562,7 +674,7 @@ export class BotBrain {
     if (this.heardCall !== call.at) {
       this.heardCall = call.at;
       this.answerAt = 0;
-      if (dist(this.actor, call) > CALL.radius + 0.5) return;
+      if (ears(this.actor, call) > CALL.radius + 0.5) return;
       const third = call.at + (CALL.beats - 1) * CALL.beatMs + CALL.answerFromMs, r = this.rnd();
       if (r < 0.85) this.answerAt = third + this.between(REACTION_MS, 850);
       else if (r < 0.93) this.answerAt = third - this.between(100, 400);        // too eager
@@ -587,19 +699,30 @@ export class BotBrain {
 
   // ---- moving --------------------------------------------------------------------------------------------------
 
+  /** Searching the house takes a phone up to 100 ms: one bot in every tick. */
+  myTurn() {
+    const last = plans.get(this.world);
+    if (last?.t === this.t) return false;
+    plans.set(this.world, { ...last, t: this.t });
+    return true;
+  }
+
   /** Follow a path to `goal`. True once there, or when there is no way to get there. */
-  goTo(goal, { sprint = false, crouch = false, within = 0.35, drift = 0.4, refresh = 4000, windows, avoid, boards } = {}) {
-    const a = this.actor, airborne = a.y > 0.3 && this.path?.length;   // finish a jump before thinking again
-    if (!airborne && a.grounded && dist(a, goal) <= within) { this.path = null; return true; }
-    if (!airborne && (!this.path || dist(this.goal, goal) > drift || this.t > this.pathUntil)) {
-      this.goal = { x: goal.x, z: goal.z };
-      const way = cost => findPath(this.world, a, goal, { windows, avoid, boards: cost });
+  goTo(goal, { sprint = false, crouch = false, within = 0.35, drift = 0.4, refresh = 4000, windows, drops, avoid, boards } = {}) {
+    if (this.jams.length) { this.jams = this.jams.filter(j => this.t < j.until); if (this.jams.length) avoid = [...avoid ?? [], ...this.jams]; }
+    const a = this.actor, lifted = !a.grounded || a.y - this.floorY() > 0.3, airborne = lifted && this.path?.length;   // finish a jump before thinking again
+    if (!airborne && a.grounded && dist(a, goal) <= within && Math.abs(a.y - (goal.y ?? a.y)) < 1.3) { this.path = null; return true; }
+    if (!airborne && this.noWay && this.t < this.noWay.until && dist(this.noWay, goal) < drift && level3(this.noWay, goal)) return true;       // a search that fails looks at the whole house
+    if (!airborne && (!this.path || dist(this.goal, goal) > drift || Math.abs(this.goal.y - (goal.y ?? 0)) > 1 || this.t > this.pathUntil)) {
+      if (a.role === 'hider' && !this.myTurn()) { this.move = null; return false; }
+      this.goal = { x: goal.x, y: goal.y ?? 0, z: goal.z };
+      const way = cost => findPath(this.world, a, goal, { windows, drops, avoid, boards: cost });
       this.path = a.role === 'seeker' ? way(SMASH) : way(boards) ?? (this.world.boards.some(Boolean) ? way(PRY) : null);      // walled in
       this.pathUntil = this.t + refresh;
       this.last = { x: a.x, z: a.z };
       if (!this.path) {                                                // e.g. standing on furniture: walk off it first
         this.noPathT ||= this.t;
-        if (a.y < 0.3 || this.t - this.noPathT > 1500) { this.noPathT = 0; return true; }
+        if (!lifted || this.t - this.noPathT > 1500) { this.noPathT = 0; this.noWay = { ...this.goal, until: this.t + 1000 }; return true; }
         this.move = { x: goal.x, z: goal.z, sprint, crouch };
         return false;
       }
@@ -609,13 +732,16 @@ export class BotBrain {
     while (this.path.length) {
       const w = this.path[0], d = dist(a, w), final = this.path.length === 1;
       const passed = d < (w.vault ? 2 : 0.7) && (a.x - w.x) * (w.x - this.last.x) + (a.z - w.z) * (w.z - this.last.z) > 0;
-      if (d > (final ? within : reach) && !passed) break;
+      if ((d > (final ? within : reach) && !passed) || (w.drop && a.y > w.y + 1.2)) break;
       this.last = this.path.shift();
     }
     if (!this.path.length) { this.path = null; return true; }
     this.move = { ...this.path[0], next: this.path[1], sprint, crouch };
     return false;
   }
+
+  /** The floor or tread under my feet, furniture not counted. */
+  floorY() { const a = this.actor; return floorUnder(this.world, a.x, a.y, a.z, ROLE[a.role].radius, s => s.kind === 'slab' || s.kind === 'stair'); }
 
   /** Head straight for a point in plain view. */
   steer(p, { sprint = false } = {}) {
@@ -638,7 +764,7 @@ export class BotBrain {
         heading += this.dodge.turn;
         input.jump = !a.jumpHeld;
         if (this.t > this.dodge.until) this.dodge = null;
-      } else if (m.vault && d < 2.2 && d > 0.8 && a.y < 0.5) input.jump = !a.jumpHeld;
+      } else if (((m.vault && d < 2.2 && d > 0.8) || (m.hop && d < 1.5 && d > 0.3)) && a.grounded && a.y - this.floorY() < 0.5) input.jump = !a.jumpHeld;
       // Look where the path leads, early enough to take corners smoothly.
       const ahead = m.next && d < 1 ? { x: m.x + (m.next.x - m.x) * (1 - d) * 0.5, z: m.z + (m.next.z - m.z) * (1 - d) * 0.5 } : m;
       this.gaze ??= { yaw: dist(a, ahead) > 0.3 ? yawTo(a, ahead) : a.yaw };
@@ -672,7 +798,7 @@ export class BotBrain {
     const a = this.actor;
     for (const { door, index } of getOpenings(this.level)) {
       const d = this.level.doors[door];
-      if (!d || this.world.doors[door] || this.world.boards[index] || dist(a, d) > DOOR.reach - 0.2) continue;
+      if (!d || this.world.doors[door] || this.world.boards[index] || !within3(a, d, DOOR.reach - 0.2)) continue;
       if (!crosses(d.box, a, m) && !(m.next && crosses(d.box, m, m.next))) continue;
       this.actions.push(['door', d.id]);
       this.doorT = this.t + DOOR.toggleCooldownMs + 100;
@@ -682,22 +808,26 @@ export class BotBrain {
   /** Boards across the next few steps: Sahur stops and smacks them, a hider pulls them off. True while at it. */
   clearBoards(m) {
     const a = this.actor, { boards } = this.world;
-    const o = getOpenings(this.level).find(o => boards[o.index] && breakDistance(o, a.x, a.z) < 1 && crosses(o.box, a, m));
+    const o = getOpenings(this.level).find(o => boards[o.index] && level3(o, a) && breakDistance(o, a.x, a.z) < 1 && crosses(o.box, a, m));
     if (!o) return false;
     this.gaze = { yaw: yawTo(a, o) };
     if (a.role === 'hider') {
       if (this.t >= this.boardT) { this.actions.push(['board', o.index]); this.boardT = this.t + 500; }
-    } else if (this.me.swingReadyAt <= this.t && Math.abs(angDiff(this.gaze.yaw, a.yaw)) < 0.4) this.actions.push(['swing', this.gaze.yaw, this.t]);
+    } else if (this.me.swingReadyAt <= this.t && Math.abs(angDiff(this.gaze.yaw, a.yaw)) < 0.4) this.actions.push(['swing', this.gaze.yaw, 0, this.t]);
     return true;
   }
 
   /** No headway for a while: sidestep with a hop, then plan again. */
   watchProgress() {
-    const a = this.actor;
+    const a = this.actor, m = this.move;
     if (!this.anchor || dist(a, this.anchor) > STUCK_DIST) { this.anchor = { x: a.x, z: a.z, t: this.t }; return; }
     if (this.t - this.anchor.t < STUCK_MS) return;
     this.stuckCount++;
     this.anchor = this.path = null;
+    const again = this.trouble.filter(p => dist(p, m) < 1.2 && this.t - p.t < 90000).length;      // the same place as before
+    this.trouble = [...this.trouble.slice(-7), { x: m.x, z: m.z, t: this.t }];
+    this.jams = [...this.jams.slice(-4), { x: m.x, y: a.y, z: m.z, r: 0.7 + 0.3 * again, cost: 12, until: this.t + 15000 * (1 + 2 * again) }];       // rubble that only looks passable: rather another way
+    if (a.role === 'seeker' && !again) this.smash = { x: m.x, z: m.z, until: this.t + 3000 };
     this.dodge = { until: this.t + this.between(350, 700), turn: (this.stuckCount % 2 ? 1 : -1) * this.between(1, 2.4) };
   }
 }
