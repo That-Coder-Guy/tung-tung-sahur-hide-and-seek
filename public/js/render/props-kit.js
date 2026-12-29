@@ -1,7 +1,7 @@
 // Small things that several models share, and how a room is furnished.
 import { rng, PROPS, STRUCT } from '../shared/constants.js';
 import { LAYER as L } from './world-textures.js';
-import { rgb } from './world-geo.js';
+import { rgb, STRIDE } from './world-geo.js';
 import { LOUD, WHITE, INK, CHROME, FURNISH, METAL, PAPER, KID_CLOTH, KID_WOOD } from './world-look.js';
 import { kidRooms } from './storeys.js';
 
@@ -43,10 +43,10 @@ export function handle(g, x, y, z, len, color, up = false, r = 0.008) {
 }
 /** Tapered leg of a chair, table or sofa; (dx, dz) = how far its foot stands out. */
 export function leg(g, x, z, h, r, color, dx = 0, dz = 0, layer = L.GRAIN) { g.paint(color, layer); g.tube([[x + dx, 0, z + dz], [x, h, z]], [r * 0.62, r], g.simple ? 4 : 7); }
-/** Soft cushion: a stuffed box. (x, z) = centre, y = bottom. */
-export function cushion(g, x, y, z, w, h, d, r = 0.06, layer = L.FABRIC, color = null) {
+/** Soft cushion: a stuffed box. (x, z) = centre, y = bottom; under = its underside shows, too. */
+export function cushion(g, x, y, z, w, h, d, r = 0.06, layer = L.FABRIC, color = null, under = false) {
   if (color) g.paint(color, layer); const e = Math.min(r * 0.55, h * 0.3), k = Math.min(r * 0.9, w * 0.2, d * 0.3);
-  g.loft(x, y, z, [[0, w - k, d - k, r * 0.7], [e, w, d, r], [h - e, w, d, r], [h, w - k, d - k, r * 0.7]], { capStart: false, capEnd: true });
+  g.loft(x, y, z, [[0, w - k, d - k, r * 0.7], [e, w, d, r], [h - e, w, d, r], [h, w - k, d - k, r * 0.7]], { capStart: under, capEnd: true });
 }
 const SIDE = [[0, 1], [1, 0], [0, -1], [-1, 0]];       // from a prop to the wall behind it, per rot
 /** Is there nothing but wall all along the back of a prop? */
@@ -72,9 +72,28 @@ export function around(level, p) {
   }
   return out;
 }
+/** A stuffed bag around the origin: w wide, h high, t thick, its thin side along z. Full in the middle, flat at the seam, the corners stand out a little. */
+export function stuffed(g, w, h, t) {
+  const at = g.simple ? [-1, -0.62, 0.62, 1] : [-1, -0.72, 0, 0.72, 1], n = at.length, e = 1e-3;
+  const P = (u, v, s) => [u * w / 2 * (1 - 0.07 * (1 - v * v) - 0.05 * (u * v) ** 4), v * h / 2 * (1 - 0.07 * (1 - u * u) - 0.05 * (u * v) ** 4), s * t / 2 * ((1 - u * u) * (1 - v * v)) ** 0.55], c = g.c;
+  for (const s of [-1, 1]) {
+    const ids = [];
+    for (const v of at) for (const u of at) {                 // at the seam the slope is that of a point a little further in
+      const a = u * 0.9, b = v * 0.9, p = P(a - e, b, s), q = P(a + e, b, s), r = P(a, b - e, s), o = P(a, b + e, s), [x1, y1, z1] = q.map((c, i) => c - p[i]), [x2, y2, z2] = o.map((c, i) => c - r[i]);
+      g.c = DEEP(c, 0.78 + 0.24 * ((1 - u ** 4) * (1 - v ** 4)) ** 0.5); ids.push(g.vert(...P(u, v, s), (y1 * z2 - z1 * y2) * s, (z1 * x2 - x1 * z2) * s, (x1 * y2 - y1 * x2) * s, u * w / 2, v * h / 2));
+    }
+    for (let j = 0; j + 1 < n; j++) for (let i = 0; i + 1 < n; i++) {
+      const a = ids[j * n + i], b = a + 1, c = a + n + 1, d = a + n; if (s > 0) { g.tri(a, b, c); g.tri(a, c, d); } else { g.tri(a, c, b); g.tri(a, d, c); }
+    }
+  }
+  g.c = c;
+}
 /** Square scatter cushion that leans back; (x, y, z) = its middle, rx = how far. */
-export function pillow(g, x, y, z, rx, rz, size, color, layer = L.FABRIC) {
-  g.at(x, y, z, { rx, rz }, () => { g.paint(color, layer); const h = size / 2, f = (d, k) => [[-h, -h], [-h * 0.05, -h * 0.9], [h, -h], [h * 0.9, 0], [h, h], [0, h * 0.9], [-h, h], [-h * 0.9, 0]].map(([u, v]) => [u * k, v * k, d]); g.skin([f(0.062, 0.45), f(0.05, 0.75), f(0, 1), f(-0.05, 0.75), f(-0.062, 0.45)], { capStart: true, capEnd: true, flip: true }); });
+export function pillow(g, x, y, z, rx, rz, size, color, layer = L.FABRIC) { g.at(x, y, z, { rx, rz }, () => { g.paint(color, layer); stuffed(g, size, size, 0.15); }); }
+/** Cloth laid over something along z: path = [[x, y], ...] from one hem to the other, depth = how wide the cloth is, z = its middle. */
+export function drape(g, path, z, depth, color, layer = L.FABRIC) {
+  const n = g.simple ? 2 : 5; g.paint(color, layer);
+  g.thin(() => g.skin(path.map(([x, y], j) => { const hem = j === 0 || j === path.length - 1; return Array.from({ length: n + 1 }, (_, i) => { const f = g.simple ? 0 : Math.sin(i * 2.4 + j * 0.5); return [x + f * 0.005, y + (hem ? f * 0.012 : 0), z + (i / n - 0.5) * depth * (hem ? 1.05 : 1)]; }); }), { closed: false }));
 }
 /** Books side by side from x0 to x1 (standing on y, backs at the front, z = middle); every few of them a gap or one that leans. */
 export function books(g, x0, x1, y, z, tall, depth, rnd, colors) {
@@ -101,10 +120,17 @@ export function photo(g, x, y, z, w, h, frame, ry = 0) {
 export function mug(g, x, y, z, color, ry = 0.5) { g.at(x, y, z, { ry }, () => { g.paint(color); g.lathe(0, 0, 0, [[0.036, 0], [0.04, 0.09], [0.034, 0.09], [0.032, 0.07]], 8, { capEnd: true }); if (!g.simple) g.tube([[0.038, 0.07, 0], [0.066, 0.062, 0], [0.062, 0.03, 0], [0.037, 0.022, 0]], 0.006, 4); }); }
 /** Folded towels or blankets, a pile of n. */
 export function folded(g, x, y, z, w, h, d, n, colors) { for (let i = 0; i < n; i++) { g.paint(colors[i % colors.length], L.FABRIC); g.box(x, y, z, w * (1 - (i % 2) * 0.05), h * 0.94, d, 0.018); y += h; } return y; }
+/** Cloth shade that glows: brightest where the bulb is, with a hem below and above. Seen against a wall it is all outline, so it is rounder than other things. */
+export function lampshade(glow, x, y, z, r0, r1, h) {
+  const rings = glow.simple ? [[0, 0.85], [0.4, 1], [1, 0.68]] : [[0, 0.6], [0.07, 0.6], [0.07, 0.88], [0.4, 1], [0.93, 0.72], [0.93, 0.5], [1, 0.5]], from = glow.n; glow.paint([1.0, 0.72, 0.42]);
+  glow.thin(() => glow.lathe(x, y, z, rings.map(([t]) => [r0 + (r1 - r0) * t, h * t]), glow.simple ? 20 : 16, { capEnd: true }));
+  const cols = (glow.n - from + 1) / (rings.length + 1);      // the lid on top has one point less than a ring
+  for (let i = from; i < glow.n; i++) { const k = rings[Math.min(rings.length - 1, Math.floor((i - from) / cols))][1]; for (let c = 0; c < 3; c++) glow.v[i * STRIDE + 6 + c] *= k ** (0.7 + c * 0.3); }
+}
 /** Table lamp: turned foot and cloth shade that glows. */
 export function tableLamp(g, glow, halo, x, y, z, foot, s = 1) {
   g.paint(foot); g.lathe(x, y, z, [[0.07 * s, 0], [0.07 * s, 0.012 * s], [0.03 * s, 0.03 * s], [0.055 * s, 0.11 * s], [0.05 * s, 0.16 * s], [0.012 * s, 0.22 * s], [0.012 * s, 0.27 * s]], 10);
-  glow.paint([1.0, 0.72, 0.42]); glow.thin(() => glow.lathe(x, y + 0.25 * s, z, [[0.135 * s, 0], [0.085 * s, 0.19 * s]], 12, { capEnd: true }));
+  lampshade(glow, x, y + 0.25 * s, z, 0.135 * s, 0.085 * s, 0.19 * s);
   halo?.(x, y + 0.34 * s, z, 0.8 * s, [0.2, 0.13, 0.065]);
 }
 
@@ -140,6 +166,11 @@ export function hang(g, x, y, z, w, drop, back, color, lean = 0, layer = L.FABRI
 }
 const TEE = [[0, 0.22], [-0.12, 0.26], [-0.33, 0.13], [-0.27, 0.0], [-0.16, 0.08], [-0.17, -0.25], [0.17, -0.25], [0.16, 0.08], [0.27, 0.0], [0.33, 0.13], [0.12, 0.26]];          // both begin where all of it can be seen from
 const PANTS = [[0.0, 0.02], [0.09, -0.35], [0.23, -0.31], [0.15, 0.3], [-0.15, 0.3], [-0.21, -0.34], [-0.07, -0.36]];
+/** A shirt or a coat on a hanger, seen edge on: (x, y, z) = under its hook, h = how long. */
+export function hung(g, x, y, z, h, w, color) {
+  g.paint(color, L.FABRIC); g.loft(x, y - h, z, g.simple ? [[0, 0.09, w, 0.035], [h - 0.1, 0.085, w * 0.96, 0.035], [h, 0.03, w * 0.24, 0.012]] : [[0, 0.095, w, 0.035], [h * 0.55, 0.07, w * 0.88, 0.03], [h - 0.11, 0.09, w * 0.98, 0.04], [h - 0.045, 0.07, w * 0.62, 0.03], [h, 0.035, w * 0.22, 0.014]], { capEnd: true });
+  if (!g.simple) { g.paint(METAL.steel); g.box(x, y - 0.005, z, 0.008, 0.075, 0.012, 0, 'tb'); }
+}
 /** A shirt or trousers dropped on the floor, around the origin. */
 export function garment(g, color, { size = 1, pants = false, layer = L.FABRIC, r = 0.5 } = {}) {
   const shape = pants ? PANTS : TEE, ring = (k, y, bump) => shape.map(([x, z], i) => [x * k * size + bump * Math.sin(i * 2.3 + r * 9) * 0.014, y + bump * 0.009 * Math.sin(i * 3.1 + r * 5), z * k * size + bump * Math.cos(i * 1.7 + r * 7) * 0.014]);
@@ -148,7 +179,7 @@ export function garment(g, color, { size = 1, pants = false, layer = L.FABRIC, r
 /** One sock. */
 export function sock(g, color, stripe = null) { g.paint(color, L.FABRIC); g.tube([[0, 0.045, 0.1], [0, 0.045, 0.0], [0.02, 0.043, -0.03], [0.09, 0.04, -0.045]], [0.032, 0.03, 0.034, 0.024], 5); if (stripe) { g.paint(stripe, L.FABRIC); g.tube([[0, 0.046, 0.11], [0, 0.046, 0.08]], [0.036, 0.036], 5); } }
 /** A sheet of paper that lies on the floor. */
-export const sheet = (g, color = PAPER, w = 0.21, d = 0.28) => { g.paint(color); g.quad([-w / 2, 0.026, -d / 2], [-w / 2, 0.034, d / 2], [w / 2, 0.026, d / 2], [w / 2, 0.04, -d / 2]); if (!g.simple) { g.paint('#a8b4c4'); for (let i = 0; i < 4; i++) g.quad([-w * 0.36, 0.036, -d * 0.3 + i * 0.05], [-w * 0.36, 0.037, -d * 0.3 + i * 0.05 + 0.012], [w * (0.36 - (i & 1) * 0.2), 0.041, -d * 0.3 + i * 0.05 + 0.012], [w * (0.36 - (i & 1) * 0.2), 0.041, -d * 0.3 + i * 0.05]); } };
+export const sheet = (g, color = PAPER, w = 0.21, d = 0.28) => { g.paint(color); g.quad([-w / 2, 0.026, -d / 2], [-w / 2, 0.034, d / 2], [w / 2, 0.026, d / 2], [w / 2, 0.04, -d / 2]); if (!g.simple) { g.paint('#a8b4c4'); for (let i = 0; i < 4; i++) g.quad([-w * 0.36, 0.036, -d * 0.3 + i * d * 0.18], [-w * 0.36, 0.037, -d * 0.3 + i * d * 0.18 + 0.012], [w * (0.36 - (i & 1) * 0.2), 0.041, -d * 0.3 + i * d * 0.18 + 0.012], [w * (0.36 - (i & 1) * 0.2), 0.041, -d * 0.3 + i * d * 0.18]); } };
 /** An open book, face up. */
 export function openBook(g, color, s = 1) { for (const k of [-1, 1]) g.at(0, 0.024, 0, { rz: k * 0.12 }, () => { g.paint(color); g.box(k * 0.09 * s, 0, 0, 0.18 * s, 0.012, 0.25 * s, 0, 'b'); g.paint(PAPER); g.box(k * 0.085 * s, 0.012, 0, 0.165 * s, 0.022, 0.23 * s, 0, 'b'); }); }
 /** Bottle or jar with a cap. */

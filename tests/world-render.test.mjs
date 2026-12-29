@@ -17,6 +17,7 @@ import { planLamps } from '../public/js/render/world-lamps.js';
 import { createTags } from '../public/js/render/world-tags.js';
 import { PROPS, BOARD, WORLD, STOREY_H, WALL_H } from '../public/js/shared/constants.js';
 import { createHider, KIDS, TAUNT_MS } from '../public/js/render/kids.js';
+import { kit } from '../public/js/render/clay.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
 const meshes = w => { const out = []; w.group.traverseVisible(o => { if (o.isMesh) out.push(o); }); return out; };
@@ -278,7 +279,7 @@ test('dispose releases every geometry, material and texture', () => {
 
 // ---- the kids ----------------------------------------------------------------------------------
 
-const kidMesh = kid => { let mesh; kid.group.traverse(o => { if (o.isMesh) mesh = o; }); return mesh; };
+const kidMesh = kid => { let mesh; kid.group.traverse(o => { if (o.isMesh && o.name !== 'depth') mesh = o; }); return mesh; };
 /** Runs a kid for `ms` with pose(t) and returns its corners as the shader places them: [[x, y, z, bone], ...]; from = seen from this bone. */
 function posed(kid, pose, ms, from) {
   const mesh = kidMesh(kid), shader = { uniforms: {}, vertexShader: '' }, { position, aBone } = mesh.geometry.attributes, v = new THREE.Vector3(), m = new THREE.Matrix4();
@@ -292,9 +293,9 @@ const top = corners => corners.reduce((s, c) => Math.max(s, c[1]), -9);
 
 test('ten different kids, each one mesh inside the triangle budget', () => {
   assert.equal(KIDS.length, 10);
-  for (const [lightGrid, all, one] of [[null, 5220, 5900], [{ lean: m => m }, 4070, 4750]]) {
+  for (const [lightGrid, all, one] of [[null, 6600, 7500], [{ lean: m => m }, 4540, 5200]]) {
     const counts = KIDS.map((_, color) => {
-      const kid = createHider(THREE, { color, name: '', lightGrid }), mesh = kidMesh(kid), n = triangles(mesh);
+      const kid = createHider(THREE, { color, name: '', lightGrid }), mesh = kidMesh(kid); mesh.onBeforeRender(); const n = triangles(mesh);
       let drawn = 0; kid.group.traverse(o => { if ((o.isMesh || o.isSprite) && o.visible) drawn++; });
       assert.ok(finite(mesh) && n < one && drawn === 1, `kid ${color}: ${n} triangles, ${drawn} meshes`);
       kid.dispose(); return n;
@@ -308,16 +309,27 @@ test('from far away a kid has the same bones, size and eyes with a quarter of th
   KIDS.forEach((_, color) => {
     const kid = createHider(THREE, { color, name: '', lightGrid: null }), size = () => { const all = posed(kid, () => ({}), 100); return { top: top(all), bones: new Set(all.map(c => c[3])) }; }, near = size();
     kid.setFar(true);
-    const mesh = kidMesh(kid), n = triangles(mesh), far = size();
+    const mesh = kidMesh(kid), far = size(); mesh.onBeforeRender(); const n = triangles(mesh);
     assert.ok(kid.far && finite(mesh) && n <= 1300, `kid ${color}: ${n} triangles`);
     assert.ok(Math.abs(far.top - near.top) < 0.04, `kid ${color}: ${far.top} high instead of ${near.top}`);
     assert.deepEqual([...near.bones].filter(b => !far.bones.has(b) && b < 26), [], `kid ${color} lost parts`);
     const N = mesh.geometry.attributes.normal; let flat = 0;
     for (let i = 0; i < N.count; i++) if (!(Math.hypot(N.getX(i), N.getY(i), N.getZ(i)) > 0.9)) flat++;
     assert.equal(flat, 0, `kid ${color}: ${flat} corners without a normal`);
-    kid.setFar(false); assert.ok(triangles(kidMesh(kid)) > 3 * n);
+    kid.setFar(false); mesh.onBeforeRender(); assert.ok(triangles(mesh) > 3 * n);
     kid.dispose();
   });
+});
+
+test('one looks through a see-through kid, not into it: its depth goes first, near and far, and is gone when it is solid again', () => {
+  const kid = createHider(THREE, { color: 0, name: '', lightGrid: null }), mesh = kidMesh(kid), show = alpha => { posed(kid, () => ({ alpha }), 30); return mesh.children.filter(o => o.isMesh); };
+  assert.equal(show(1).length, 0);
+  for (const far of [false, true]) {
+    kid.setFar(far); const [first, ...more] = show(0.5);
+    assert.ok(first && !more.length && first.geometry === mesh.geometry && first.renderOrder < mesh.renderOrder && mesh.material.transparent && mesh.material.opacity === 0.5);
+    assert.ok(first.material.depthWrite && !first.material.colorWrite && first.material.transparent, 'transparent, or it would be drawn before the room behind it');
+  }
+  assert.equal(show(1).length, 0); assert.ok(!mesh.material.transparent && mesh.renderOrder === 0); kid.dispose();
 });
 
 test('kids keep their size, and the tail of the nightcap hangs behind or on the left', () => {
@@ -331,6 +343,49 @@ test('kids keep their size, and the tail of the nightcap hangs behind or on the 
     assert.ok(top(down) < 0.95, `kid ${color} crouches ${top(down).toFixed(3)} high`);
     kid.dispose();
   }
+});
+
+test('what is seldom seen of a kid is drawn only when it is there', () => {
+  const kid = createHider(THREE, { color: 4, name: '', lightGrid: null }), mesh = kidMesh(kid), seldom = new Set([9, 26, 27, 28, 29, CROWN + 2]);
+  const drawn = pose => { posed(kid, pose, 200); mesh.onBeforeRender(); const { index: { array }, attributes: { aBone } } = mesh.geometry, n = Math.min(array.length, mesh.geometry.drawRange.count); return { n, whole: n === array.length, bones: new Set(Array.from(array.subarray(0, n), i => aBone.getX(i))), left: new Set(Array.from(array.subarray(n), i => aBone.getX(i))) }; };
+  const calm = drawn(() => ({})), held = Object.entries({ stun: () => ({ stun: true }), board: t => ({ board: t }), blast: t => ({ tumble: t / 1000 }), caught: t => ({ caughtT: t }), ghost: () => ({ ghost: true }) });
+  assert.ok(!calm.whole && [...calm.left].every(b => !calm.bones.has(b)), 'a part is cut in two');
+  assert.equal(calm.left.size, seldom.size);
+  for (const [name, pose] of held) assert.ok(drawn(pose).whole, name);
+  kid.dispose();
+});
+
+test('no pose close to the floor puts a gown, a toy or a hand through it', () => {
+  const shot = held => t => ({ held, shot: held, kick: t < 200 ? -1 : Math.min(0.5, (t - 200) / 600) });
+  for (const [name, pose] of Object.entries({ crouch: () => ({ crouch: true }), 'sits after the shotgun': shot(2), 'sits after a blast': t => ({ tumble: Math.min(0.75, t / 1000) }), 'puts a trap down': shot(6) })) for (let color = 0; color < 10; color++) {
+    const kid = createHider(THREE, { color, name: '', lightGrid: null }), low = posed(kid, pose, 900).filter(c => c[3] < 26).reduce((a, b) => (b[1] < a[1] ? b : a));
+    assert.ok(low[1] > -0.03, `kid ${color} ${name}: part ${low[3]} at ${low[1].toFixed(3)}`);
+    kid.dispose();
+  }
+});
+
+test('a kid that is knocked down sits on the floor and is up again in time', () => {
+  for (let color = 0; color < 10; color++) {
+    const kid = createHider(THREE, { color, name: '', lightGrid: null }), ms = 1500, fall = t => ({ stun: t < ms, stunLeft: ms - t }), stand = top(posed(kid, () => ({}), 500).filter(c => c[3] === CROWN));
+    for (const at of [500, 1100]) {
+      const all = posed(kid, () => fall(at), 600).filter(c => c[3] < 26), feet = all.filter(c => FEET.includes(c[3])), low = Math.min(...all.map(c => c[1])), crown = top(all.filter(c => c[3] === CROWN));
+      assert.ok(crown < stand - 0.12, `kid ${color}: cap ${crown.toFixed(2)} high instead of ${stand.toFixed(2)}`);
+      assert.ok(low > -0.035 && low < 0.05, `kid ${color}: lowest corner at ${low.toFixed(3)}`);
+      assert.ok(feet.every(c => c[2] < -0.1 && c[1] < 0.3), `kid ${color}: feet not in front`);
+    }
+    const up = top(posed(kid, t => fall(1200 + t), 300).filter(c => c[3] === CROWN));
+    assert.ok(up > stand - 0.1, `kid ${color}: still ${up.toFixed(2)} high when it may run`);
+    kid.dispose();
+  }
+});
+
+test('what kids are made of faces outwards, also a tube that bends and a cuff that turns back', () => {
+  const k = kit(THREE, 1), up = { up: [0, 0, 1] }, a = new THREE.Vector3(), b = a.clone(), c = a.clone();
+  const volume = g => { const P = g.attributes.position, I = g.index?.array ?? Array.from({ length: P.count }, (_, i) => i); let v = 0; for (let i = 0; i < I.length; i += 3) v += a.fromBufferAttribute(P, I[i]).dot(b.fromBufferAttribute(P, I[i + 1]).cross(c.fromBufferAttribute(P, I[i + 2]))) / 6; return v; };
+  const shapes = { ball: k.ball(), torus: k.torus(1, 0.2), down: k.sweep([[0, 1, 0], [0, 0, 0], [0, -1, 0]], 0.2, up), across: k.sweep([[0, 0, 0], [0.5, 0.2, 0], [1, 0, 0]], 0.2, up), tube: k.cloth([[0, 0, 0, 0.01], [0, 0.02, 0, 0.2], [0, 1, 0, 0.2], [0, 1.02, 0, 0.01]]).g };
+  for (const [name, g] of Object.entries(shapes)) assert.ok(volume(g) > 0, `${name} is inside out`);
+  const sides = 12, sleeve = k.cloth([[0, 0, 0, 0.2], [0, 1, 0, 0.2], [0, 1.1, 0, 0.3], [0, 1.2, 0, 0.3], [0, 1.15, 0, 0.1], [0, 1.0, 0, 0.05]], { sides, sub: 1 }).g.attributes.position;
+  for (let i = sides; i < sleeve.count; i++) assert.ok(sleeve.getX(i) * sleeve.getX(i % sides) + sleeve.getZ(i) * sleeve.getZ(i % sides) > 0, `ring ${Math.floor(i / sides)} is turned over`);
 });
 
 test('kids hold together in every pose', () => {
@@ -369,4 +424,17 @@ test('an open door between the camera and the player is not drawn, and comes bac
     hid += less > 0;
   }
   assert.ok(hid === tried, `${hid} of ${tried}`); w.dispose();
+});
+
+test('a frame that belongs to a room and to the outdoors is drawn once, and nothing gets lost by it', () => {
+  const level = generateLevel(6), w = buildWorld(THREE, level, 'low'), ruin = new Ruin(level); w.setRuin(ruin, ruin.sync([])); let saved = 0; const tri = k => k.split(' ').map(v => new THREE.Vector3(...v.split(',').map(Number)));
+  const check = stage => { for (const r of level.rooms) for (const [dx, dz] of [[1, 0], [-1, 0.2], [0.1, 1], [0, -1]]) {
+    const cam = new THREE.PerspectiveCamera(66, 2, 0.05, 200); cam.position.set(r.x, r.storey * STOREY_H + 1.5, r.z); cam.lookAt(r.x + dx, r.storey * STOREY_H + 1.4, r.z + dz); w.update(0.02, 0, { camera: cam, focus: cam.position });
+    const covered = k => { const p = tri(k).reduce((s, v) => s.addScaledVector(v, 1 / 3), new THREE.Vector3()); return [...outside].some(o => { const t = new THREE.Triangle(...tri(o)); return t.getArea() > 1e-7 && Math.abs(t.getPlane(new THREE.Plane()).distanceToPoint(p)) < 2e-3 && t.containsPoint(p); }); };          // it has been cut up
+    const outside = new Set(), rooms = [], P = [0, 1, 2], key = (m, t) => P.map(k => { const i = m.geometry.index.array[t + k], a = m.geometry.attributes.position; return [a.getX(i), a.getY(i), a.getZ(i)].map(v => v.toFixed(3)).join(); }).join(' ');
+    for (const m of meshes(w)) if (m.name === 'garden') for (let t = 0; t < m.geometry.drawRange.count; t += 3) outside.add(key(m, t)); else if (m.name.startsWith('room ')) rooms.push(m);
+    for (const m of rooms) { const { start, count } = m.geometry.drawRange; assert.equal(start % 3, 0); assert.ok(Number.isFinite(count) && count >= 0); saved += start / 3; for (let t = 0; t < start; t += 3) { const k = key(m, t); assert.ok(outside.has(k) || covered(k), `${stage}: ${r.kind} lost a triangle of ${m.name}`); } }
+  } };
+  check('whole'); assert.ok(saved > 2000, `${saved}`);
+  const mid = level.rooms.find(r => r.kind === 'living'); w.setRuin(ruin, ruin.slamTo(slamCode(ruin.pieces, mid.x, mid.z, 0), 9)); for (let i = 0; i < 90; i++) w.update(1 / 30, 0, {}); check('after a slam'); w.dispose();
 });

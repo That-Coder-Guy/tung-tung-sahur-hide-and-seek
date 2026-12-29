@@ -14,6 +14,7 @@ import { KICK_MS, stance, holdable } from './kid-poses.js';
 
 export { KIDS, kidIndex, KICK_MS };
 export const TAUNT_MS = 2000, CAUGHT_GHOST_MS = 1250;
+const RISE_MS = 260;                    // a kid that was knocked down starts to get up this long before it can run again
 
 // order of the parts of a kid; X = its four special ones, CLOUD and ZZZ = what it sleeps on once it is caught
 const BONE = { BODY: 0, HEAD: 1, EYE: 2, PUPIL: 4, LID: 6, MOUTH: 8, CLOUD: 9, X: 10, LIMB: 14, HAND: 22, FOOT: 24, PLANK: 26, MALLET: 27, STARS: 28, ZZZ: 29, CAP: 30, STERN: 31, HAIR: 32, COUNT: 33 };
@@ -34,13 +35,27 @@ function things(k) {
     { g: k.rod(0.015, 0.019, 0.27, 7), at: [0, 0.075, 0], color: '#ffd400' }, { g: k.lathe([[0.001, -0.095], [0.069, -0.088], [0.066, -0.05], [0.05, -0.04], [0.05, 0.04], [0.066, 0.05], [0.069, 0.088], [0.001, 0.095]], 10), at: [0, 0.22, 0], rot: [Math.PI / 2, 0, 0], color: (x, y, z) => (Math.abs(z) > 0.05 ? '#ff2f55' : '#ffd400') },
   ];
   const stars = [0, 1, 2].map(i => ({ g: k.slab(star, 0.02, 0), at: [Math.sin(i / 3 * TAU) * 0.36, 0.05 * (i % 2), Math.cos(i / 3 * TAU) * 0.36], rot: [0, i / 3 * TAU, 0], color: i % 2 ? '#fff3b0' : '#ffd23f', gain: 1.4 }));
-  const cloud = [[0.02, 0.02, 0.42, 0.29], [-0.15, 0, 0.12, 0.27], [0.15, -0.02, 0.03, 0.28], [0, 0, -0.27, 0.28]].map(([x, y, z, r]) => ({ g: k.ball(9, 4), rot: [0, x * 9, 0], scale: [r, r * 0.6, r], at: [x, y, z], color: '#ffffff' }));
+  const puffs = [[0.02, 0.03, 0.43, 0.25], [-0.19, 0, 0.2, 0.24], [0.2, -0.01, 0.16, 0.25], [-0.17, 0.01, -0.13, 0.25], [0.19, 0, -0.17, 0.23], [0, 0.02, -0.38, 0.23], [0, 0.02, 0.02, 0.3]], far = new k.THREE.Vector3();
+  const cloud = [{ g: k.warp(k.ball(20, 9), v => {                                       // one skin over seven puffs: from the middle out to the last of them
+    far.set(v.x * 0.36, v.y * 0.32, v.z * 0.72).normalize(); let out = 0.1;
+    for (const [x, y, z, r] of puffs) { const b = far.x * x + far.y * y / 0.72 + far.z * z, d = b * b - (x * x + y * y + z * z - r * r); if (d > 0) out = Math.max(out, b + Math.sqrt(d)); }
+    v.copy(far).multiplyScalar(out); v.y *= v.y < 0 ? 0.55 : 0.72;
+  }), color: '#ffffff' }];
   const zzz = [[0, 0, 0.06], [0.11, 0.2, 0.1]].flatMap(([x, y, r], i) => [[0, 1, 1, 0], [0, -1, 1, 0], [0, 0, 1.25, 0.86]].map(([u, v, w, turn]) => ({ g: box(2 * w * r, 0.42 * r, 0.4 * r), at: [x + u * r, y + v * r, 0], rot: [0, 0, turn], color: ['#9fe6ff', '#fff3b0'][i], gain: 1.4 })));
   return { plank, mallet, stars, cloud, zzz };
 }
 
 /** Parts for one of several limbs that look alike: assemble() uses its geometries up. */
 const copy = parts => parts.map(p => ({ ...p, g: p.g.clone() }));
+
+const SELDOM_SEEN = new Set([BONE.HAIR, BONE.CLOUD, BONE.ZZZ, BONE.PLANK, BONE.MALLET, BONE.STARS]);
+/** How many corners of the index belong to what one always sees of a kid. The rest comes after them. */
+function often(geometry) {
+  const { index: { array }, attributes: { aBone } } = geometry; let n = 0;
+  while (n < array.length && !SELDOM_SEEN.has(aBone.getX(array[n]))) n += 3;
+  geometry.userData.often = n;
+  return geometry;
+}
 
 /** Geometry and measurements of kid i, shared by everybody who plays it. far = the same bones with FAR_TRIS triangles. */
 function sculpt(THREE, i, detail) {
@@ -49,7 +64,7 @@ function sculpt(THREE, i, detail) {
   const scales = [[upper, near.model.arm], [fore, near.model.arm], [thigh, LEG], [shin, LEG]].map(([r, l]) => [r, l, r]);
   const far = simplify(THREE, g, (b, v) => (g.userData.pictures[v] || (b >= BONE.EYE && b < BONE.MOUTH) ? null : b === BONE.MOUTH ? [mouth.w, mouth.h, mouth.w]
     : b >= BONE.LIMB && b < BONE.HAND ? scales[(b - BONE.LIMB) >> 1] : (b >= BONE.PLANK && b !== BONE.CAP) || b === BONE.CLOUD ? SELDOM : UNIT), FAR_TRIS);
-  g.dispose();
+  g.dispose(); often(near.geometry); often(far);
   return { ...near, far };
 }
 function figure(THREE, i, k) {
@@ -58,8 +73,10 @@ function figure(THREE, i, k) {
     { bone: BONE.BODY, parts: model.body, pivot: hip }, { bone: BONE.HEAD, parts: model.head.parts, pivot: model.head.pivot },
     ...sides.flatMap(n => [{ bone: BONE.EYE + n, parts: k.eyeball() }, { bone: BONE.PUPIL + n, parts: k.pupil(model.eyes.iris) }, { bone: BONE.LID + n, parts: k.lid(model.eyes.lid) },
       { bone: BONE.HAND + n, parts: model.hand(n ? 1 : -1) }, { bone: BONE.FOOT + n, parts: model.foot(n ? 1 : -1) }]),
-    { bone: BONE.CAP, parts: model.cap, pivot: model.head.pivot }, { bone: BONE.STERN, parts: model.stern, pivot: model.head.pivot }, { bone: BONE.HAIR, parts: model.bedHead, pivot: model.head.pivot }, { bone: BONE.MOUTH, parts: model.mouth.parts }, { bone: BONE.CLOUD, parts: cloud }, { bone: BONE.ZZZ, parts: zzz }, { bone: BONE.PLANK, parts: plank }, { bone: BONE.MALLET, parts: mallet }, { bone: BONE.STARS, parts: stars },
+    { bone: BONE.CAP, parts: model.cap, pivot: model.head.pivot }, { bone: BONE.STERN, parts: model.stern, pivot: model.head.pivot }, { bone: BONE.MOUTH, parts: model.mouth.parts },
     ...model.x.map((x, n) => ({ bone: BONE.X + n, parts: x.parts, pivot: x.pivot })), ...limb,
+    // from here on what is seldom seen: it is drawn only then (see often())
+    { bone: BONE.HAIR, parts: model.bedHead, pivot: model.head.pivot }, { bone: BONE.CLOUD, parts: cloud }, { bone: BONE.ZZZ, parts: zzz }, { bone: BONE.PLANK, parts: plank }, { bone: BONE.MALLET, parts: mallet }, { bone: BONE.STARS, parts: stars },
   ];
   const geometry = k.assemble(groups);
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.75, 0), 1.6);
@@ -85,7 +102,8 @@ function glossy(material, uniforms) {
   return material;
 }
 
-/** One mesh with its own bones. look() swaps to a see-through copy of the material while fading. */
+/** One mesh with its own bones. look() swaps to a see-through copy of the material while fading, and then a second mesh goes first that only leaves depth behind:
+    one looks through the kid, but not into it at the inside of the cap. Both come after the panes and the marks on the floor, which are to be seen through it. */
 function createSkin(THREE, geometry, opts, matrices) {
   const uniforms = { uBones: { value: matrices } }, lean = opts.lightGrid?.lean && !opts.patchMaterial;
   const make = () => {
@@ -96,7 +114,9 @@ function createSkin(THREE, geometry, opts, matrices) {
     return material;
   };
   const solid = make(), mesh = new THREE.Mesh(geometry, solid);
-  let faded = null;
+  let faded = null, front = null;
+  // the geometry may belong to several kids, so each says how much of it to draw right before it is drawn
+  mesh.userData.all = false; mesh.onBeforeRender = mesh.onBeforeShadow = () => { const g = mesh.geometry; g.setDrawRange(0, mesh.userData.all ? Infinity : g.userData.often); };
   mesh.castShadow = !lean;
   if (!lean) {
     mesh.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
@@ -107,11 +127,17 @@ function createSkin(THREE, geometry, opts, matrices) {
     mesh,
     look(opacity) {
       const see = opacity < 0.995;
-      if (see && !faded) { faded = make(); faded.transparent = faded.forceSinglePass = true; }
-      mesh.material = see ? faded : solid; mesh.castShadow = !lean && !see;
+      if (see && !faded) {
+        const depth = make(); faded = make();
+        faded.transparent = faded.forceSinglePass = depth.transparent = depth.forceSinglePass = true; depth.colorWrite = false;
+        front = new THREE.Mesh(geometry, depth); front.name = 'depth'; front.userData = mesh.userData; front.onBeforeRender = mesh.onBeforeRender; front.renderOrder = 5;
+        Object.defineProperty(front, 'geometry', { get: () => mesh.geometry });
+      }
+      if (see !== !!front?.parent) { if (see) mesh.add(front); else front?.removeFromParent(); }
+      mesh.material = see ? faded : solid; mesh.renderOrder = see ? 6 : 0; mesh.castShadow = !lean && !see;
       if (faded) faded.opacity = opacity;
     },
-    dispose() { solid.dispose(); faded?.dispose(); mesh.customDepthMaterial?.dispose(); },
+    dispose() { solid.dispose(); faded?.dispose(); front?.material.dispose(); mesh.customDepthMaterial?.dispose(); },
   };
 }
 
@@ -140,6 +166,7 @@ function pryAt(ms, out) {
 
 /**
  * opts: { color: CSS colour (one of PLAYER_COLORS) or index 0..9, name, lightGrid, patchMaterial }.
+ * pose.stun = knocked down: sits on the floor and sees stars; pose.stunLeft = ms until the kid can move again and has to be up.
  * With a weapon: pose.held = item in his hand (0 none), pose.aim 0 .. 1 (default 1 = ready, 0 = at his side while he runs), pose.kick = share of the use that has passed
  * ((time since the shot) / KICK_MS[item], -1 or none = nothing), pose.shot = the item that was used if it is not the one in his hand any more, pose.loaded = false: no rocket in it.
  * pose.search 0 .. 1 = head first in a piece of furniture, pose.tumble 0 .. 1 = blown over (with the cap in the air). Afterwards item, form and grip(matrix) say
@@ -148,7 +175,7 @@ function pryAt(ms, out) {
  */
 export function createKid(THREE, opts = {}) {
   let far = false, shapes = null, index = kidIndex(opts.color ?? 0) % MODELS.length, name = opts.name ?? '', key = null, C = null;
-  const detail = opts.lightGrid?.lean ? 0.58 : 0.78;
+  const detail = opts.lightGrid?.lean ? 0.58 : 0.92;
   const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), M = () => new THREE.Matrix4();
   const matrices = new Float32Array(BONE.COUNT * 16), group = new THREE.Group(), skin = createSkin(THREE, new THREE.BufferGeometry(), opts, matrices);
   group.add(skin.mesh);
@@ -191,7 +218,7 @@ export function createKid(THREE, opts = {}) {
   let drift = 0, clock = seed, phase = 0, lastY = null, vy = 0, lastYaw = null, turn = 0, land = 0, wasAir = false, gazeX = 0, gazeY = 0, gazeIn = 1, open = 0.2, boardT = 0, prying = false, half = 0.13, duty = 0.44;
   let joke = null, jokeT = -1, jokeIn = 2 + Math.random() * 7, told = Math.floor(seed), capY = null, capV = 0;
   // the arsenal: what is in his hands, where, and what the last shot does to him
-  const gear = frame(), st = {}, load = V(), cap = frame(), capWorld = M(), OFF = V(); let shown = 0, form = 0, hidden = true, lastKick = -1, dug = 0, blown = false;
+  const gear = frame(), st = {}, load = V(), cap = frame(), capWorld = M(), OFF = V(); let shown = 0, form = 0, hidden = true, lastKick = -1, dug = 0, blown = false, downT = 0;
   /** What is going on, for act(): weights 0..1, clock t, joke = 0..1 through the idle joke and jw its weight, cap = how the two parts of the cap's tail swing. */
   const s = { cap: [0, 1].map(() => ({ lift: 0, swing: 0, vl: 0, vs: 0 })) };
   /** Blend hand i towards a point: x outwards from the middle, y above the floor, z forward is negative. */
@@ -217,7 +244,9 @@ export function createKid(THREE, opts = {}) {
     group.position.set(pose.x, pose.y, pose.z);
     group.rotation.y = pose.yaw;
 
-    w.move = damp(w.move, launched ? 0 : smooth(0.1, 0.8, speed), 14, dt);
+    const floored = !!pose.stun && !ghost && !launched, down = floored && !(pose.stunLeft < RISE_MS);       // sits on the floor, and gets up in time to run
+    downT = floored || w.stun ? downT + dt : 0;
+    w.move = damp(w.move, launched || floored ? 0 : smooth(0.1, 0.8, speed), 14, dt);
     w.run = damp(w.run, pose.sprint && speed > 2.5 && !pose.crouch && !launched && !ghost ? 1 : 0, 10, dt);
     const boarding = (pose.board ?? -1) >= 0 && !ghost && !launched;
     if (boarding) { boardT = pose.board; prying = !!pose.pry; }
@@ -229,9 +258,9 @@ export function createKid(THREE, opts = {}) {
     if (w.board < 0.004) w.board = 0;
     const B = w.board, build = prying ? 0 : B, pry = B - build;
     hammerAt(boardT, blow); pryAt(boardT, heave);
-    w.crouch = damp(w.crouch, pose.crouch && !ghost && !boarding ? 1 : 0, 14, dt);
+    w.crouch = damp(w.crouch, pose.crouch && !ghost && !boarding && !floored ? 1 : 0, 14, dt);
     w.air = damp(w.air, pose.air && !ghost ? 1 : 0, 16, dt);
-    w.stun = damp(w.stun, pose.stun && !ghost && !launched ? 1 : 0, pose.stun ? 14 : 5, dt);
+    w.stun = damp(w.stun, down ? 1 : 0, down ? 13 : 9, dt); if (w.stun < 0.003) w.stun = 0;
     w.ghost = ghost ? damp(w.ghost, 1, 3, dt) : 0;
     w.taunt = tauntT >= 0 && tauntT < TAUNT_MS && !ghost && !launched && !boarding ? clamp01(tauntT / 120) * (1 - smooth(TAUNT_MS - 220, TAUNT_MS, tauntT)) : 0;
     if (dt > 0) {
@@ -253,7 +282,7 @@ export function createKid(THREE, opts = {}) {
     if (W) stance(shown, w.aim, kick, pose.pitch || 0, Math.sin(phase * TAU) * w.move, clock, st);
     if (kick >= 0 && (lastKick < 0 || kick < lastKick) && W) { const hard = shown === 1 ? 7 : shown <= 3 ? 17 : 0; s.cap[0].vl += hard; s.cap[1].vl += hard * 1.3; }                  // the cap jumps at every shot
     lastKick = kick;
-    const sit = W * (st.sit ?? 0), spinning = W * (st.spin ?? 0), squat = W * (st.squat ?? 0), sat = tumble ? smooth(0.4, 0.54, tumble) * (1 - smooth(0.9, 1, tumble)) : 0, seated = Math.max(sit, sat);
+    const sit = W * (st.sit ?? 0), spinning = W * (st.spin ?? 0), squat = W * (st.squat ?? 0), sat = tumble ? smooth(0.4, 0.54, tumble) * (1 - smooth(0.9, 1, tumble)) : 0, seated = Math.max(sit, sat, w.stun), thud = w.stun * (1 - smooth(0.14, 0.38, downT));       // thud: legs in the air on landing
     const calm = (1 - 0.92 * W) * (1 - X) * (tumble ? 0 : 1) * (1 - w.move) * (1 - w.taunt) * (1 - B) * (1 - w.stun) * (ghost || launched ? 0 : 1);
 
     // ---- when nothing happens for a while: the joke ----
@@ -274,7 +303,7 @@ export function createKid(THREE, opts = {}) {
     const legs = Math.sin(phase * TAU), bob = Math.cos(phase * 2 * TAU);
     const breathe = Math.sin(clock * 2.3), fidget = smooth(0.7, 0.95, Math.sin(clock * 0.62)) * calm * (1 - w.crouch) * (1 - w.joke);
     const groove = tauntT / 1000 * TAU * 2.1, hips = Math.sin(groove);        // taunt beat
-    Object.assign(s, { t: clock, dt, phase, legs, move: w.move, run: w.run, crouch: w.crouch, air: w.air, taunt: w.taunt, tt: tauntT / TAUNT_MS, groove, hips, calm, board: B, launched: launched ? 1 : 0, stun: w.stun, joke: jokeT < 0 ? 0 : jokeT / joke[0], jw: w.joke });
+    Object.assign(s, { t: clock, dt, phase, legs, move: w.move, run: w.run, crouch: w.crouch, air: w.air, taunt: w.taunt, tt: tauntT / TAUNT_MS, groove, hips, calm, board: B, launched: launched ? 1 : 0, stun: w.stun, sit: seated, squat, lie: launched ? smooth(620, 1080, caughtT) : ghost ? 1 : 0, joke: jokeT < 0 ? 0 : jokeT / joke[0], jw: w.joke });
 
     // ---- the common pose ----
     p.y = C.hip - 0.1 * w.crouch - 0.03 * w.move * (1 - w.crouch) * (0.5 + 0.5 * bob) - 0.055 * land - 0.03 * w.taunt * Math.abs(hips) + 0.004 * breathe * calm
@@ -283,7 +312,7 @@ export function createKid(THREE, opts = {}) {
     p.squash = (1 - 0.4 * w.crouch) * (1 - 0.16 * land) * (1 + 0.02 * breathe * calm) * (1 + 0.07 * w.air);
     p.twist = legs * 0.16 * w.move * (1 - 0.5 * w.run) + 0.3 * fidget * Math.sin(clock * 1.1) + build * (0.2 - 0.42 * blow.lift);
     p.roll = legs * 0.07 * w.move + 0.2 * hips * w.taunt + 0.1 * w.stun * Math.sin(clock * 5);
-    p.at.set(0.045 * hips * w.taunt + 0.012 * Math.sin(clock * 0.9) * calm + 0.03 * w.stun * Math.sin(clock * 5), 0, 0.07 * w.crouch + 0.03 * w.run - 0.05 * build + pry * (0.1 * heave.pull - 0.03));
+    p.at.set(0.045 * hips * w.taunt + 0.012 * Math.sin(clock * 0.9) * calm, 0, 0.07 * w.crouch + 0.03 * w.run - 0.05 * build + pry * (0.1 * heave.pull - 0.03));
     p.rigY = p.brow = p.toy = 0;
     p.headUp = -(0.04 + C.duck) * w.crouch; p.headAt.set(0, 0, -0.03 * w.run - 0.03 * w.crouch);
     const look = clamp((pose.pitch || 0) * 0.5, -0.5, 0.5);
@@ -310,19 +339,20 @@ export function createKid(THREE, opts = {}) {
       reach(i, w.air, 0.34 + dx, Y + (vy > 0 ? 0.36 : 0.5), -0.04);
       reach(i, w.taunt, dx + mix(0.28, 0.34, i ? hips * 0.5 + 0.5 : 0.5 - hips * 0.5), Y + 0.3 + 0.2 * hips * side, -0.06);
       reach(i, w.ghost, 0.2 + dx, Y + 0.24 + 0.03 * Math.sin(clock * 2.4 + i), -0.2);                              // woooo
-      reach(i, w.stun, 0.26 + dx, Y + 0.02 + 0.04 * Math.sin(clock * 5 + i), 0.02);
+      if (i) reach(i, w.stun, 0.285 + dx * 0.5, 0.95 + 0.015 * Math.sin(clock * 7), -0.06); else reach(i, w.stun, 0.27 + dx, 0.28, 0.09);                // one hand at the head, one on the floor
+      reach(i, thud, 0.33 + dx, Y + 0.36, -0.06);
     }
     if (X) for (let i = 0; i < 2; i++) reach(i, X, 0.11 + 0.05 * Math.sin(clock * 17 + i * 3), 0.93 + 0.1 * Math.sin(clock * 15 + i * Math.PI), -0.16 + 0.08 * Math.cos(clock * 15 + i * Math.PI));       // rummaging, over his head
     if (tumble) for (let i = 0; i < 2; i++) { const down = smooth(0.4, 0.54, tumble); reach(i, 1, mix(0.36, 0.2, down) + dx, Y + mix(0.42 + 0.08 * f0(i), -0.05, down), mix(-0.05, 0.08, down)); }
     if (jokeT >= 0) joke[1](p, s);
     const stern = W * (1 - 0.75 * w.run * (1 - w.aim)) * (1 - 0.8 * (st.shock ?? 0));
     if (W) {
-      p.twist = mix(p.twist, st.twist + 0.3 * p.twist, W); p.lean += st.lean * W - 0.72 * squat; p.y -= 0.075 * squat; p.at.z += 0.08 * squat - 0.05 * W * st.slide;
+      p.twist = mix(p.twist, st.twist + 0.3 * p.twist, W); p.lean += st.lean * W - 0.86 * squat; p.y -= 0.115 * squat; p.at.z += 0.08 * squat - 0.05 * W * st.slide;
       p.headX = mix(p.headX, 0.75 * (pose.pitch || 0) + st.headX - 0.5 * st.lean + 0.3 * squat, W * 0.9); p.headY = mix(p.headY, st.headY + 0.3 * p.headY, W); p.headZ = mix(p.headZ, st.headZ + 0.4 * p.headZ, W);
       p.headAt.x += st.shift * W;                                                                                      // room for the tube, and an eye for the sights
     }
-    p.y = mix(p.y, 0.135, seated); p.lean = mix(p.lean, 0.16 + (st.flung ?? 0) * 0.3 * W, seated); if (X) { p.lean *= 1 - X; p.headX = mix(p.headX, 0.2 * Math.sin(clock * 6) - 0.15, X); p.headZ += 0.2 * X * Math.sin(clock * 8); }
-    const sleep = launched ? smooth(620, 1080, caughtT) : ghost ? 1 : 0;
+    p.y = mix(p.y, 0.135, seated); p.lean = mix(p.lean, 0.16 + (st.flung ?? 0) * 0.3 * W + 0.22 * thud, seated); p.squash *= 1 - 0.12 * w.stun * smooth(0.1, 0.16, downT) * (1 - smooth(0.18, 0.34, downT)); if (X) { p.lean *= 1 - X; p.headX = mix(p.headX, 0.2 * Math.sin(clock * 6) - 0.15, X); p.headZ += 0.2 * X * Math.sin(clock * 8); }
+    const sleep = s.lie;
     p.toy = Math.max(p.toy, sleep);                                                                                       // lies on his chest
     C.act(p, s);
     if (W) {                                                                 // a professional at work
@@ -375,12 +405,12 @@ export function createKid(THREE, opts = {}) {
     put(BONE.BODY, m.multiplyMatrices(rig.matrix, torso.matrix)); put(BONE.HEAD, m.multiplyMatrices(rig.matrix, head.matrix));
 
     if (dazed > 0.02) {
-      stars.position.set(0, launched ? up + 1.3 : 1.36 - 0.35 * w.crouch - 0.16 * seated, 0); stars.rotation.set(0.2, clock * 7, 0.15); stars.scale.setScalar(dazed * (1.25 + 0.15 * Math.sin(clock * 14)));
+      stars.position.set(0, launched ? up + 1.3 : 1.36 - 0.35 * w.crouch - 0.17 * seated, 0); stars.rotation.set(0.2, clock * 7, 0.15); stars.scale.setScalar(dazed * (1.25 + 0.15 * Math.sin(clock * 14)));
       settle(stars); put(BONE.STARS, stars.matrix);
     } else hide(BONE.STARS);
     const fluff = launched ? smooth(640, 880, caughtT) * (1 + 0.25 * Math.sin(Math.PI * smooth(700, 1040, caughtT))) : ghost ? 1 : 0;
     if (fluff > 0.01) {
-      bed.position.set(0, up + 0.215 + 0.03 * (1 - nap), 0.02); bed.rotation.set(0, 0, 0); bed.scale.set(fluff, fluff * (1 + 0.05 * Math.sin(clock * 1.7 + 1)), fluff * 1.15);
+      bed.position.set(0, up + 0.215 - 0.16 * (1 - nap), 0.02); bed.rotation.set(0, 0, 0); bed.scale.set(fluff, fluff * (1 + 0.05 * Math.sin(clock * 1.7 + 1)), fluff * 1.15);
       settle(bed); put(BONE.CLOUD, bed.matrix);
       const u = (clock * 0.55) % 1, z = smooth(0.7, 1, sleep) * smooth(0, 0.35, u) * (1 - smooth(0.78, 1, u));
       bed.position.set(-0.05 + 0.05 * Math.sin(clock * 2), up + 0.78 + 0.22 * u, 0.36); bed.rotation.set(0, (pose.view ?? pose.yaw) - pose.yaw + 0.3 * Math.sin(clock * 0.9), 0); bed.scale.setScalar(Math.max(1e-4, z));
@@ -407,7 +437,7 @@ export function createKid(THREE, opts = {}) {
     // ---- the thing in his hands: it hangs on the shoulders, looks where he looks, and the hands go to it ----
     if (W) {
       const up = torso.position.y - C.hip, squash = p.squash, low = (y) => C.hip + up + (y - C.hip) * squash, pivotY = low(0.62), swing = Math.sin(p.lean * 0.6);
-      e.set(st.aim, 0, 0); OFF.set(st.at[0], low(st.at[1]) - pivotY, st.at[2]).applyEuler(e);
+      e.set(st.aim, 0, 0); OFF.set(st.at[0], low(st.at[1]) - pivotY - (shown > 4 ? (shown === 5 ? 0.2 : 0.13) * w.crouch : 0), st.at[2]).applyEuler(e);          // crouched the chin is low: no trap in front of his eyes
       gear.position.set(OFF.x + torso.position.x, OFF.y + pivotY, OFF.z + swing * (st.at[1] - C.hip) + 0.04 * W); if (seated && shown === 2) gear.position.y = Math.max(gear.position.y, 0.24);
       gear.rotation.set(st.aim + st.turn[0], st.turn[1], st.turn[2]); gear.scale.setScalar(Math.max(1e-4, smooth(0.1, 0.8, W))); settle(gear);
     }
@@ -427,15 +457,16 @@ export function createKid(THREE, opts = {}) {
       }
       if (W) {
         const on = i ? W : W * (1 - st.free), g = i ? st.right : st.left;
-        if (st.squat) h.lerp(load.set(side * 0.075, 0.075 + 0.075 * Math.max(0, Math.sin(st.pat + i * Math.PI)), -0.43), squat);                    // pat, pat
+        if (st.squat) h.lerp(load.set(side * 0.085, 0.085 + 0.075 * Math.max(0, Math.sin(st.pat + i * Math.PI)), -0.39), squat);                    // pat, pat
         else if (!st.hidden || st.throwing) { load.set(...g).applyMatrix4(gear.matrix); h.lerp(load.addScaledVector(OFF.subVectors(shoulder, load).normalize(), 0.042), on); }
-        if (!i && st.free) h.lerp(load.set(-0.2 - 0.12 * (1 - w.aim), mix(0.72 + 0.1 * Math.sin(clock * 17) * w.run, 0.66 + 0.16 * (pose.pitch || 0), w.aim), mix(-0.12, -0.34, w.aim)), W * st.free * 0.9);        // the other arm points the way
+        if (!i && st.free) h.lerp(load.set(-0.2 - 0.12 * (1 - w.aim), mix(0.72 + 0.1 * Math.sin(clock * 17) * w.run, 0.66 + 0.16 * (pose.pitch || 0) - 0.2 * w.crouch, w.aim), mix(-0.12, -0.34, w.aim)), W * st.free * 0.9);        // the other arm points the way
       }
       bend(elbow, shoulder, h, C.arm, C.arm, pole.set(side * 0.8, -0.6, 0.5));
       place(i * 2, shoulder, elbow, C.limb[0]);
       place(i * 2 + 1, elbow, h, C.limb[1] * (1 + 0.14 * w.run * Math.sin(clock * 34 + i * 2)));                              // the sleeves flap
       const across = turned[i * 2 + 1]; ay.subVectors(elbow, h).normalize(); m.makeBasis(across, ay, az.crossVectors(across, ay)).setPosition(h);
       if (!i) leftHand.multiplyMatrices(rig.matrix, m);
+      if (W) m.multiply(m2.makeScale(1 + 0.16 * W, 1 + 0.2 * W, 1 + 0.16 * W).setPosition(0, 0.002 * W, 0));            // whoever holds something has the whole hand out of the sleeve
       lay(BONE.HAND + i, m);
     }
     if (B) { plank.position.add(shift); settle(plank); settle(mallet); lay(BONE.PLANK, plank.matrix); lay(BONE.MALLET, mallet.matrix); } else { hide(BONE.PLANK); hide(BONE.MALLET); }
@@ -454,7 +485,7 @@ export function createKid(THREE, opts = {}) {
       tilt += build * (i ? -0.3 * blow.lift : 0) + pry * (i ? -0.2 : 0.35) * heave.pull;
       if (W) { fx += side * 0.035 * W * (1 - w.move); fz += W * (1 - w.move) * (1 - squat) * (i ? 0.05 : -0.06) - 0.2 * W * st.slide; tilt += 0.55 * W * st.slide; if (squat) fz += squat * (i ? 0.12 : 0); }
       if (spinning) { fx = mix(fx, i ? 0.03 : -0.02, spinning); fz = mix(fz, i ? -0.03 : 0, spinning); lift = mix(lift, i ? 0.13 : 0.0, spinning); tilt = mix(tilt, -0.75, spinning); }               // on the tip of one slipper
-      if (seated) { const fly = sit * (st.flung ?? 0); fx = mix(fx, side * 0.13, seated); fz = mix(fz, -0.27 + 0.06 * fly, seated); lift = mix(lift, 0.035 + 0.3 * fly, seated); tilt = mix(tilt, 1.05 + 0.1 * Math.sin(clock * 9 + i), seated); }
+      if (seated) { const fly = Math.max(sit * (st.flung ?? 0), 0.8 * thud); fx = mix(fx, side * 0.13, seated); fz = mix(fz, -0.27 + 0.06 * fly - 0.07 * (1 - C.stride), seated); lift = mix(lift, 0.035 + 0.3 * fly, seated); tilt = mix(tilt, 1.05 + 0.1 * Math.sin(clock * 9 + i), seated); }
       if (X || (tumble && !sat)) { const k = X || 1; fx = mix(fx, side * 0.09, k); fz = mix(fz, 0.1 * Math.sin(clock * 14 + i * Math.PI), k); lift = mix(lift, 0.03 + 0.05 * Math.sin(clock * 14 + i * Math.PI), k); tilt = mix(tilt, -0.7, k); }
       if (launched || ghost) { fx = side * mix(0.17, 0.1, sleep); fz = mix(0.05 * Math.sin(flail + i * 3), i ? -0.03 : -0.07, sleep); lift = mix(0.05, i ? 0.02 : 0.05, sleep); tilt = mix(0.4, 0.12, sleep); }
       const lever = tilt < 0 ? 0.1 : -0.05, a = Math.abs(tilt), cos = Math.cos(a), sin = Math.sin(a);
@@ -478,7 +509,7 @@ export function createKid(THREE, opts = {}) {
       pin(BONE.PUPIL + i, eye, m.multiply(touch.makeScale(px, px, px * px).setPosition(0, 0, -1.02 + 1.02 * px * px)));
       // open: tipped back; worried: the inner corners are up
       const lidTurn = mix(E.open + 0.5 * scared + 0.35 * p.look.y - 0.2 * p.grin, -0.82, Math.max(p.shut, 0.35 * p.dizzy));
-      m.compose(shoulder.set(0, 0, 0), q.setFromEuler(e.set(lidTurn, 0, -side * 0.3 * (1 - p.grin), 'ZXY')), size.setScalar(1.12)); e.order = 'XYZ';
+      m.compose(shoulder.set(0, 0, 0), q.setFromEuler(e.set(lidTurn, 0, -side * 0.3 * (1 - p.grin), 'ZXY')), size.setScalar(detail < 0.7 ? 1.18 : 1.145)); e.order = 'XYZ';
       pin(BONE.LID + i, eye, m);
     }
     open = damp(open, p.yell, 20, dt);
@@ -502,11 +533,12 @@ export function createKid(THREE, opts = {}) {
     p.x.forEach((x, i) => {
       const { on } = x.spec, from = on === 'body' ? hipAt : on === 'head' ? C.head.pivot : on === 'hand' ? wrist : p.x[on].spec.pivot;
       m.compose(shoulder.set(x.pivot.x + x.pos.x - from[0], x.pivot.y + x.pos.y - from[1], x.pivot.z + x.pos.z - from[2]), q.setFromEuler(x.rot), size.copy(x.scale));
-      if (on === 'head' && i < 2) x.world.copy(capWorld); else if (on === 'body' || on === 'head') x.world.multiplyMatrices(rig.matrix, on === 'head' ? head.matrix : torso.matrix); else if (on === 'hand' && W * (1 - st.free) > 0.35) x.world.multiplyMatrices(rig.matrix, torso.matrix).multiply(BELT);          // both hands full: the cuddly toy goes into his belt
+      if (on === 'head' && i < 2) x.world.copy(capWorld); else if (on === 'body' || on === 'head') x.world.multiplyMatrices(rig.matrix, on === 'head' ? head.matrix : torso.matrix); else if (on === 'hand' && W > 0.35) x.world.multiplyMatrices(rig.matrix, torso.matrix).multiply(BELT);          // both hands are needed: the cuddly toy goes into the belt
       else x.world.copy(on === 'hand' ? leftHand : p.x[on].world);
       put(BONE.X + i, x.world.multiply(m));
     });
     const away = launched || ghost;
+    skin.mesh.userData.all = B > 0 || !!tumble || away || dazed > 0.02;
     swingCap(dt, away || tumble || X ? 0 : pose.y + rig.position.y + head.position.y, away || X ? 0 : 1, w.run + 0.2 * w.move + 3 * spinning, away ? 0 : C.hang * (0.75 * w.run + 0.15 * w.move) - 0.06 * turn + 0.18 * legs * w.move + 0.35 * hips * w.taunt);
     if (opts.fx) {
       if (X > 0.6 && (dug -= dt) < 0) { dug = 0.13; const c = Math.cos(pose.yaw), n = Math.sin(pose.yaw); opts.fx.rummage?.(pose.x - n * 0.35, pose.y + 0.6, pose.z - c * 0.35, pose.yaw); }

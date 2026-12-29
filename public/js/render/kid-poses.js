@@ -16,12 +16,12 @@ export const HOLD = {
   [ITEM.GLOCK]: {
     right: [0.004, -0.03, 0.03], left: [-0.026, -0.055, 0.012],
     ready: { at: [0.325, 0.79, -0.34], turn: [0, 0.03, 0], aim: 1, twist: -0.8, lean: -0.08, shift: -0.05, head: [0.04, 0.0, 0.1], free: 0 },
-    run: { at: [0.27, 0.74, -0.14], turn: [1.1, 0, -0.1], aim: 0, twist: 0, lean: 0, head: [0, 0, 0], free: 1 },
+    run: { at: [0.33, 0.74, -0.2], turn: [1.05, 0, -0.16], aim: 0, twist: 0, lean: 0, head: [0, 0, 0], free: 1 },
   },
   [ITEM.SHOTGUN]: {
-    right: [0.012, -0.012, 0.07], left: [0, -0.02, -0.33],
+    right: [0.012, -0.01, 0.085], left: [-0.045, -0.022, -0.35],
     ready: { at: [0.315, 0.55, -0.1], turn: [0.02, 0.05, 0], aim: 1, twist: -0.62, lean: -0.08, head: [0, 0, 0.06], free: 0 },
-    run: { at: [0.1, 0.5, -0.17], turn: [0.55, 0.85, 0], aim: 0, twist: -0.1, lean: 0, head: [0, 0, 0], free: 0 },
+    run: { at: [0.1, 0.46, -0.2], turn: [0.2, 0.95, 0], aim: 0, twist: -0.1, lean: 0, head: [0, 0, 0], free: 0 },
   },
   [ITEM.BAZOOKA]: {
     right: [0, -0.165, 0.0], left: [-0.01, -0.165, -0.26],
@@ -35,8 +35,8 @@ export const HOLD = {
   },
   [ITEM.CLAYMORE]: {
     right: [0.2, 0.17, 0.045], left: [-0.2, 0.17, 0.045],
-    ready: { at: [0.2, 0.55, -0.33], turn: [0, -0.12, 0], aim: 0.2, twist: -0.4, lean: 0.06, head: [-0.16, 0, 0], free: 0 },
-    run: { at: [0, 0.52, -0.32], turn: [0.15, 0, 0], aim: 0, twist: 0, lean: 0, head: [0, 0, 0], free: 0 },
+    ready: { at: [0.2, 0.48, -0.335], turn: [0, -0.12, 0], aim: 0.2, twist: -0.4, lean: 0.06, head: [-0.16, 0, 0], free: 0 },
+    run: { at: [0, 0.44, -0.32], turn: [0.15, 0, 0], aim: 0, twist: 0, lean: 0, head: [0, 0, 0], free: 0 },
   },
   [ITEM.BEARTRAP]: {
     right: [0.3, 0.02, 0], left: [-0.3, 0.02, 0],
@@ -44,9 +44,9 @@ export const HOLD = {
     run: { at: [0, 0.6, -0.38], turn: [0.1, 0, 0], aim: 0, twist: 0, lean: 0.05, head: [0.05, 0, 0], free: 0 },
   },
   [ITEM.BRICKS]: {
-    right: [0.1, 0.04, -0.09], left: [-0.1, 0.03, -0.09],
-    ready: { at: [0.17, 0.41, -0.25], turn: [0.08, -0.35, 0], aim: 0, twist: -0.45, lean: 0.13, head: [0, 0, 0.12], free: 0 },
-    run: { at: [0, 0.36, -0.27], turn: [0.1, 0, 0], aim: 0, twist: 0, lean: 0.05, head: [0, 0, 0.1], free: 0 },
+    right: [0.14, 0.03, -0.04], left: [-0.14, 0.03, -0.04],
+    ready: { at: [0.17, 0.365, -0.315], turn: [0.08, -0.35, 0], aim: 0, twist: -0.45, lean: 0.13, head: [0, 0, 0.12], free: 0 },
+    run: { at: [0, 0.36, -0.32], turn: [0.1, 0, 0], aim: 0, twist: 0, lean: 0.05, head: [0, 0, 0.1], free: 0 },
   },
   [ITEM.CLOCK]: {
     right: [0.135, 0.16, 0], left: [-0.135, 0.16, 0],

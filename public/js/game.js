@@ -48,7 +48,7 @@ const PING_SHOW_MS = 2600;
 const GLIDE = 11;                            // feet glide over treads, see CameraRig.ground
 const HARD = 2.5, CRASH = 6.4;               // m/s: a landing one hears, and one after falling a floor
 const FULL_FIGURE = 8;                       // metres up to which kids have all their triangles
-const PHONE_TRIS = 112000, PHONE_CALLS = 85, KID_TRIS = [4070, 1300];      // on phones only as many of them as fit into this many triangles a frame; what one costs close by and far away
+const PHONE_TRIS = 112000, PHONE_CALLS = 85, KID_TRIS = [4530, 1300];      // on phones only as many of them as fit into this many triangles a frame; what one costs close by and far away
 const OVERHEAD = 8, ABOVE_EVERY_MS = 20000;  // metres within which steps upstairs are heard in the ceiling
 const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, hammer: HONEY, crash: HONEY, loot: HONEY, yell: HONEY, taunt: CORAL, decoy: CORAL, ping: CORAL, shot: CORAL, boom: CORAL, snap: CORAL };
 const THROUGH_BLINDFOLD = new Set(['loot', 'hammer']);      // what he hears of the kids while they get ready
@@ -677,7 +677,7 @@ export class Game {
       this.watching = null; this.watchedSpot = '';
       if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: spot.y, z: spot.z }; }
       const at = alive ? this.shown : { ...(this.history.sample(me.id, rt) ?? me), crouch: false };
-      if (alive) this.lingers = false; else if (!this.lingers) { this.lingers = true; input.yaw = rig.roomiest(this.world, at, input.yaw, S.players.find(p => p.role === 'seeker')); input.pitch = -0.25; rig.dist = 9; }
+      if (alive) this.lingers = false; else if (!this.lingers) { this.lingers = true; input.yaw = rig.roomiest(this.world, at, input.yaw, S.players.find(p => p.role === 'seeker')); input.pitch = -0.25; rig.fresh = true; }
       const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson, pull: this.windup(me, t), down: me.role === 'seeker' ? this.fight.isLying(S, t) : t < me.stunUntil && isFloored(me), falling: alive && !this.actor.grounded ? -this.actor.vy : 0, asleep: !alive, floor: alive && me.role === 'hider' ? this.fight.plans(S, me, t) : 0, aims: alive && me.role === 'hider' && isGun(this.arsenal.hand) });
       const own = this.chars.get(me.id);
       if (own && inside) own.char.group.visible = false;

@@ -103,7 +103,7 @@ export function buildGrass(level, survey, material, quality, rnd) {
     update(cam, detail) {
       for (const p of patches) {
         const d = Math.hypot(Math.max(0, Math.abs(cam.x - p.x) - p.half), cam.y, Math.max(0, Math.abs(cam.z - p.z) - p.half));
-        p.mesh.count = Math.ceil(p.count * Math.min(detail, Math.max(0, (1 - d / reach) / 0.75) ** 2, 1));
+        const n = Math.ceil(p.count * Math.min(detail, Math.max(0, (1 - d / reach) / 0.75) ** 2, 1)); p.mesh.count = high || n >= Math.min(6, p.count) ? n : 0;          // on a phone the last five tufts of a patch 20 m away are not worth a draw call
         p.mesh.visible = p.mesh.count > 0;
       }
     },
@@ -230,7 +230,7 @@ export function hedgeSide(g, x, z, dx, dz, rnd, is = null) {
   patch(g, o, u, [0, H, 0], [dx, 0, dz], g.simple ? 1 : 2, g.simple ? 2 : 5, is && [round(-1), round(1)]);
   for (let k = 0; k < (g.simple ? 1 : 5); k++) {
     const t = rnd(), y = 0.15 + rnd() * (H - 0.15), p = place(o[0] + u[0] * t, y, o[2] + u[2] * t, dx, 0, dz);
-    g.paint(shade(y / H * 0.8 + rnd() * 0.3), LAYER.FLAT, 0.02); g.leaf(...p, dx, 0.4, dz, 0.11 + rnd() * 0.06, rnd);
+    g.paint(shade(y / H * 0.6 + rnd() * 0.2), LAYER.FLAT, 0.02); g.leaf(...p, dx, 0.4, dz, 0.07 + rnd() * 0.045, rnd);
   }
 }
 export function buildHedges(g, level, tags, rnd) {
@@ -240,7 +240,7 @@ export function buildHedges(g, level, tags, rnd) {
     g.tag = tags.tag(tags.at[x + z * N]);
     patch(g, [x * CELL, HEDGE_H, (z + 1) * CELL], [CELL, 0, 0], [0, 0, -CELL], [0, 1, 0], g.simple ? 1 : 2, g.simple ? 1 : 2);
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!is(x + dx, z + dz)) hedgeSide(g, x, z, dx, dz, rnd, is);
-    for (let k = 0; k < (g.simple ? 1 : 4); k++) { g.paint(HI.map(c => c * (0.8 + rnd() * 0.4)), LAYER.FLAT, 0.025); g.leaf((x + rnd()) * CELL, HEDGE_H - 0.01, (z + rnd()) * CELL, rnd() - 0.5, 1, rnd() - 0.5, 0.11 + rnd() * 0.06, rnd); }
+    for (let k = 0; k < (g.simple ? 1 : 4); k++) { g.paint(shade(0.5 + rnd() * 0.35), LAYER.FLAT, 0.025); g.leaf((x + rnd()) * CELL, HEDGE_H - 0.01, (z + rnd()) * CELL, rnd() - 0.5, 1, rnd() - 0.5, 0.07 + rnd() * 0.045, rnd); }
   }
   g.tag = 0;
 }

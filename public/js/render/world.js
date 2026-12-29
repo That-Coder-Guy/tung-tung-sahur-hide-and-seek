@@ -139,10 +139,13 @@ function* build(level, quality) {
       k.mesh.visible = on; if (!on || k.space === null || k.space < 0) continue;
       const far = out && k.box.distanceToPoint(c) > FAR[k.box.min.y > c.y ? 1 : 0] + (k.near ? BACK : 0); if (far === k.near) { k.near = !far; range(k); } if (far) bare[k.space] = 1;
     }
+    for (const k of chunks) if (k.yards && k.mesh.visible) {                             // frames of doors and windows belong to both sides of a wall: once is enough, if what is left has corners enough to bend
+      const once = k.yards.every(c => c.mesh.visible && (c.bent || !k.bent)); if (once !== k.once) { k.once = once; range(k); }
+    }
     frustum.setFromProjectionMatrix(matrix); props.cull(s => rooms.visible(s) && !bare[s], near); boxes.cull(s => rooms.visible(s) && !bare[s], near, eyeAt); doors.cull(visible, near, eyeAt, focus); sky.cull?.(camera);
   }
   const frustum = new THREE.Frustum(), ball = new THREE.Sphere(), near = (x, y, z, r) => { ball.center.set(x, y, z); ball.radius = r; return frustum.intersectsSphere(ball); };
-  const eyeAt = new THREE.Vector3(), visible = space => !looked || rooms.visible(space), range = k => k.geometry.setDrawRange(0, k.near ? k.alive : Math.min(k.shell, k.alive));
+  const eyeAt = new THREE.Vector3(), visible = space => !looked || rooms.visible(space), range = k => { const from = k.once ? k.twins : 0; k.geometry.setDrawRange(from, (k.near ? k.alive : Math.min(k.shell, k.alive)) - from); };
 
   // ---- what breaks ----
   let shutting = null;                             // chunks of the static house that get furniture back: each one only once, however much of it shuts
@@ -155,7 +158,7 @@ function* build(level, quality) {
     const shed = p.kind === 'wall' && survey.storeys[p.storey].shed(p.cells[0]);
     return { sides: (p.sides ?? NOWHERE).map(s => survey.wallPaint(s, p.storey, shed)) };
   };
-  const postPaint = (space, k) => survey.wallPaint(space, k, false), roofPaint = r => ({ color: r.storey === 0 && survey.storeys[0].shed(r.cells[0] % A) ? SHED.roof : survey.paint.roof, layer: L.ROOF });
+  const postPaint = (space, k, post) => survey.wallPaint(space, k, !!post && survey.storeys[k].shed(post.cx + post.cz * GRID)), roofPaint = r => ({ color: r.storey === 0 && survey.storeys[0].shed(r.cells[0] % A) ? SHED.roof : survey.paint.roof, layer: L.ROOF });
   const wreck = createWreck(THREE, { level, ruin, mats, lightGrid, quality, paintOf, postPaint, roofPaint, storeyTag: k => TAGS * k, bends: p => sag.bends(p) });
   const fall = createCollapse({ level, ruin, mats, sag, wreck, paintOf, quality, storeyTag: k => TAGS * k });
   group.add(wreck.group, fall.group);
@@ -175,24 +178,24 @@ function* build(level, quality) {
   /** Broken pieces are collapsed by the vertex shader at once; later this also takes their triangles out of the index buffer. */
   function trim(c, always = false) {
     const { index } = c.geometry, own = c.geometry.attributes.aTag.data.array, out = index.array;
-    let n = 0, shell = 0;
+    let n = 0, shell = 0, twins = 0;
     for (let t = 0; t < c.all.length; t += 3) {
       if (tags.isOut(own[c.all[t] * STRIDE + STRIDE - 1] % TAGS)) continue;
-      out[n++] = c.all[t]; out[n++] = c.all[t + 1]; out[n++] = c.all[t + 2]; if (t < c.full) shell = n;
+      out[n++] = c.all[t]; out[n++] = c.all[t + 1]; out[n++] = c.all[t + 2]; if (t < c.pairs) twins = n; if (t < c.full) shell = n;
     }
-    if (n === c.alive && !always) return; c.alive = n; c.shell = shell; range(c); index.needsUpdate = true;
+    if (n === c.alive && !always) return; c.alive = n; c.shell = shell; c.twins = twins; range(c); index.needsUpdate = true;
   }
   sag.onWorse = (list, fresh) => { wreck.bend(); self.onStrain?.(list, fresh); };
-  for (const c of chunks) c.full = c.shell;
+  for (const c of chunks) { c.full = c.shell; c.pairs = c.twins; c.once = false; c.yards = c.twins ? chunks.filter(o => o.space === -1 && !o.twoSided && o.box.intersectsBox(c.box)) : null; }
   // ---- what sags ----
   const { array: built } = chunks[0].geometry.attributes.position.data, leave = o => tags.isStuff(built[o + STRIDE - 1] % TAGS) || !sag.beside(built[o], built[o + 2]);
   /** Gives a room corners at whole metres and a vertex buffer of its own. What stands in it stays as it is. */
   function* cutChunk(c) {
-    const old = c.geometry, m = yield* cutSteps(built, c.all, c.all.length, STRIDE, { skip: leave, stops: [c.full] }), g = solid.geometry(new THREE.InterleavedBuffer(m.v.slice(0, m.n * STRIDE), STRIDE), m.index, m.n);
-    g.boundingBox = old.boundingBox; g.boundingSphere = old.boundingSphere.clone(); g.boundingSphere.radius += 0.4; c.geometry = c.mesh.geometry = g; c.all = g.index.array.slice(); c.full = m.marks[0]; c.alive = -1; trim(c);
+    const old = c.geometry, m = yield* cutSteps(built, c.all, c.all.length, STRIDE, { skip: leave, stops: [c.pairs, c.full] }), g = solid.geometry(new THREE.InterleavedBuffer(m.v.slice(0, m.n * STRIDE), STRIDE), m.index, m.n);
+    g.boundingBox = old.boundingBox; g.boundingSphere = old.boundingSphere.clone(); g.boundingSphere.radius += 0.4; c.geometry = c.mesh.geometry = g; c.all = g.index.array.slice(); [c.pairs, c.full] = m.marks; c.bent = true; c.alive = -1; trim(c);
   }
   for (const c of chunks) if (c.space !== null) {        // cloth is fine enough
-    const { geometry, all, full } = c; sag.add(c.box, () => cutChunk(c), () => { c.geometry.dispose(); c.geometry = c.mesh.geometry = geometry; c.all = all; c.full = full; c.alive = -1; trim(c); });
+    const { geometry, all, full, pairs } = c; sag.add(c.box, () => cutChunk(c), () => { c.geometry.dispose(); c.geometry = c.mesh.geometry = geometry; c.all = all; c.full = full; c.pairs = pairs; c.bent = false; c.alive = -1; trim(c); });
   }
   if (roofs) {
     const { geometry } = roofs, tiles = geometry.attributes.position.data.array; geometry.computeBoundingBox();

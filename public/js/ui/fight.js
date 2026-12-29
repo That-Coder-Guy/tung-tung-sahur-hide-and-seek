@@ -202,7 +202,7 @@ export class Fight {
   poseKid(p, rec, me, at, t) {
     const held = p.status === 'alive' ? this.heldBy(p, me) : 0, since = t - (rec.kickAt ?? -1e9), k = rec.kickItem ? since / (KICK_MS[rec.kickItem] ?? 1) : 1;
     const stunned = t < p.stunUntil, tumble = stunned && p.stunKind === 1 ? clamp(1 - (p.stunUntil - t) / TUMBLE_MS, 0, 1) : 0;
-    return { held, aim: at.sprint && since > GUN_UP_MS ? 0 : 1, kick: k >= 0 && k < 1 ? k : -1, shot: rec.kickItem ?? 0, loaded: held !== ITEM.BAZOOKA || since > 0, tumble, stun: stunned && (p.stunKind === STUN.SLAM || p.stunKind === STUN.CRUSH) };
+    return { held, aim: at.sprint && since > GUN_UP_MS ? 0 : 1, kick: k >= 0 && k < 1 ? k : -1, shot: rec.kickItem ?? 0, loaded: held !== ITEM.BAZOOKA || since > 0, tumble, stun: stunned && (p.stunKind === STUN.SLAM || p.stunKind === STUN.CRUSH), stunLeft: p.stunUntil - t };
   }
 
   /** Is he out of action for the moment: down, stuck in a trap, or blind? Then nobody need be afraid. */
@@ -238,7 +238,7 @@ export class Fight {
   /** Once all figures stand where they stand and the hidden ones are out: things, marks and Tung Tung's wood. */
   draw(S, me, alive, t, dt) {
     const { game, arms } = this, { arsenal, actor: a, camera } = game, item = me?.role === 'hider' && alive ? arsenal.hand : 0;
-    arms.side = me?.role === 'seeker' ? 'seeker' : 'hider'; arms.bend = this.bend ??= (x, y, z) => game.tremor.at(x, y, z); arms.onLand = this.landed ??= (x, y, z) => { this.fx.dust(x, y, z, 2); game.audio.play('knock', { at: { x, y: y + 0.2, z }, range: 14 }); };
+    arms.side = me?.role === 'seeker' ? 'seeker' : 'hider'; arms.own = me?.id ?? null; arms.bend = this.bend ??= (x, y, z) => game.tremor.at(x, y, z); arms.onLand = this.landed ??= (x, y, z) => { this.fx.dust(x, y, z, 2); game.audio.play('knock', { at: { x, y: y + 0.2, z }, range: 14 }); };
     for (const [id, { char }] of game.chars) arms.carry(id, char);
     arms.things(S.things, t);
     const free = !!item && me.spot < 0 && !game.hands.job && t >= this.stunnedUntil(me) && (S.phase === PHASE.SEEKING || (S.phase === PHASE.HIDING && isTrap(item)));

@@ -6,7 +6,7 @@ import { rng } from '../shared/constants.js';
 import { LAYER as L } from './world-textures.js';
 import { curtain } from './world-house.js';
 import { METAL, CLOTH, CERAMIC, PAPER, WICKER, WOOD, TRIM } from './world-look.js';
-import { pick, panel, cushion, pillow, folded, LIGHT, DEEP, hole, well, rear, lump, hang, garment, sock, sheet, bottle } from './props-kit.js';
+import { pick, panel, pillow, stuffed, folded, LIGHT, DEEP, hole, well, rear, lump, hang, hung, garment, sock, sheet, bottle } from './props-kit.js';
 
 /** What tells a hiding place from the same thing without one. */
 export const SPOT_SIGNS = { cupboard: 'door ajar', bed: 'skirt lifted at the foot', wardrobe: 'door ajar', closet: 'sliding door not quite shut, a sleeve caught in it', bathtub: 'curtain half drawn, towel over the edge', laundry: 'lid askew, a sleeve hanging out', bush: 'a dark way in between the leaves', bin: 'lid askew', doghouse: 'flap in the doorway' };
@@ -22,25 +22,25 @@ function bedstead(g, { rnd, style, part, loot }) {
   const c = style.wood, G = L.GRAIN, S = g.simple, slats = !style.kid && style.dice < 0.4, post = [[0.034, 0], [0.034, 0.06], [0.034, 1.0], [0.044, 1.02], [0.044, 1.05], [0.024, 1.065], [0.045, 1.1], [0.03, 1.14], [0.002, 1.15]];
   for (const s of [-1, 1]) { g.paint(c, G); if (S) g.box(s * 0.7, 0, 0.94, 0.07, 1.1, 0.07, 0, 'b'); else g.lathe(s * 0.7, 0, 0.94, post, 8); g.box(s * 0.7, 0, -0.93, 0.075, 0.42, 0.075, 0, 'b'); g.box(s * 0.715, 0.2, 0, 0.03, 0.16, 1.8, 0, 'fk'); }
   g.box(0, 0.2, -0.945, 1.36, 0.16, 0.03, 0, 'lr'); g.box(0, 0.94, 0.94, 1.36, 0.08, 0.045, 0.016); g.box(0, 0.5, 0.94, 1.36, 0.07, 0.035, 0, 'lr');
-  if (slats) for (let i = 0; i < 7; i++) g.box(-0.54 + i * 0.18, 0.56, 0.94, 0.09, 0.39, 0.02, 0, 'tb'); else if (style.kid) { g.paint(style.cloth[0]); g.box(0, 0.56, 0.945, 1.36, 0.39, 0.035, 0, 'tblr'); g.paint(LIGHT(style.cloth[2], 1.05)); for (const x of [-0.44, 0, 0.44]) g.at(x, 0.76, 0.925, { rx: -Math.PI / 2, s: [1 / TWIN, 1, 1] }, () => g.cyl(0, 0, 0, 0.075, 0.075, 0.01, 12)); } else { g.box(0, 0.56, 0.95, 1.36, 0.39, 0.02, 0, 'tblr'); for (const x of [-0.45, 0, 0.45]) panel(g, x, 0.575, 0.928, 0.42, 0.36, c, G, { rail: 0.05, back: 0 }); }
-  g.paint(CLOTH.oatmeal, L.STRIPES); g.box(0, 0.19, 0, 1.38, 0.01, 1.84, 0, 'tlrfk'); if (!g.parts) { g.paint('#1d1a1c'); g.box(0, 0.005, 0.05, 1.3, 0.008, 1.7, 0, 'blrfk'); }          // ticking from below, dark under there
+  if (slats) for (let i = 0; i < 7; i++) g.box(-0.54 + i * 0.18, 0.56, 0.94, 0.09, 0.39, 0.02, 0, 'tb'); else if (style.kid) { g.paint(style.cloth[0]); g.box(0, 0.56, 0.945, 1.36, 0.39, 0.035, 0, 'tblr'); g.paint(LIGHT(style.cloth[2], 1.05)); for (const x of [-0.44, 0, 0.44]) g.at(x, 0.76, 0.925, { rx: -Math.PI / 2, s: [1 / TWIN, 1, 1] }, () => g.lathe(0, 0, 0, [[0.075, 0], [0.075, 0.01]], 20, { capEnd: true })); } else { g.box(0, 0.56, 0.95, 1.36, 0.39, 0.02, 0, 'tblr'); for (const x of [-0.45, 0, 0.45]) panel(g, x, 0.575, 0.928, 0.42, 0.36, c, G, { rail: 0.05, back: 0 }); }
+  g.paint(CLOTH.oatmeal, L.STRIPES); g.box(0, 0.19, 0, 1.38, 0.01, 1.84, 0, 'tlrfk'); if (!g.parts) { const row = (z, c) => { g.paint(c); return [-0.695, 0.695].map(x => g.vert(x, 0.013, z, 0, 1, 0, x, z)); }, r = [row(-0.92, '#75644f'), row(-0.72, '#3a2f27'), row(-0.45, '#241d1a'), row(0.92, '#241d1a')]; for (let i = 0; i < 3; i++) { const [a, b] = r[i], [c, d] = r[i + 1]; g.tri(a, c, b); g.tri(b, c, d); } }          // ticking from below, dark under there
   g.paint(CLOTH.white, L.FABRIC); g.loft(0, 0.34, 0.0, [[0, 1.36, 1.82, 0.07], [0.03, 1.39, 1.85, 0.09], [0.19, 1.39, 1.85, 0.09], [0.22, 1.33, 1.79, 0.09]], { capEnd: true });
   // skirt: pleated cloth from the frame to the floor, at the foot it is pushed up on one side
   const skirt = (n, at, low) => { g.paint(CLOTH.oatmeal, L.FABRIC); g.thin(() => g.skin([0, 1].map(up => Array.from({ length: n + 1 }, (_, i) => at(i / n, up, up ? 0.34 : low(i / n), (i & 1) * (up ? 0.004 : 0.02)))), { closed: false })); };
   for (const s of [-1, 1]) skirt(S ? 8 : 26, (t, up, y, p) => [s * (0.7 + p), y, s * (0.88 - t * 1.76)], () => 0.02);
   skirt(S ? 10 : 24, (t, up, y, p) => [-0.66 + t * 1.32, y, -0.925 - p], t => 0.02 + 0.27 * Math.max(0, 1 - ((t - 0.66) / 0.3) ** 2) ** 0.7);
-  const sleep = (x, y, z, rx, w, color, layer, by, turn) => { const rz = (rnd() - 0.5) * 0.06; part({ at: [x, y, z], by, turn, late: 0.1 }, g => g.at(x, y, z, { rx, rz }, () => cushion(g, 0, 0, 0, w, 0.15, 0.4, 0.08, layer, color))); };
+  const sleep = (x, y, z, rx, w, color, layer, by, turn) => { const rz = (rnd() - 0.5) * 0.06; part({ at: [x, y, z], by, turn, late: 0.1 }, g => g.at(x, y, z, { rx, rz }, () => { g.paint(color, layer); g.at(0, 0.075, 0, { rx: Math.PI / 2 }, () => stuffed(g, w, 0.4, 0.2)); })); };
   if (style.kid) {
-    sleep(0, 0.55, 0.66, -0.2, 0.86, LIGHT(style.cloth[2], 1.2), L.STRIPES, [0.06, 0.06, -0.42], [0.25, 0.6, 0.05]);
+    sleep(0, 0.55, 0.715, -0.18, 0.86, LIGHT(style.cloth[2], 1.2), L.STRIPES, [0.06, 0.06, -0.42], [0.25, 0.6, 0.05]);
     part({ at: [0.36, 0.6, 0.46], by: [-0.2, -0.045, -1.02], turn: [-1.7, 0.9, 0.2], late: 0.2 }, g => bear(g, 0.36, 0.6, 0.46));          // face down at the foot end
   } else {
-    for (const s of [-1, 1]) sleep(s * 0.335, 0.55, 0.66, -0.2, 0.6, CLOTH.white, L.FABRIC, s > 0 ? [0.02, 0.05, -0.02] : [0.08, 0.06, -0.5], s > 0 ? [-0.7, 0.1, 0.1] : [0.25, 0.7, 0.05]); for (const s of [-1, 1]) if (!S || s > 0) sleep(s * 0.33, 0.62, 0.7, -0.75, 0.56, LIGHT(style.cloth[0], 1.15), L.STRIPES, s > 0 ? [-0.1, 0.12, 0.0] : [0.05, 0, 0.05], s > 0 ? [-0.3, 0, 0.5] : [-0.35, 0, -0.1]);
-    part({ at: [-0.04, 0.72, 0.47], by: [0.42, -0.08, -1.12], turn: [0.95, 0.6, 0], late: 0.2 }, g => pillow(g, -0.04, 0.72, 0.47, 0.6, 0.06, 0.36, style.accent[0], L.QUILT));
+    for (const s of [-1, 1]) sleep(s * 0.335, 0.55, 0.715, -0.18, 0.62, CLOTH.white, L.FABRIC, s > 0 ? [0.02, 0.05, -0.02] : [0.08, 0.06, -0.5], s > 0 ? [-0.7, 0.1, 0.1] : [0.25, 0.7, 0.05]); for (const s of [-1, 1]) if (!S || s > 0) sleep(s * 0.33, 0.66, 0.7, -0.8, 0.56, LIGHT(style.cloth[0], 1.15), L.STRIPES, s > 0 ? [-0.1, 0.12, 0.0] : [0.05, 0, 0.05], s > 0 ? [-0.3, 0, 0.5] : [-0.35, 0, -0.1]);
+    part({ at: [-0.04, 0.78, 0.45], by: [0.42, -0.14, -1.1], turn: [0.95, 0.6, 0], late: 0.2 }, g => pillow(g, -0.04, 0.78, 0.45, 0.5, 0.06, 0.36, style.accent[0], L.QUILT));
   }
   // pyjamas and socks on the sheet, the box from under the bed is out and open
   loot({ at: [-0.32, 0.56, -0.62], from: [0, 0.6, 0.3], ry: 0.5, late: 0.35 }, g => garment(g, style.cloth[1], { layer: L.STRIPES, r: 0.7 })); loot({ at: [0.2, 0.55, -0.32], from: [0, 0.6, 0.3], ry: 2, late: 0.5 }, g => sock(g, '#d9493c', CLOTH.white));
   loot({ at: [-0.36, 0, -1.22], from: [-0.3, 0.02, -0.5], ry: 0.24, spin: [0, 0, 0], hop: 0, late: 0.05 }, g => { g.paint('#b98f5e'); g.box(0, 0.022, 0, 0.5, 0.17, 0.32, 0, 'bt'); well(g, 0, 0.18, 0, 0.48, 0.3, '#3a2616'); for (const [i, q] of ['#d9493c', '#3f7fc4', '#e3b23c'].entries()) { g.paint(q); g.at(-0.14 + i * 0.13, 0.17, (i % 2 - 0.5) * 0.1, { ry: i, rx: 0.4 }, () => (i === 1 ? g.ball(0, 0.04, 0, 0.07, 0.07, 0.07, 7) : g.box(0, 0, 0, 0.09, 0.09, 0.09, 0))); } g.paint('#c9a070'); g.at(0.22, 0.14, -0.25, { rx: 0.9, ry: 0.2 }, () => g.box(0, 0, 0, 0.52, 0.03, 0.34, 0)); });
-  g.paint(CLOTH.white, L.FABRIC); g.box(0, 0.555, 0.41, 1.43, 0.045, 0.2, 0.018); for (const s of [-1, 1]) g.box(s * 0.712, 0.4, 0.41, 0.012, 0.18, 0.2, 0, s > 0 ? 'l' : 'r');          // the sheet folded over the quilt
+  g.paint(CLOTH.white, L.FABRIC); g.loft(0, 0.37, 0.41, [[0, 1.51, 0.2, 0.03], [0.17, 1.525, 0.2, 0.05], [0.215, 1.49, 0.19, 0.06], [0.235, 1.4, 0.16, 0.06]], { capEnd: true });          // the sheet folded over the quilt
 }
 // ---- a wooden wardrobe -----------------------------------------------------------------------------
 /** Behind the front door and in kitchens it is a coat closet or a pantry and white like the doors, in bedrooms it goes with the bed. */
@@ -48,12 +48,12 @@ const robe = style => (style.kind === 'bedroom' || style.kind === 'study' || !st
 function wardrobe(g, { rnd, style, part, loot }) {
   const c = robe(style), G = L.GRAIN, S = g.simple;
   g.paint(c, G); g.box(0, 0.1, 0.46, 1.42, 1.86, 0.03, 0, 'tb'); for (const s of [-1, 1]) { g.box(s * 0.715, 0.1, 0.02, 0.045, 1.86, 0.9, 0, 'tb'); if (!S) { g.paint(DEEP(c, 0.86), G); g.at(0, 0, 0, { ry: s * -Math.PI / 2 }, () => { for (const [y, h] of [[0.2, 0.72], [1.02, 0.84]]) panel(g, 0.02 * s, y, -0.7385, 0.74, h, c, G, { rail: 0.02, back: 0 }); }); g.paint(c, G); } }
-  g.box(0, 0.1, 0.02, 1.4, 0.05, 0.88, 0, 'b'); g.box(0, 0, 0.02, 1.46, 0.1, 0.9, 0, 'bt'); g.loft(0, 1.95, 0.0, [[0, 1.44, 0.92, 0.01], [0.05, 1.48, 0.96, 0.01], [0.11, 1.54, 1.02, 0.01], [0.13, 1.54, 1.02, 0.01]], { capStart: true, capEnd: true });
-  g.paint('#2a211c'); g.box(0, 0.15, 0.36, 1.38, 1.8, 0.01, 0, 'kbtlr'); for (const s of [-1, 1]) g.box(s * 0.69, 0.15, 0.02, 0.004, 1.8, 0.84, 0, s > 0 ? 'rfkbt' : 'lfkbt');
+  g.box(0, 0.1, 0.02, 1.4, 0.05, 0.88, 0, 'b'); g.box(0, 0, 0.02, 1.46, 0.1, 0.9, 0, 'bt'); g.loft(0, 1.95, 0.0, [[0, 1.476, 0.95, 0.01], [0.05, 1.49, 0.965, 0.01], [0.11, 1.54, 1.02, 0.01], [0.13, 1.54, 1.02, 0.01]], { capStart: true, capEnd: true });
+  g.paint(DEEP(c, 0.4), G); g.box(0, 0.15, 0.36, 1.38, 1.8, 0.01, 0, 'kbtlr'); for (const s of [-1, 1]) g.box(s * 0.69, 0.15, 0.02, 0.004, 1.8, 0.84, 0, s > 0 ? 'rfkbt' : 'lfkbt');
   g.paint(METAL.nickel); g.tube([[-0.69, 1.74, 0.04], [0.69, 1.74, 0.04]], 0.014, 5); g.paint(DEEP(c, 0.7), G); g.box(0, 1.82, 0.05, 1.38, 0.022, 0.8, 0, 'klr');
   const wear = [...style.cloth, CLOTH.white, CLOTH.denim, CLOTH.rust];
   for (let i = 0; i < (S ? 4 : 8); i++) {         // coats and shirts on hangers, seen when a door opens
-    const x = -0.6 + i * (S ? 0.36 : 0.165) + rnd() * 0.03, h = 0.7 + rnd() * 0.5; g.paint(pick(rnd, wear), L.FABRIC); g.loft(x, 1.69 - h, 0.05, [[0, 0.09, 0.5, 0.035], [h * 0.86, 0.085, 0.48, 0.035], [h, 0.03, 0.14, 0.012]], { capEnd: true });
+    const x = -0.6 + i * (S ? 0.36 : 0.165) + rnd() * 0.03, h = 0.7 + rnd() * 0.5; hung(g, x, 1.69, 0.05, h, 0.5, pick(rnd, wear));
   }
   for (const [x, q] of [[-0.42, CLOTH.leather], [0.1, CLOTH.brick]]) for (const s of [-0.06, 0.06]) { g.paint(q); g.loft(x + s, 0.15, -0.12, [[0, 0.09, 0.26, 0.035], [0.05, 0.085, 0.25, 0.035], [0.08, 0.07, 0.13, 0.03]], { capEnd: true }); }
   if (rnd() < 0.75) {                             // suitcase, boxes on top
@@ -78,7 +78,7 @@ function closet(g, o) {
   g.paint(c); for (const s of [-1, 1]) g.box(s * 0.97, 0, 0.02, 0.06, top, 0.96, 0, 'bt'); g.box(0, 2.25, -0.43, 1.88, top - 2.25, 0.05, 0, 'tlr'); g.box(0, 0, -0.43, 1.88, 0.03, 0.12, 0, 'blr');
   g.box(0, top - 0.09, 0, 2.05, 0.09, 1.03, 0, 't'); for (const s of [-1, 1]) g.box(s * 1.001, 0, 0.0, 0.022, 0.13, 0.96, 0, 'btk');          // cornice and skirting run round it as on the walls
   for (const s of [-1, 1]) g.box(s * 0.96, 0, -0.47, 0.09, 2.3, 0.025, 0, 'b'); g.box(0, 2.235, -0.47, 2.01, 0.1, 0.03, 0);                       // casing
-  g.paint('#b9b3a6', L.PLASTER); g.box(0, 0.0, 0.47, 1.88, top, 0.02, 0, 'kbtlr'); for (const s of [-1, 1]) g.box(s * 0.938, 0, 0.02, 0.004, 2.25, 0.88, 0, s > 0 ? 'rfkbt' : 'lfkbt'); g.paint('#8a8478'); g.box(0, 0.004, 0.02, 1.88, 0.004, 0.9, 0, 'blrfk');
+  g.paint('#b9b3a6', L.PLASTER); g.box(0, 0.0, 0.47, 1.88, top, 0.02, 0, 'btlr'); for (const s of [-1, 1]) g.box(s * 0.938, 0, 0.02, 0.004, 2.25, 0.88, 0, s > 0 ? 'rfkbt' : 'lfkbt'); g.paint('#8a8478'); g.box(0, 0.004, 0.02, 1.88, 0.004, 0.9, 0, 'blrfk');
   closetDoor(g, -JAMB + 0.48, -0.4, DOOR); pull(g, -JAMB + 0.09, -0.42);
   if (pantry) {                                   // cans, jars and cereal on deep shelves
     const FOOD = ['#b0382c', '#d3a23c', '#3f78a8', '#6f8f4a', '#e6dcc6', '#c4683a'];
@@ -100,7 +100,7 @@ function closet(g, o) {
     g.paint(METAL.nickel); g.tube([[-JAMB, 1.78, 0.06], [JAMB, 1.78, 0.06]], 0.015, 5); g.paint(WOOD.painted); g.box(0, 1.88, 0.2, 1.87, 0.025, 0.5, 0, 'klr');
     const wear = [...style.cloth, CLOTH.white, CLOTH.denim, CLOTH.rust], n = S ? 4 : 7, down = S ? [1] : [1, 3], gone = S ? [] : [4];
     for (let i = 0; i < n; i++) {                 // searched: one has slipped off its hanger, one lies in front of it, the last ones stay
-      const x = 0.12 + i * (S ? 0.2 : 0.112) + rnd() * 0.02, h = 0.75 + rnd() * 0.5, q = pick(rnd, wear), coat = g => { g.paint(q, L.FABRIC); g.loft(x, 1.73 - h, 0.06, [[0, 0.085, 0.5, 0.035], [h * 0.86, 0.08, 0.48, 0.035], [h, 0.03, 0.14, 0.012]], { capEnd: true }); };
+      const x = 0.12 + i * (S ? 0.2 : 0.112) + rnd() * 0.02, h = 0.75 + rnd() * 0.5, q = pick(rnd, wear), coat = g => hung(g, x, 1.73, 0.06, h, 0.5, q);
       const hanger = g => { if (!S) { g.paint(METAL.nickel); g.tube([[x, 1.62, -0.16], [x + 0.03, 1.73, 0.06], [x, 1.62, 0.28]], 0.007, 3); } };
       if (down[0] === i) part({ at: [x, 1.73, 0.06], by: [0.02, -0.16, -0.1], turn: [0.32, 0.5, 0.2], late: 0.1, loose: 0.7 }, coat, hanger); else if (down[1] === i || gone.includes(i)) away({ at: [x, 0.9, 0], by: [0, -0.6, -0.4], turn: [-0.6, 0.3, 0.2], late: 0.1 }, coat, hanger); else coat(g);
     }
@@ -118,12 +118,13 @@ function closet(g, o) {
     loot({ at: [0.4, 0, -0.66], from: [0.4, 1.1, 0], ry: 0.2, late: 0.2 }, g => { lump(g, 0, 0.1, 0.1, 0.6, 0.22, 0.36, w[1]); lump(g, 0.24, 0.08, -0.02, 0.36, 0.17, 0.28, w[2], 0.5); lump(g, -0.24, 0.08, 0.0, 0.34, 0.16, 0.28, w[0], 1); });
     loot({ at: [0.02, 0, -0.98], from: [0.3, 1.3, 0], ry: 0.7, late: 0.4 }, g => garment(g, w[4], { r: 0.2 })); loot({ at: [0.58, 0, -1.06], from: [0.4, 1.2, 0], ry: -0.6, late: 0.5 }, g => garment(g, w[3], { pants: true, r: 0.8, size: 0.9 })); loot({ at: [-0.28, 0, -0.74], from: [0.2, 0.9, 0], ry: 1.4, late: 0.6 }, g => sock(g, CLOTH.white, '#3f7fc4'));
   }
-  g.thin(() => { g.paint(pantry ? CLOTH.brick : pick(rnd, [CLOTH.denim, CLOTH.brick, CLOTH.mustard]), L.FABRIC); const w = 0.105; g.skin([[1.42, -0.2, 1.15], [1.4, -0.44, 1.05], [1.33, -0.498, 1], [1.05, -0.502, 0.95], [0.8, -0.496, 1.0]].map(([y, z, k], i) => Array.from({ length: 6 }, (_, j) => { const t = j / 5 - 0.5; return [0.855 + t * w * k * 1.2 - (i > 2 ? 0.012 * (i - 2) : 0), y, z - 0.016 * Math.cos(t * 5) + (j & 1) * 0.006]; })), { closed: false, flip: true }); });          // a sleeve caught in the door
+  const caught = pantry ? CLOTH.brick : pick(rnd, [CLOTH.denim, CLOTH.brick, CLOTH.mustard]);          // a sleeve caught in the door: it drops when somebody has pushed it open
+  away({ at: [0.86, 1.2, -0.44], by: [0.02, -0.95, -0.12], turn: [-0.5, 0.2, 0.2], late: 0.05 }, g => g.thin(() => { g.paint(caught, L.FABRIC); const w = 0.105; g.skin([[1.42, -0.2, 1.15], [1.4, -0.44, 1.05], [1.33, -0.498, 1], [1.05, -0.502, 0.95], [0.8, -0.496, 1.0]].map(([y, z, k], i) => Array.from({ length: 6 }, (_, j) => { const t = j / 5 - 0.5; return [0.855 + t * w * k * 1.2 - (i > 2 ? 0.012 * (i - 2) : 0), y, z - 0.016 * Math.cos(t * 5) + (j & 1) * 0.006]; })), { closed: false, flip: true }); }));
 }
 // ---- a white tub -------------------------------------------------------------------------------------
 function bathtub(g, { style, part, loot, shut, bare }) {
   const S = g.simple; g.paint(CERAMIC);
-  g.box(0, 0.0, -0.44, 1.94, 0.5, 0.06, 0, 'btk'); for (const s of [-1, 1]) g.box(s * 0.945, 0, 0.02, 0.05, 0.5, 0.88, 0, 'btf'); g.paint(DEEP(CERAMIC, 0.9)); g.box(0, 0.0, -0.473, 1.94, 0.07, 0.01, 0, 'bk'); g.paint(CERAMIC); if (!S) for (const y of [0.13, 0.42]) g.box(0, y, -0.474, 1.7, 0.016, 0.01, 0, 'k');
+  g.box(0, 0.0, -0.44, 1.94, 0.5, 0.06, 0, 'btk'); for (const s of [-1, 1]) g.box(s * 0.945, 0, 0.02, 0.05, 0.5, 0.88, 0, 'btf'); g.box(0, 0, 0.45, 1.94, 0.5, 0.02, 0, 'btflr'); g.paint(DEEP(CERAMIC, 0.9)); g.box(0, 0.0, -0.473, 1.94, 0.07, 0.01, 0, 'bk'); g.paint(CERAMIC); if (!S) for (const y of [0.13, 0.42]) g.box(0, y, -0.474, 1.7, 0.016, 0.01, 0, 'k');
   g.loft(0, 0.49, 0, [[0, 1.95, 0.97, 0.05], [0.055, 1.97, 0.985, 0.06], [0.075, 1.95, 0.965, 0.06], [0.075, 1.95, 0.965, 0.06], [0.074, 1.74, 0.76, 0.3], [0.05, 1.68, 0.7, 0.3], [-0.3, 1.5, 0.56, 0.26], [-0.35, 1.3, 0.4, 0.18]], { capEnd: true });
   g.paint(METAL.chrome); g.cyl(0.5, 0.142, 0, 0.03, 0.03, 0.006, 8);
   // taps and shower at the right end, seen from inside the room
@@ -144,7 +145,7 @@ function bathtub(g, { style, part, loot, shut, bare }) {
 function laundry(g, { rnd, style, loot, bare }) {
   const S = g.simple, W = L.WICKER, dark = DEEP(WICKER, 0.7);
   g.paint(WICKER, W); g.loft(0, 0, 0, [[0, 0.76, 0.76, 0.12], [0.4, 0.84, 0.84, 0.14], [0.76, 0.88, 0.88, 0.15]], {}); g.paint(DEEP(WICKER, 0.86), W); for (const [y, w] of S ? [[0.7, 0.9]] : [[0.0, 0.79], [0.36, 0.86], [0.7, 0.91]]) g.loft(0, y, 0, [[0, w - 0.01, w - 0.01, 0.13], [0.012, w + 0.015, w + 0.015, 0.14], [0.055, w + 0.015, w + 0.015, 0.14], [0.07, w - 0.01, w - 0.01, 0.13]], { capEnd: false });
-  g.paint(CLOTH.oatmeal, L.FABRIC); g.loft(0, 0.62, 0, [[0, 0.905, 0.905, 0.15], [0.17, 0.93, 0.93, 0.15], [0.18, 0.86, 0.86, 0.13], [0.04, 0.82, 0.82, 0.12]], {});          // linen lining turned over the edge
+  g.paint(CLOTH.oatmeal, L.FABRIC); g.loft(0, 0.62, 0, [[0, 0.905, 0.905, 0.15], [0.17, 0.93, 0.93, 0.15], [0.18, 0.845, 0.845, 0.13], [0.04, 0.82, 0.82, 0.12]], {});          // linen lining turned over the edge
   g.paint('#2a231d'); g.loft(0, 0.7, 0, [[0, 0.84, 0.84, 0.12], [0.001, 0.84, 0.84, 0.12]], { capEnd: true });
   for (const s of [-1, 1]) { g.paint(dark, W); g.tube([[s * 0.44, 0.52, -0.13], [s * 0.5, 0.58, -0.1], [s * 0.5, 0.58, 0.1], [s * 0.44, 0.52, 0.13]], 0.02, 5); }
   const wash = [style.cloth[0], CLOTH.white, CLOTH.sky, CLOTH.denim];
@@ -218,7 +219,7 @@ export const SPOT_MOVERS = {
       const n = g.simple ? 5 : 6, W = 1.46, X = i => (i / n - 0.5) * W, y = v => 0.125 + (v === 0 ? -0.02 : 0), Z = j => -(1.29 * j) / 6;
       g.paint('#ffffff', L.QUILT); g.loft(0, -0.14, -0.64, [[0, W + 0.03, 1.28, 0.05], [0.05, W + 0.05, 1.3, 0.06], [0.22, W + 0.03, 1.28, 0.08], [0.26, W - 0.05, 1.2, 0.1]], { capEnd: true });
       const shade = [[1, 1, 1], [0.86, 0.86, 0.86], [1, 0.96, 0.86]];           // patchwork on top
-      for (let j = 0; j < 5; j++) for (let i = 0; i < n; i++) { const k = (i * 2 + j) % 3; if (!k) continue; g.paint(shade[k], L.QUILT); const x0 = X(i) * 0.93, x1 = X(i + 1) * 0.93, z0 = -0.07 + Z(j) * 1.0, z1 = z0 - 0.215; g.quad([x0, y(1), z0], [x1, y(1), z0], [x1, y(1), z1], [x0, y(1), z1]); }
+      for (let j = 0; j < 5; j++) for (let i = 0; i < n; i++) { const k = (i * 2 + j) % 3; if (!k) continue; g.paint(shade[k], L.QUILT); const x0 = X(i) * 0.93, x1 = X(i + 1) * 0.93, z0 = -0.07 + Z(j) * 1.0, z1 = z0 - 0.215; g.quad([x0, y(1), z0], [x1, y(1), z0], [x1, y(1), z1], [x0, y(1), z1], [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]); }
     },
     pose(o, open, shake, found = 0) { o.rotation.x = open * 0.5 + Math.abs(shake) * 0.07 + found * 0.03; o.rotation.y = found * 0.09; o.rotation.z = shake * 0.03; o.scale.y = 1 + Math.abs(shake) * 0.35 + found * 0.75; o.scale.z = 1 - found * 0.52; o.position.y += found * 0.06; },          // searched: thrown back to the pillows
   }],

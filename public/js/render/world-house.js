@@ -20,7 +20,7 @@ export function surveyLevel(level) {
   const rnd = rng(level.seed ^ 0x51ed), paint = HOUSE_PAINT[Math.floor(rnd() * HOUSE_PAINT.length)], shift = Math.floor(rnd() * 4), out = [];
   const roomPaint = id => { const set = ROOM_PAINT[look(id)] ?? ROOM_PAINT.hall; return set[(variant[id] + shift) % set.length]; };
   const facade = [0, 1].map(up => (up ? { bands: [[WALL_H, LAYER.SIDING, paint.wall]], out: true, trim: TRIM } : { bands: [[PLINTH, LAYER.BRICK, paint.base], [WALL_H, LAYER.SIDING, paint.wall]], out: true, rail: PLINTH, trim: TRIM }));
-  const shedOut = { bands: [[WALL_H, LAYER.PLANKS, SHED.wall]], out: true, trim: SHED.post }, isShed = id => rooms[id]?.kind === 'shed';
+  const shedOut = { bands: [[7 * V, LAYER.PLANKS, SHED.wall], [WALL_H, LAYER.PLANKS, SHED.wall]], out: true, rail: 7 * V, trim: SHED.post }, isShed = id => rooms[id]?.kind === 'shed';
   const self = {
     paint, roomPaint, isShed,
     floorPaint: (kind, id) => {
@@ -185,6 +185,11 @@ function clearWall(level, survey, o, side, out, len) {
   }
   return true;
 }
+/** Does a door follow this close beside a window? Its architrave, lamp and hood need the wall: a shutter would go through them. */
+function doorNear(level, o, side) {
+  const alongX = o.axis === 'x', t = (alongX ? o.x : o.z) + side * o.w / 2, fix = Math.floor((alongX ? o.z : o.x) / CELL);
+  return [0.25, 0.75, 1.25].some(d => { const k = Math.floor((t + side * d) / CELL); return level.struct[alongX ? k + fix * N : fix + k * N] === S.DOOR; });
+}
 /** +1/-1 = which side of an opening (across the wall) is outdoors, 0 = neither. */
 export function outerSide(survey, o) {
   const cx = Math.floor(o.x / CELL - 1e-6), cz = Math.floor(o.z / CELL - 1e-6), dx = o.axis === 'x' ? 0 : 1, dz = 1 - dx;
@@ -219,7 +224,7 @@ export function buildWindows(g, glass, level, survey, tags, rnd) {
       if (out === 0) return;
       g.space = -1;
       const wide = Math.min(0.46, w / 2);
-      if ([-1, 1].every(s => clearWall(level, survey, o, s * flip, out, wide + 0.12))) for (const s of [-1, 1]) {
+      if ([-1, 1].every(s => clearWall(level, survey, o, s * flip, out, wide + 0.12) && !doorNear(level, o, s * flip))) for (const s of [-1, 1]) {
         tags.use(tags.any([id, wall(s, 1.5)]));
         shutter(g, s * (w / 2 + 0.115 + wide / 2), wide, survey.paint.shutter);
       }

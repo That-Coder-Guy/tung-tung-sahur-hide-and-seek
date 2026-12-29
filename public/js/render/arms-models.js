@@ -120,11 +120,11 @@ export class ArmGeo {
   ball(x, y, z, rx, ry = rx, rz = rx, w = 8, h = 5, from = 0, to = PI) {
     return this.at(x, y, z, { s: [rx, ry, rz] }, () => this.lathe(Array.from({ length: h + 1 }, (_, i) => { const a = to + (from - to) * i / h; return [max(0, sin(a)) < 1e-6 ? 0 : sin(a), -cos(PI - a)]; }), w, { caps: to < PI }));
   }
-  /** A bent pipe through points; r = radius or t => radius; flat = its thickness across `up`; closed = a ring. */
-  pipe(points, r, sides = 5, steps = 6, { closed = false, flat = 1, up = [0, 1, 0], caps = !closed } = {}) {
+  /** A bent pipe through points; r = radius or t => radius; flat = its thickness across `up`; closed = a ring; part = only this piece of it, [0 .. 1, 0 .. 1]. */
+  pipe(points, r, sides = 5, steps = 6, { closed = false, flat = 1, up = [0, 1, 0], caps = !closed, part = [0, 1] } = {}) {
     const curve = new CatmullRomCurve3(points.map(p => new Vector3(...p)), closed), rows = [], T = new Vector3(), A = new Vector3(), B = new Vector3(), C = new Vector3(), U = new Vector3(...up);
     for (let i = 0; i <= steps; i++) {
-      const t = i / steps, R = typeof r === 'number' ? r : r(t); curve.getPoint(t, C); curve.getTangent(t, T);
+      const t = mix(part[0], part[1], i / steps), R = typeof r === 'number' ? r : r(t); curve.getPoint(t, C); curve.getTangent(t, T);
       A.crossVectors(T, U).normalize(); B.crossVectors(A, T).normalize();
       rows.push(Array.from({ length: sides }, (_, k) => { const q = k / sides * TAU, x = cos(q), y = sin(q); return this.vert(C.x + (A.x * x + B.x * y * flat) * R, C.y + (A.y * x + B.y * y * flat) * R, C.z + (A.z * x + B.z * y * flat) * R, A.x * x + B.x * y, A.y * x + B.y * y, A.z * x + B.z * y); }));
       if (i) for (let k = 0; k < sides; k++) { const a = rows[i - 1][k], b = rows[i - 1][(k + 1) % sides], c = rows[i][k], d = rows[i][(k + 1) % sides]; this.tri(a, c, b); this.tri(b, c, d); }
@@ -178,9 +178,9 @@ function shotgun(g, simple) {
   g.paint(COAL, 0); g.at(0, 0.07, -0.655, { rx: -PI / 2 }, () => g.disc(0.025, 0, 1, n)); g.paint(STEEL, 0.9); g.at(0, 0.018, -0.53, { rx: -PI / 2 }, () => g.disc(0.023, 0, 1, n - 1));
   g.paint(BRASS, 0.8); g.block(0, 0.103, -0.63, 0.013, 0.016, 0.013);
   g.paint(BLACK, 0.7); g.block(0, 0.045, -0.03, 0.062, 0.105, 0.25, simple ? 0 : 0.012);                                                                          // receiver
-  g.paint(WALNUT, 0.45); g.block(0, 0.012, -0.36, 0.078, 0.072, 0.19, simple ? 0 : 0.018, null, 'wood');                                            // the pump
-  if (!simple) { g.paint('#7a3c18', 0.2); for (let i = 0; i < 3; i++) g.block(0, 0.004, -0.31 - i * 0.05, 0.081, 0.045, 0.012); }
-  g.paint(WALNUT, 0.45); g.block(0, -0.03, 0.2, 0.058, 0.105, 0.29, simple ? 0 : 0.017, p => { const k = (p[2] + 0.145) / 0.29; p[1] = p[1] * mix(0.55, 1.12, k) - 0.05 * k + 0.02; }, 'wood');       // the stock drops towards the end
+  g.paint(WALNUT, 0.45); g.block(0, 0.012, -0.36, 0.066, 0.066, 0.21, simple ? 0 : 0.016, null, 'wood');                                            // the pump
+  if (!simple) { g.paint('#7a3c18', 0.2); for (let i = 0; i < 3; i++) g.block(0, 0.006, -0.31 - i * 0.05, 0.069, 0.042, 0.012); }
+  g.paint(WALNUT, 0.45); g.block(0, -0.03, 0.2, 0.058, 0.105, 0.29, simple ? 0 : 0.017, p => { const k = (p[2] + 0.145) / 0.29; p[0] *= mix(0.68, 1, k); p[1] = p[1] * mix(0.42, 1.12, k) - 0.05 * k + 0.018; }, 'wood');       // thin where the hand goes round it, and it drops towards the end
   g.paint('#ff7a3c', 0.1); g.block(0, -0.063, 0.352, 0.06, 0.12, 0.022);
   g.paint(COAL, 0.4); g.pipe([[0, -0.005, 0.045], [0, -0.055, 0.03], [0, -0.055, -0.025], [0, -0.005, -0.04]], 0.0075, simple ? 3 : 4, simple ? 3 : 4, { up: [1, 0, 0], caps: false });
   if (simple) { g.paint(RED, 0.5); g.block(0.038, 0.05, -0.03, 0.016, 0.05, 0.1); }
@@ -204,7 +204,7 @@ function bazooka(g, simple) {
 }
 function flashbang(g, simple) {
   const n = simple ? 6 : 8, holes = simple ? 4 : 5;
-  g.paint('#5b6f86', 0.6); g.lathe(simple ? [[0.045, -0.08], [0.045, 0.07]] : [[0.036, -0.085], [0.044, -0.077], [0.044, 0.067], [0.036, 0.075]], n, { caps: 'top' });
+  g.paint('#5b6f86', 0.6); g.lathe(simple ? [[0.045, -0.08], [0.045, 0.07]] : [[0.036, -0.085], [0.044, -0.077], [0.044, 0.067], [0.036, 0.075]], n);
   g.paint('#ffe14d', 0.4, 1.1); g.lathe([[0.047, 0.032], [0.047, 0.054]], n, { caps: false });
   g.paint('#1b2030', 0); for (let i = 0; i < holes; i++) { const a = (i + 0.5) / holes * TAU; for (const y of simple ? [-0.025] : [0, -0.045]) g.at(sin(a) * 0.0452, y, -cos(a) * 0.0452, { ry: -a }, () => g.card(0.017, simple ? 0.05 : 0.024, 'white')); }
   g.paint(TIN, 0.8); g.block(0, 0.09, 0, 0.034, 0.038, 0.034); g.block(0, 0.052, 0.054, 0.022, 0.115, 0.009, 0, p => { p[2] += 0.02 * (0.5 - p[1] / 0.115) ** 2; });
@@ -232,35 +232,34 @@ function claymore(g, simple) {
 function beartrap(g, simple) {
   const R = 0.235, n = simple ? 7 : 12, arc = simple ? 5 : 8, T = simple ? 5 : 7, tube = simple ? 3 : 4;
   g.paint('#8fa0bb', 0.7); g.pipe(Array.from({ length: 12 }, (_, i) => [cos(i / 12 * TAU) * R * 0.93, 0.014, sin(i / 12 * TAU) * R * 0.93]), 0.0125, tube, n, { closed: true });
-  g.block(0, 0.013, 0, 0.035, 0.014, R * 1.8);
+  g.only(0, () => g.block(0, 0.013, 0, 0.035, 0.014, R * 1.8));                                                                       // shut: his foot is on it, and it must not come out between his toes
   for (const s of [-1, 1]) g.moving(0, 0, 0, -s * 1.44, () => {                                                                      // two jaws that swing up about the x axis
     g.paint(TIN, 0.85, 1.1); g.pipe(Array.from({ length: 7 }, (_, i) => { const a = i / 6 * PI; return [cos(a) * R, 0.026, s * sin(a) * R]; }), simple ? 0.017 : 0.0155, tube, arc, { caps: false });
     g.paint('#ffffff', 0.6, 1.15); for (let i = 0; i < T; i++) { const a = (i + 0.5 + (s > 0 ? 0.25 : -0.25)) / T * PI; g.spike(cos(a) * R, 0.03, s * sin(a) * R, 0.026, [-cos(a) * 0.012, 0.082, -s * sin(a) * 0.012]); }
   });
-  g.paint(RED, 0.6); g.at(0, 0.02, 0, {}, () => g.lathe([[0.082, 0], [0.074, 0.02]], simple ? 6 : 8, { caps: 'top' }));                                          // the plate one must not step on
+  g.paint(RED, 0.6); g.only(0, () => g.at(0, 0.02, 0, {}, () => g.lathe([[0.082, 0], [0.074, 0.02]], simple ? 6 : 8, { caps: 'top' })));                                          // the plate one must not step on
   g.paint('#5e6d88', 0.6); for (const s of [-1, 1]) { g.block(s * (R + 0.055), 0.024, 0, 0.13, 0.024, 0.052, 0, p => { if (p[0] * s > 0) p[2] *= 0.6; }); if (!simple) g.rod([s * (R - 0.002), 0.006, 0], [s * (R - 0.002), 0.06, 0], 0.022, 0.018, 5); }
   g.paint(TIN, 0.7); for (let i = 0; i < (simple ? 0 : 2); i++) g.at(R + 0.14 + i * 0.045, 0.014, i % 2 ? 0.008 : 0, { rx: i % 2 ? PI / 2 : 0.2 }, () => g.pipe([[-0.028, 0, 0], [0, 0, 0.015], [0.028, 0, 0], [0, 0, -0.015]], 0.006, 3, 4, { closed: true }));
 }
 const BRICK_COLORS = ['#ff3b3b', '#2f8bff', '#ffd21f', '#37d067', '#ff8a1f', '#ffffff', '#b45cff'];
 function bricks(g, simple) {
-  const n = simple ? 11 : 19, real = simple ? 4 : 7, reach = ARMS[ITEM.BRICKS].radius;
+  const n = simple ? 11 : 19, studs = simple ? [0, 2, 8] : [0, 1, 2, 3, 4, 8], reach = ARMS[ITEM.BRICKS].radius, h = 0.07, d = 0.046, twist = [0, 0.5, 0, 0.7, 0.25];
   for (let i = 0; i < n; i++) {
-    const r = reach * 0.93 * Math.sqrt((i + 0.6) / n), a = i * 2.399963 + 0.4, x = cos(a) * r, z = sin(a) * r, ry = i * 1.9, l = [0.18, 0.135, 0.18][i % 3], lying = i % 5 === 3, h = 0.07;
-    // in somebody's arms they are a tidy tower, three to a layer, with one that will not stay
-    const layer = Math.floor(i / 4), k = i % 4, px = (k % 2 - 0.5) * 0.14, pz = ((k >> 1) - 0.5) * 0.095, py = layer * h;
+    const r = reach * 0.93 * Math.sqrt((i + 0.6) / n), a = i * 2.399963 + 0.4, x = cos(a) * r, z = sin(a) * r, l = [0.18, 0.135, 0.18][i % 3];
+    // in somebody's arms they are a tidy tower, four round a hole to a layer, with one on top that will not stay; scattered, some of them lie on their side
+    const layer = Math.floor(i / 4), top = i === n - 1, q = top ? 0.9 : twist[layer] + (i % 4) * PI / 2, o = top ? [0.012, 0] : [-0.046, 0.091], px = o[0] * cos(q) + o[1] * sin(q), pz = -o[0] * sin(q) + o[1] * cos(q), py = (layer + top) * h, side = i === 0 || i === 8 ? 1 : i === 2 ? -1 : 0;
     g.paint(BRICK_COLORS[i % 7], 0.65, 1.1);
-    g.moving(x - px, lying ? 0.0 - py : -py, z - pz, 0, () => g.at(px, py + (lying ? 0.04 : 0), pz, { ry, rx: lying ? PI / 2 : 0 }, () => {
-      const y0 = lying ? -0.045 : 0, w = l / 2, d = 0.046;
-      for (const [nx, ny, nz, c] of [[0, 1, 0, [[-w, h, d], [w, h, d], [w, h, -d], [-w, h, -d]]], [0, 0, 1, [[-w, 0, d], [w, 0, d], [w, h, d], [-w, h, d]]], [0, 0, -1, [[w, 0, -d], [-w, 0, -d], [-w, h, -d], [w, h, -d]]], [1, 0, 0, [[w, 0, d], [w, 0, -d], [w, h, -d], [w, h, d]]], [-1, 0, 0, [[-w, 0, -d], [-w, 0, d], [-w, h, d], [-w, h, -d]]]]) {
-        const v = c.map(([x, y, z], j) => g.vert(x, y + y0, z, nx, ny, nz, ny && i >= real ? uvIn('studs', j === 1 || j === 2 ? 1 : 0, j > 1 ? 1 : 0) : null)); g.tri(v[0], v[1], v[2]); g.tri(v[0], v[2], v[3]);
-      }
-      if (i < real) for (const s of [-1, 1]) g.at(s * l * 0.25, h + y0, 0, {}, () => g.lathe([[0.029, 0], [0.029, 0.021]], simple ? 5 : 6, { caps: 'top' }));
+    g.moving(x - px, side ? d + 0.001 + side * pz : -py, z - (side ? side * (py + h / 2) : pz), side * PI / 2, () => g.at(px, py, pz, { ry: q }, () => {
+      const w = l / 2, face = (nx, ny, nz, c) => { const v = c.map(([x, y, z], j) => g.vert(x, y, z, nx, ny, nz, ny > 0 && !studs.includes(i) ? uvIn('studs', j === 1 || j === 2 ? 1 : 0, j > 1 ? 1 : 0) : null)); g.tri(v[0], v[1], v[2]); g.tri(v[0], v[2], v[3]); };
+      face(0, 1, 0, [[-w, h, d], [w, h, d], [w, h, -d], [-w, h, -d]]); face(0, 0, 1, [[-w, 0, d], [w, 0, d], [w, h, d], [-w, h, d]]); face(0, 0, -1, [[w, 0, -d], [-w, 0, -d], [-w, h, -d], [w, h, -d]]); face(1, 0, 0, [[w, 0, d], [w, 0, -d], [w, h, -d], [w, h, d]]); face(-1, 0, 0, [[-w, 0, -d], [-w, 0, d], [-w, h, d], [-w, h, -d]]);
+      if (studs.includes(i)) for (const s of [-1, 1]) g.at(s * l * 0.25, h, 0, {}, () => g.lathe([[0.029, 0], [0.029, 0.021]], simple ? 5 : 6, { caps: 'top' }));
+      g.paint(BRICK_COLORS[i % 7], 0, 0.55); face(0, -1, 0, [[-w, 0, -d], [w, 0, -d], [w, 0, d], [-w, 0, d]]);                          // the hollow below
     }));
   }
 }
 function clock(g, simple) {
   const n = simple ? 10 : 14;
-  g.paint('#ff4438', 0.7); g.at(0, 0.175, 0, { rx: PI / 2 }, () => { g.lathe(simple ? [[0.135, -0.05], [0.135, 0.05]] : [[0.122, -0.055], [0.138, -0.04], [0.138, 0.04], [0.122, 0.055]], n, { caps: false }); g.paint('#ffffff', 0.2, 1.15); g.disc(simple ? 0.134 : 0.122, -0.053, -1, n, 'dial'); g.paint('#ffffff', 0.2); g.disc(simple ? 0.134 : 0.122, 0.053, 1, n, 'dial', PI); });
+  g.paint('#ff4438', 0.7); g.at(0, 0.175, 0, { rx: PI / 2 }, () => { g.lathe(simple ? [[0.135, -0.05], [0.135, 0.05]] : [[0.122, -0.055], [0.138, -0.04], [0.138, 0.04], [0.122, 0.055]], n, { caps: false }); g.paint('#ffffff', 0.2, 1.15); g.disc(simple ? 0.134 : 0.122, -0.053, -1, n, 'dial'); g.paint('#ffffff', 0.2); g.disc(simple ? 0.134 : 0.122, 0.053, 1, n, 'dial'); });
   g.paint(BRASS, 0.9); for (const s of [-1, 1]) { g.at(s * 0.085, 0.3, 0, { rz: -s * 0.5 }, () => g.ball(0, 0, 0, 0.066, 0.058, 0.066, simple ? 6 : 8, simple ? 2 : 3, 0, PI / 2)); g.rod([s * 0.075, 0.075, 0], [s * 0.115, 0, 0], 0.019, 0.015, simple ? 4 : 5); }
   g.paint(COAL, 0.5); g.rod([0, 0.3, 0], [0, 0.365, 0], 0.009, 0.009, 4, false); g.block(0, 0.366, 0, 0.055, 0.026, 0.026);
   g.pipe([[-0.085, 0.35, 0], [-0.05, 0.4, 0], [0.05, 0.4, 0], [0.085, 0.35, 0]], 0.0085, simple ? 3 : 4, simple ? 3 : 5, { up: [0, 0, 1], caps: false });
@@ -275,7 +274,11 @@ function rocket(g, simple) {
 function junk(g, simple) {
   const lots = simple ? 5 : 7;
   JUNK_KINDS.forEach((kind, i) => g.only(i, () => ({
-    sock() { for (const [p, css, r] of [[[[0, 0.12, 0.02], [0, 0.085, 0.02]], '#ff5a8a', 0.041], [[[0, 0.085, 0.02], [0, 0.02, 0.022], [0, -0.045, 0.01]], '#ffffff', 0.036], [[[0, -0.045, 0.01], [0, -0.075, -0.045], [0, -0.075, -0.1]], '#59c6ff', 0.036]]) { g.paint(css, 0); g.pipe(p, r, 6, p.length, { flat: 0.6, up: [1, 0, 0] }); } },
+    sock() {
+      const path = [[0, 0.135, 0.03], [0, 0.07, 0.034], [0, 0, 0.034], [0, -0.062, 0.012], [0, -0.08, -0.05], [0, -0.076, -0.115]], wide = t => (t > 0.97 ? 0.018 : 0.039 + 0.006 * (t < 0.2) + 0.012 * max(0, 1 - abs(t - 0.6) / 0.2));
+      for (const [from, to, css, steps] of [[0, 0.19, '#ff5a8a', 1], [0.19, 0.5, '#ffffff', 1], [0.5, 0.72, '#59c6ff', 2], [0.72, 0.86, '#ffffff', 1], [0.86, 1, '#59c6ff', 2]]) { g.paint(css, 0); g.pipe(path, wide, 6, steps, { flat: 0.62, up: [1, 0, 0], part: [from, to], caps: to === 1 }); }
+      g.paint('#8a2348', 0); g.at(0, 0.128, 0.03, { s: [0.62, 1, 1] }, () => g.disc(0.043, 0, 1, 6));                  // one looks into it
+    },
     sandwich() { const wedge = (y, h, css, s) => { g.paint(css, 0.1); g.at(0, y, 0, {}, () => { const v = [[-0.1, 0.08], [0.1, 0.08], [0.1, -0.12]].map(([x, z]) => [x * s, z * s]); for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) { const p = v[a], q = v[b], nx = p[1] - q[1], nz = q[0] - p[0], w = [[p, 0], [q, 0], [q, h], [p, h]].map(([c, y]) => g.vert(c[0], y, c[1], -nx, 0, -nz)); g.tri(w[0], w[1], w[2]); g.tri(w[0], w[2], w[3]); } const t = v.map(c => g.vert(c[0], h, c[1], 0, 1, 0)), u = v.map(c => g.vert(c[0], 0, c[1], 0, -1, 0)); g.tri(...t); g.tri(u[0], u[2], u[1]); }); }; wedge(-0.04, 0.03, '#ffe0a8', 1); wedge(-0.01, 0.014, '#5bd04a', 1.1); wedge(0.004, 0.012, '#ffc531', 1.05); wedge(0.016, 0.032, '#ffe0a8', 1); },
     papers() { for (const [dz, rz] of [[0.012, 0.16], [0, -0.09]]) for (const s of [0, PI]) g.at(0, 0, dz + (s ? 0.002 : 0), { ry: s, rz: s ? -rz : rz }, () => { g.paint('#ffffff', 0, 1.1); g.card(0.17, 0.235, 'paper'); }); },
     duck() { g.paint('#ffd21f', 0.8, 1.1); g.ball(0, -0.03, 0.01, 0.075, 0.056, 0.092, lots + 1, 4); g.ball(0, 0.05, -0.035, 0.05, 0.05, 0.05, lots + 1, 4); g.spike(0, 0.0, 0.085, 0.028, [0, 0.05, 0.04]); g.paint('#ff7a1f', 0.6); g.block(0, 0.043, -0.09, 0.05, 0.016, 0.045); g.paint('#101018', 0.9); for (const s of [-1, 1]) g.ball(s * 0.026, 0.065, -0.074, 0.009, 0.012, 0.007, 5, 3); },
@@ -291,4 +294,4 @@ export function buildArm(id, simple = false) { const g = new ArmGeo(simple); ARM
 /** { [id]: triangles } of all models. */
 export const armTriangles = (simple = false) => Object.fromEntries(Object.keys(ARM_MODELS).map(id => [id, buildArm(id, simple).triangles]));
 /** What section 10 of the contract allows, [high, low]. */
-export const ARM_LIMITS = { [ITEM.GLOCK]: [240, 120], [ITEM.SHOTGUN]: [380, 180], [ITEM.BAZOOKA]: [420, 200], [ITEM.FLASH]: [160, 80], [ITEM.CLAYMORE]: [260, 130], [ITEM.BEARTRAP]: [420, 200], [ITEM.BRICKS]: [420, 220], [ITEM.CLOCK]: [300, 160], [ITEM.JUNK]: [600, 460], [ROCKET]: [120, 60] };
+export const ARM_LIMITS = { [ITEM.GLOCK]: [240, 120], [ITEM.SHOTGUN]: [380, 180], [ITEM.BAZOOKA]: [420, 200], [ITEM.FLASH]: [170, 80], [ITEM.CLAYMORE]: [260, 130], [ITEM.BEARTRAP]: [420, 200], [ITEM.BRICKS]: [420, 220], [ITEM.CLOCK]: [300, 160], [ITEM.JUNK]: [600, 460], [ROCKET]: [120, 60] };

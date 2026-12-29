@@ -10,6 +10,7 @@ import { paints } from './wreck/looks.js';
 import { testLevel } from './wreck/room.js';
 import { createBoards } from '../public/js/render/world-boards.js';
 import { getOpenings } from '../public/js/shared/breakables.js';
+import { createDebris, plankShape } from '../public/js/render/debris.js';
 
 const mat = () => new THREE.MeshBasicMaterial(), mats = () => ({ surface: mat(), glass: mat(), roof: mat() });
 const setup = (level, quality = 'low') => { const ruin = new Ruin(level), looks = paints(level), wreck = createWreck(THREE, { level, ruin, mats: mats(), lightGrid: null, quality, ...looks }); return { level, ruin, looks, wreck }; };
@@ -140,4 +141,12 @@ test('a floor that falls is drawn as a hole in the very next frame, however much
   assert.ok(ids.length); wreck.hurry(ids); wreck.change(ruin, change);                       // the order in which render/collapse.js and game.js say it
   for (let i = 0; i < 4 && ids.some(id => wreck.waits(id)); i++) wreck.update(0.016, { eye });
   assert.deepEqual(ids.filter(id => wreck.waits(id)), [], 'after four frames'); assert.ok(wreck.busy, 'the rest still waits');
+});
+
+test('a board that flies past right in front of the lens is left out for that moment, and is there again at rest', () => {
+  const debris = createDebris(new THREE.MeshBasicMaterial(), { capacity: 400, maxLive: 9, floorAt: () => 0, blocked: () => false, storeyTag: () => 0 }), lens = { x: 0, y: 1.5, z: 0 };
+  debris.add(plankShape(() => 0.5, 1.2, 0.3, 0.03, '#c89a60'), [0, 1.6, -0.4], null, [0, 0, 0], [0, 0, 0]);
+  const wide = () => { const P = debris.mesh.geometry.attributes.position; let lo = 9, hi = -9; for (let i = 0; i < debris.mesh.geometry.drawRange.count; i++) { lo = Math.min(lo, P.getX(i)); hi = Math.max(hi, P.getX(i)); } return hi - lo; };
+  debris.update(0.02, lens); assert.ok(wide() < 0.01, `${wide()}`);
+  for (let i = 0; i < 400; i++) debris.update(0.02, lens); assert.equal(debris.stats().live, 0); assert.ok(wide() > 1, `${wide()}`); debris.dispose();
 });

@@ -293,29 +293,29 @@ export class Geo {
   }
   /**
    * Finish into chunks that share one vertex buffer: one per room and side, outdoors one per square of `size` metres (leaves: twice as wide).
-   * [{ geometry, twoSided, space, box, shell }]: the first `shell` indices are the house, the rest is what stands in it. What is seen from
-   * several spaces is in the chunk of each. Leaves and cloth indoors are one chunk of space null. Undersides lying on the ground are dropped.
+   * [{ geometry, twoSided, space, box, shell, twins }]: the first `shell` indices are the house, the rest is what stands in it. What is seen from
+   * several spaces is in the chunk of each; the first `twins` indices of a room are in a chunk of the outdoors, too. Leaves and cloth indoors are one chunk of space null. Undersides lying on the ground are dropped.
    */
   chunks(size) {
-    const { v, idx } = this, buf = this.buffer(), parts = new Map(), add = (key, two, space, f, t) => {
+    const { v, idx } = this, buf = this.buffer(), parts = new Map(), add = (key, two, space, f, t, twin = false) => {
       let p = parts.get(key);
-      if (!p) parts.set(key, p = { two, space, shell: [], rest: [], box: new THREE.Box3() });
-      (f & STUFF ? p.rest : p.shell).push(idx[t], idx[t + 1], idx[t + 2]);
+      if (!p) parts.set(key, p = { two, space, twins: [], shell: [], rest: [], box: new THREE.Box3() });
+      (f & STUFF ? p.rest : twin ? p.twins : p.shell).push(idx[t], idx[t + 1], idx[t + 2]);
       for (let q = 0; q < 3; q++) { const i = idx[t + q] * STRIDE; p.box.expandByPoint(point.set(v[i], v[i + 1], v[i + 2])); }
     };
     for (let t = 0; t < this.ni; t += 3) {
       const a = idx[t] * STRIDE, b = idx[t + 1] * STRIDE, c = idx[t + 2] * STRIDE, f = this.flags[t / 3], two = f & TWO_SIDED, w = (two ? 6 : 3) * size;
       if (v[a + 4] < -0.9 && v[a + 1] < 0.05 && v[b + 1] < 0.05 && v[c + 1] < 0.05) continue;
-      const one = s => {
+      const one = (s, twin) => {
         if (s < 0) add(-2 - (Math.floor((v[a] + v[b] + v[c]) / w) * 64 + Math.floor((v[a + 2] + v[b + 2] + v[c + 2]) / w)) * 2 - (two ? 1 : 0), two, -1, f, t);
-        else if (two) add('cloth', two, null, f, t); else add(s, two, s, f, t);
+        else if (two) add('cloth', two, null, f, t); else add(s, two, s, f, t, twin);
       }, s = this.spaces[t / 3];
-      if (typeof s === 'number') one(s); else if (two) one(Math.max(...s)); else for (const q of s) one(q);
+      if (typeof s === 'number') one(s); else if (two) one(Math.max(...s)); else for (const q of s) one(q, s.includes(-1));
     }
     return [...parts.values()].map(p => {
-      const geometry = this.geometry(buf, p.shell.concat(p.rest));
+      const geometry = this.geometry(buf, p.twins.concat(p.shell, p.rest));
       geometry.boundingBox = p.box.expandByScalar(0.02); geometry.boundingSphere = p.box.getBoundingSphere(new THREE.Sphere());
-      return { geometry, twoSided: !!p.two, space: p.space, box: p.box, shell: p.shell.length };
+      return { geometry, twoSided: !!p.two, space: p.space, box: p.box, shell: p.twins.length + p.shell.length, twins: p.twins.length };
     });
   }
   /** Everything that throws a shadow, over the buffer of another geometry of this builder. */
@@ -332,6 +332,7 @@ export function circle(x, y, z, rx, rz, seg) {
   return out;
 }
 export function roundRect(x, y, z, w, d, r, steps = 3) {
+  r = Math.min(r, w / 2, d / 2);                  // or thin things turn inside out at their corners
   const out = [], hw = w / 2 - r, hd = d / 2 - r;
   for (const [sx, sz, a0] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]]) for (let i = 0; i <= steps; i++) {
     const a = (a0 + i / steps) * Math.PI / 2;

@@ -146,6 +146,7 @@ export function buildRails(g, level, survey, tags) {
   g.tag = 0; g.storey = 0; g.space = -1;
 }
 
+const SHED_OUT = 0.3;
 /** Roofs. Tiles go into `tiles` (one mesh, the shape of buildRoofPart in wound.js), eaves, gables and flat roofs into g. */
 export function buildRoofs(g, tiles, level, survey, tags, rnd) {
   let best = null;
@@ -158,7 +159,12 @@ export function buildRoofs(g, tiles, level, survey, tags, rnd) {
     if (r.kind === 'flat') {
       if (k === level.storeys) { const [layer, color] = FLOOR_PAINT[FLOOR.GRAVEL]; g.paint(shed ? SHED.roof : color, layer); greedy(i => (own[i] ? tagOf(i) : null), (a, b, c, d, tag) => { g.tag = tag; slab(g, a * CELL, b * CELL, c * CELL, d * CELL, y1 + 0.005); }); }
       rims((i, dx, dz) => (own[i] && !own[i + dx + dz * N] && !higher(i + dx + dz * N) ? tagOf(i) : null), (P, Q, [nx, nz], tag) => {       // a kerb all round
-        g.tag = tag; g.paint(shed ? SHED.post : TRIM); g.box((P[0] + Q[0]) / 2 - nx * 0.06, y1 - 0.06, (P[1] + Q[1]) / 2 - nz * 0.06, nx ? 0.2 : Q[0] - P[0] + 0.12, 0.22, nx ? Q[1] - P[1] + 0.12 : 0.2, 0);
+        g.tag = tag;
+        if (shed) {                              // the shed gets a felt roof that stands out over its walls on a white board, or it would be a crate
+          const len = (nx ? Q[1] - P[1] : Q[0] - P[0]) + 2 * SHED_OUT, box = (t, out, y, h, open) => g.box((P[0] + Q[0]) / 2 - nx * (t / 2 - out), y, (P[1] + Q[1]) / 2 - nz * (t / 2 - out), nx ? t : len, h, nx ? len : t, 0, open);
+          g.paint(SHED.post); box(SHED_OUT + 0.1, SHED_OUT - 0.03, y1 - 0.1, 0.14, 't'); g.paint(SHED.roof); box(SHED_OUT + 0.2, SHED_OUT, y1 + 0.04, 0.07, ''); return;
+        }
+        g.paint(TRIM); g.box((P[0] + Q[0]) / 2 - nx * 0.06, y1 - 0.06, (P[1] + Q[1]) / 2 - nz * 0.06, nx ? 0.2 : Q[0] - P[0] + 0.12, 0.22, nx ? Q[1] - P[1] + 0.12 : 0.2, 0);
       });
       continue;
     }
@@ -197,7 +203,7 @@ export function buildRoofs(g, tiles, level, survey, tags, rnd) {
       facing(tiles, [[a.x, y1 + a.h, a.z], [b.x, y1 + b.h, b.z], [b.X, b.y, b.Z], [a.X, a.y, a.Z]], [0, 1, 0], [uv(a.x, a.z), uv(b.x, b.z), uv(b.X, b.Z), uv(a.X, a.Z)]);
       g.paint(shed ? SHED.post : EAVES); facing(g, [[a.X, a.y - 0.17, a.Z], [b.X, b.y - 0.17, b.Z], [b.X, b.y + 0.015, b.Z], [a.X, a.y + 0.015, a.Z]], n);
       g.paint(shed ? SHED.soffit : SOFFIT, L.PLANKS); facing(g, [[a.x, a.y - 0.17, a.z], [b.x, b.y - 0.17, b.z], [b.X, b.y - 0.17, b.Z], [a.X, a.y - 0.17, a.Z]], [0, -1, 0], [a, b].flatMap(q => [[q.x, q.z]]).concat([[b.X, b.Z], [a.X, a.Z]]));
-      if (a.h || b.h) { g.tag = 0; g.paint(shed ? SHED.wall : survey.paint.wall, shed ? L.PLANKS : L.SIDING); const u = q => (nx ? q.z * -nx : q.x * nz); facing(g, [[a.x, y1, a.z], [b.x, y1, b.z], [b.x, y1 + b.h, b.z], [a.x, y1 + a.h, a.z]], n, [[u(a), 0], [u(b), 0], [u(b), sidingV(b.h)], [u(a), sidingV(a.h)]]); }
+      if (a.h || b.h) { g.tag = 0; g.paint(shed ? SHED.wall : survey.paint.wall, shed ? L.PLANKS : L.SIDING); const u = q => (nx ? q.z * -nx : q.x * nz), low = 0.03; facing(g, [[a.x, y1 - low, a.z], [b.x, y1 - low, b.z], [b.x, y1 + b.h, b.z], [a.x, y1 + a.h, a.z]], n, [[u(a), sidingV(-low)], [u(b), sidingV(-low)], [u(b), sidingV(b.h)], [u(a), sidingV(a.h)]]); }
     });
     if (!shed) dormers(H, exposed, own, (x, z, dx, dz) => {
       const i = Math.floor(x / CELL) + Math.floor(z / CELL) * N, at = d => { const X = x - dx * d, Z = z - dz * d; return { piece: tags.tile(Math.floor(X / CELL) + Math.floor(Z / CELL) * N, k), x: X, y: k * STOREY_H - 0.15, z: Z }; };

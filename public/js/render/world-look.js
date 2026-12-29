@@ -42,6 +42,7 @@ export const STAIR = { tread: '#b98350', side: '#f2efe7', rail: '#8a5a38', riser
 
 const drywall = (color, top = LAYER.PLASTER) => ({ bands: [[WALL_H, top, color]] });
 const panelled = (low, color, top) => ({ bands: [[0.9, LAYER.WAINSCOT, low], [WALL_H, top, color]], rail: 0.9 });
+/** The white ledge on the tiles runs under the mirror (from 1.145 m), not across it. */
 const tiled = (h, tile, color) => ({ bands: [[h, LAYER.WALLTILE, tile], [WALL_H, LAYER.PLASTER, color]], rail: h });
 /**
  * Wall dressing per room kind, bottom to top: [upTo, layer, colour]. rail = height of a chair rail. A house takes one set per room, rooms of
@@ -52,7 +53,7 @@ export const ROOM_PAINT = {
   kitchen: [drywall('#e9d9a8'), drywall('#bfccc0'), drywall('#ecdfc2'), drywall('#b3c9d4')],
   bedroom: [drywall('#9fb7c6'), drywall('#d9c3b4', LAYER.SPRIGS), drywall('#afc3a8'), drywall('#d8cdb8', LAYER.STRIPES)],
   kids: [drywall('#9fb7d2', LAYER.STARS), drywall('#e6bfc4'), drywall('#b3d2ae'), drywall('#efdc9f', LAYER.STARS), drywall('#c4b7dc')],
-  bathroom: [tiled(1.4, '#f5f3ee', '#b4cdd3'), tiled(1.4, '#f5f3ee', '#c3d0b8'), tiled(1.7, '#eef2f1', '#e2d3b0'), tiled(1.4, '#f5f3ee', '#c9d3e0')],
+  bathroom: [tiled(1.07, '#f5f3ee', '#b4cdd3'), tiled(1.07, '#f5f3ee', '#c3d0b8'), tiled(1.07, '#eef2f1', '#e2d3b0'), tiled(1.07, '#f5f3ee', '#c9d3e0')],
   hall: [panelled('#f3f0e8', '#d8c9a9', LAYER.PLASTER), panelled('#f3f0e8', '#b7c2b0', LAYER.STRIPES), panelled('#f3f0e8', '#b2c6d6', LAYER.PLASTER), panelled('#f3f0e8', '#e0cba0', LAYER.STRIPES)],
   dining: [panelled('#f3f0e8', '#a9b7a0', LAYER.PLASTER), panelled('#f3f0e8', '#8fa6b8', LAYER.PLASTER), panelled('#f3f0e8', '#c9a58a', LAYER.PLASTER), panelled('#f3f0e8', '#d8c48e', LAYER.STRIPES)],
   laundry: [drywall('#a9c4d2'), drywall('#e0cf9f'), drywall('#b3c9b6'), drywall('#bcc3da')],

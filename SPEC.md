@@ -207,17 +207,22 @@ applyLightGrid(material, lightGrid)      // lighting.js: injects baked light int
 createSeeker(THREE, { lightGrid }) in characters.js / createHider(THREE, { color, name, lightGrid }) in kids.js -> Character {
   group, update(dt, pose), dispose() }
   pose = { x,y,z,yaw,pitch, speed, crouch, air, sprint, swingT (ms since swing start or -1), caughtT (ms since caught or -1), stun, taunt, blindfold, call (ms since call or -1), alpha, t }
+  // a kid with pose.stun sits on the floor and sees stars (picture only, the body in the rules stays as it is); pose.stunLeft (ms) lets it get up in time
 createFx(THREE, scene, { lightGrid }) -> { hit(x,y,z), dust(x,y,z), ping(x,z,color,radius), callWave(x,z,radius), leaves(x,y,z), splash(x,z), reveal(id, x,y,z, ms), clock(id,x,z,ringing), removeClock(id), update(dt,t,camera), dispose() }
 ```
-Sahur's body (`sahur-model.js`) is sculpted and painted in code: one function gives the shape of log and face, and both the mesh and the painted shading come from it. About 24400 triangles, 8980 on 'low'.
+Sahur's body (`sahur-model.js`) is sculpted and painted in code: one function gives the shape of log and face, and both the mesh and the painted shading come from it. His back, which the player sees most, is round on both levels, with painted boards, grooves and knots; on phones the ten toes and the four fingers around the bat stay apart. About 24600 triangles, 9300 on 'low'.
 He appears as a quick sketch; `update()` then works out the fine version within a fifth of each frame's time. Movement, poses and arm reach are in `characters.js`.
+The kids (`kid-models.js`, shapes from `clay.js`): about 6600 triangles, 4500 on 'low', where the cap stays as round as on 'high' because the own one is always right in front of the camera. Parts that are seldom seen (cloud, letters, plank, hammer, stars, hair under the cap) lie at the end of the geometry and are drawn only while `mesh.userData.all` is set. Nothing on them may go through the floor in any low pose. A gown lies flat over the legs of a kid that sits, and is closed by dark cloth just inside its hem.
+Whoever holds a thing (`kid-poses.js`, `HOLD`) has the hand 16 to 20 % larger so that it leaves the sleeve, and a cuddly toy goes into the belt. Crouched, traps are held lower: no arm in front of the eyes. Nothing that is carried covers the face.
+Furniture and weapons have no open sides, apart from undersides that stand on the floor: every closed piece also has a back, since walls can be gone. `tests/furniture-render.test.mjs`, `tests/house-models.test.mjs`, `tests/sahur-model.test.mjs`, `tests/arms-render.test.mjs` and `tests/world-render.test.mjs` check this and the triangle limits.
 Quality levels 'high'|'low'. Target 60 fps on an integrated GPU: < 150 draw calls (merge/instance), <= 1 shadow-casting light, light from a baked light grid.
 
 ## Client, `index.html`, `css/style.css`, `main.js`, `game.js`, `input.js`, `camera.js`, `hud.js`, `audio.js`
 
 Third-person camera with collision (V toggles first person). Keyboard+mouse with pointer lock (pointing and dragging if refused), tapping things on touch screens, gamepad optional. Controls: the last addendum. All sounds synthesised with WebAudio.
 Test hook: `window.__tung = { session, game, level, ... }`.
-With a wall or furniture right behind it the camera climbs over the cap instead of going into the head; with a gun in hand it climbs without tipping the aim. Railings do not stop it, but it moves over so that no handrail lies right in front of it (`handrails(level)` in `ui/floors.js`). A trap in hand tips the view to the floor and makes the own kid see-through.
+With a wall or furniture right behind it the camera climbs over the cap instead of going into the head; with a gun in hand it climbs without tipping the aim. Railings do not stop it, but it moves over so that no handrail lies right in front of it (`handrails(level)` in `ui/floors.js`). A trap in hand tips the view to the floor and makes the own kid see-through: its depth is drawn first (`look()` in `kids.js`, one more draw call as long as it lasts), so that one looks through it and not at its insides.
+What would fill the picture right in front of the lens is left out: another kid, another kid's weapon, a flying board.
 With a gun in hand it keeps to the shoulder on stairs too, and a kid between lens and foe turns to glass. It rises when he searches something lower than a metre, and lies low over the floor to watch Tung Tung's last fall.
 A round begins with a look at the nearest furniture in sight, or down the room (`firstLook`). Until his first find a player is sent to the furniture: a pulsing sign, search before hide, no word of nailing (`rookie`).
 Signs are placed with `translate`; animations may use `scale` only. Names stand over heads within 24 m, on 'low' over the nearest three within 12 m, since each is a draw call.

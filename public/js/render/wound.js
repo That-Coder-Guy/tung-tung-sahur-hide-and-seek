@@ -227,7 +227,7 @@ function buildWall(p, ruin, geo, look, detail) {
     jamb(q.c0 - 1, q.c0 * U, 1); jamb(q.c1, q.c1 * U, -1); flat(q.r1, q.r1 * V, -1); if (q.r0) flat(q.r0 - 1, q.r0 * V, 1);
   }
   if (p.storey) carried(core, p, ruin, fr, is, T, detail);
-  if (!holed) { if (damaged && detail) { underSkin(core, p, fr, { is, bare: (s, c, r) => fields[s].bare(c, r) }); for (const s of [0, 1]) for (const m of flakes(ruin, s, p)) chewed(fr.face(core, s), m, p.core === 'brick' && p.sides[s] < 0, detail); } return; }
+  if (!holed) { if (damaged) { underSkin(core, p, fr, { is, bare: (s, c, r) => fields[s].bare(c, r) }, detail); if (detail) for (const s of [0, 1]) for (const m of flakes(ruin, s, p)) chewed(fr.face(core, s), m, p.core === 'brick' && p.sides[s] < 0, detail); } return; }
   const bare = (s, c, r) => inside(c, r) && fields[s].bare(c, r), below = c => holdsBeam(ruin, p, c, 0), above = c => holdsBeam(ruin, p, c, 1), ctx = { fr, is, lost, wall, torn, below, above, bare, detail, seed, T, big: dead.reduce((n, d, c) => { for (let m = d & ~p.open[c]; m; m &= m - 1) n++; return n; }, 0) > 110 };
   frame(core, p, ctx);
   ends(core, p, ctx);
@@ -237,10 +237,10 @@ function buildWall(p, ruin, geo, look, detail) {
 const plateOf = (p, side) => (p.core === 'plank' ? [SHEATHING, L.PLANKS] : p.core === 'brick' && p.sides[side] < 0 ? [SHEATHING, L.GRAIN] : [BATT, L.BATT]);
 const STUD_W = 0.09;
 /** The core behind flaked drywall of a wall that is still closed. */
-function underSkin(g, p, fr, { is, bare }) {
+function underSkin(g, p, fr, { is, bare }, detail) {
   for (const s of [0, 1]) {
     const f = fr.face(g, s), plate = plateOf(p, s), on = (c, r) => is(c, r) && bare(s, c, r); g.paint(...plate); boxesOf(p.cols, WALL_ROWS, on).forEach(([c0, r0, c1, r1]) => f.rect(c0 * U, r0 * V, c1 * U, r1 * V, SKIN));
-    if (plate[0] !== BATT) continue; g.paint(STUD, L.GRAIN);
+    if (plate[0] !== BATT || !detail) continue; g.paint(STUD, L.GRAIN);
     for (let c = 1; c < p.cols; c += 3) for (let r = 0; r < WALL_ROWS;) { if (!on(c, r)) { r++; continue; } const r0 = r; while (r < WALL_ROWS && on(c, r)) r++; const u = (c + 0.5) * U; f.rect(u - STUD_W / 2, r0 * V, u + STUD_W / 2, r * V, SKIN - 0.004); }
   }
 }
@@ -460,7 +460,7 @@ export function buildPost(o, ruin, g, paintAt, detail) {
       { const r0 = Math.max(0, Math.log2(n.lost & -n.lost) - 1), r = Math.min(WALL_ROWS, 33 - Math.clz32(n.lost)); g.paint(STUD, L.GRAIN); for (const [a, b, d] of detail ? [[0, 0.24, 0.004], [0.26, 0.5, 0.004], [0.24, 0.26, 0.012]] : [[0, 0.5, 0.004]]) { if (d > 0.01) g.paint(DARK); face.rect(U + a, r0 * V, U + b, r * V, d); } }          // a pair of timbers, in one go: where a scrap of the wall is left between two holes its torn skin does not cover them
       return;
     }
-    const space = roomId[cell(dx, dz)], paint = paintAt(space, o.storey), near = [DIR.findIndex(d => (dx ? d[1] : d[0]) === -1), DIR.findIndex(d => (dx ? d[1] : d[0]) === 1)].map(q => side[q]?.lost ?? 0), marks = [];
+    const space = roomId[cell(dx, dz)], paint = paintAt(space, o.storey, o), near = [DIR.findIndex(d => (dx ? d[1] : d[0]) === -1), DIR.findIndex(d => (dx ? d[1] : d[0]) === 1)].map(q => side[q]?.lost ?? 0), marks = [];
     if (wave) {
       const vx = wave.x / 1000 - X - T / 2, vz = wave.z / 1000 - Z - T / 2, l = Math.hypot(vx, vz) || 1, hit = (vx * dx + vz * dz) / l;          // 1: looks at him, -1: turned away
       for (let k = 0; k < 4; k++) if (h1(k, i, seed + 5) < 0.55 + 0.45 * hit) marks.push({ u: U + T * h1(k, i, seed + 6), v: 0.15 + 0.66 * k + 0.5 * h1(k, i, seed + 7), R: (0.16 + 0.3 * h1(k, i, seed + 8)) * (1 + 0.4 * hit), seed: seed + k * 7 + i });
@@ -474,6 +474,9 @@ export function buildPost(o, ruin, g, paintAt, detail) {
     if (detail) { g.paint(PLASTER, L.PLASTER); for (const s of field.rim) face.rim(...s, 0, SKIN); }
     g.paint(space < 0 ? SHEATHING : STUD, L.GRAIN); face.rect(U + 0.004, 0, U + T - 0.004, WALL_H, SKIN);
   });
+  // the white corner board of the house stays on a corner that still stands
+  const open = DIR.map((d, i) => !side[i] && !wallish(d) && roomId[cell(...d)] < 0);
+  DIR.forEach(([dx], i) => { if (dx && open[i]) DIR.forEach(([, dz], j) => { if (dz && open[j] && roomId[cell(dx, dz)] < 0) { g.paint(paintAt(-1, o.storey, o).trim ?? TRIM); g.box(X + (dx > 0 ? T : 0) - dx * 0.05, Y, Z + (dz > 0 ? T : 0) - dz * 0.05, 0.16, STOREY_H - 0.002, 0.16, 0, 'b'); } }); });
 }
 
 // ---- rubble that stays ------------------------------------------------------------------------------------------------
@@ -643,8 +646,8 @@ function buildSlab(p, ruin, [under_, over, g], look, detail) {
     const v0 = z0 * F - (c0 ? 0.3 * h1(x + 9, z0, seed + 9) - 0.05 : 0), v1 = z * F + (c1 ? 0.3 * h1(x + 9, z, seed + 10) - 0.05 : 0), u0 = Math.max(0, x * F + 0.045), u1 = Math.min(n * F, (x + 2) * F - 0.045);
     g.paint(BATT, L.BATT); g.box(wx((u0 + u1) / 2), yc + SKIN + 0.012, wz((v0 + v1) / 2), u1 - u0, 0.17, v1 - v0, detail > 1 ? 0.04 : 0, detail > 1 ? '' : 't');
   }
-  if (detail > 1) for (let x = 0; x < n; x++) for (let z = 0; z < n; z++) if (lost(x, z) && had(x, z) && (is(x - 1, z) || is(x + 1, z)) && h1(x, z, seed + 30) < 0.12) {      // a cable that ran between the joists
-    const len = 0.3 + 0.6 * h1(x, z, seed + 31), pts = Array.from({ length: 6 }, (_, i) => [wx((x + 0.5) * F) + (i / 5) ** 2 * 0.2 * (h1(x, z, seed + 32) - 0.5), y1 - 0.12 - len * i / 5, wz((z + 0.5) * F) + 0.05 * Math.sin(i * 1.7 + x)]); g.paint(WIRE[hash(x, z, seed) & 3]); g.tube(pts, 0.009, 3);
+  if (detail > 1) for (let x = 0; x < n; x++) for (let z = 0; z < n; z++) if (lost(x, z) && had(x, z) && (is(x - 1, z) || is(x + 1, z)) && h1(x, z, seed + 30) < 0.12) {      // a cable that ran between the joists: it comes out of the broken edge
+    const len = 0.3 + 0.6 * h1(x, z, seed + 31), side = is(x - 1, z) ? 1 : -1, from = wx((side > 0 ? x : x + 1) * F) - side * 0.2, pts = Array.from({ length: 6 }, (_, i) => [from + side * (0.24 + 0.1 * h1(x, z, seed + 32)) * Math.min(1, i * 0.8), y1 - 0.06 - len * i / 5, wz((z + 0.5) * F) + 0.05 * Math.sin(i * 1.7 + x)]); g.paint(WIRE[hash(x, z, seed) & 3]); g.tube(pts, 0.009, 3);
   }
 }
 /** Rectangles of equal paint. */
@@ -667,7 +670,7 @@ export function buildRoofPart(p, ruin, roof, g, inner, paint, detail) {
   const pos = (x, z) => { const k = x > 0 && z > 0 && x < n && z < n && (field[x + z * Q] < 0.4) ? 0.5 : 0; return [(x + (h1(x, z, seed + 1) - 0.5) * k) * F * s, (z + (h1(x, z, seed + 2) - 0.5) * k) * F * s]; };
   const { tris, rim } = contour(n, n, field, (x, z) => own(x * s, z * s), pos, 0, true), at = ([u, v], d) => [p.bx * CELL + u, p.box.y1 + height(u, v) - d, p.bz * CELL + v];
   g.paint(paint.color, paint.layer);
-  for (const [a, b, c] of tris) for (const back of detail ? [0, 1] : [0]) {
+  for (const [a, b, c] of tris) for (const back of [0, 1]) {
     const [A, B, C] = [a, b, c].map(q => at(q, back ? 0.09 : 0)), n = [(B[1] - A[1]) * (C[2] - A[2]) - (B[2] - A[2]) * (C[1] - A[1]), (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]), (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])], s = n[1] > 0 ? 1 : -1, k = back ? -s : s, steep = Math.abs(n[0]) > Math.abs(n[2]);
     const t = back ? inner : g; if (back) t.paint(ATTIC, L.PLANKS); else t.paint(paint.color, paint.layer); const i = [A, B, C].map(q => t.vert(...q, n[0] * k, n[1] * k, n[2] * k, steep ? q[2] : q[0], (steep ? q[0] : q[2]) * 1.12)); k > 0 ? t.tri(i[0], i[1], i[2]) : t.tri(i[0], i[2], i[1]);
   }

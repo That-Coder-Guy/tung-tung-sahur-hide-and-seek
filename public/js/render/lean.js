@@ -39,6 +39,9 @@ vec3 light(vec4 rad, vec4 shape, vec3 n, vec3 lit) {
 export const SHINE = `
 vec3 shine(vec3 v) {
   float rim = 1.0 - clamp(v.z, 0.0, 1.0);
+#ifdef FORMS
+  rim *= 0.62;                                    // flat sides of things seen along their length would be pink and teal all over
+#endif
   return vec3(0.9 * smoothstep(0.962, 0.982, dot(v, vec3(-0.43, 0.6, 0.675))) + 0.12 * smoothstep(0.5, 1.0, dot(v, vec3(-0.43, 0.6, 0.675))) + 0.28 * smoothstep(0.975, 0.988, dot(v, vec3(0.56, 0.12, 0.82))))
     + mix(vec3(0.25, 0.95, 1.0), vec3(1.0, 0.35, 0.85), smoothstep(-0.5, 0.5, v.x)) * (rim * rim * rim * 0.75);
 }`;

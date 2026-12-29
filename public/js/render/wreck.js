@@ -310,7 +310,7 @@ export function createWreck(THREE, { level, ruin: start, mats, lightGrid, qualit
       if (look(visible ?? null) || clock - planAt > (queue.size ? 0.1 : 0.4)) plan(eye);
       const t0 = performance.now(); if (self.busy) work(eye); else idle(eye); self.spent = performance.now() - t0;
       if (swaps.size) { if (self.onSwap) for (const [s, ids] of swaps) self.onSwap(s, ids); swaps.clear(); }
-      debris.update(dt); dust.update(dt, eye, roomOf(Math.floor(eye.x / CELL), Math.floor(eye.z / CELL), Math.floor(eye.y / STOREY_H)) >= 0); for (const a of all) a.settle();
+      debris.update(dt, eye); dust.update(dt, eye, roomOf(Math.floor(eye.x / CELL), Math.floor(eye.z / CELL), Math.floor(eye.y / STOREY_H)) >= 0); for (const a of all) a.settle();
     },
     /** Finish everything that waits, without regard for time (start of a round, tests). */
     flush(eye) { for (let i = 0; i < 4000 && self.busy; i++) self.update(0.05, { eye }); },

@@ -586,7 +586,7 @@ export function createFx(THREE, scene, opts = {}) {
       sprite({ x: x + d[0] * 0.1, y: y + d[1] * 0.1, z: z + d[2] * 0.1, life: 0.065, size: 0.34 * big, grow: 0.2, color: '#fff2b8', shape: STAR, spin: 4 });
       sprite({ x: x + d[0] * 0.06, y: y + d[1] * 0.06, z: z + d[2] * 0.06, life: 0.09, size: 0.5 * big, grow: 0.3, color: '#ffa53a', alpha: 0.75 });
       sprite({ x: x + d[0] * 0.24 * big, y: y + d[1] * 0.24 * big, z: z + d[2] * 0.24 * big, life: 0.07, size: 0.13 * big, color: '#ffdf70', shape: SPARK, along: d, long: 0.55 * big });
-      for (let i = 0; i < (rich ? 3 : 2) * Math.ceil(big); i++) sprite({ x: x + d[0] * 0.1, y: y + d[1] * 0.1, z: z + d[2] * 0.1, vx: d[0] * rand(0.6, 2) + rand(-0.3, 0.3), vy: d[1] + rand(0.1, 0.5), vz: d[2] * rand(0.6, 2) + rand(-0.3, 0.3), life: rand(0.35, 0.7), size: 0.12 * big, grow: 0.25 * big, color: '#c9c6d4', alpha: 0.34, drag: 3 });
+      for (let i = 0; i < (rich ? 3 : 2) * Math.ceil(big); i++) sprite({ x: x + d[0] * 0.1, y: y + d[1] * 0.1, z: z + d[2] * 0.1, vx: d[0] * rand(0.6, 2) + rand(-0.3, 0.3), vy: d[1] + rand(0.1, 0.5), vz: d[2] * rand(0.6, 2) + rand(-0.3, 0.3), life: rand(0.35, 0.7), size: 0.12 * big, grow: 0.25 * big, color: '#c9c6d4', alpha: 0.34, drag: 3, wait: 0.05 });          // after the flash, or it is grey in the middle
       if (kind === ITEM.GLOCK) chip({ x: x - d[0] * 0.2, y: y + 0.04, z: z - d[2] * 0.2, vx: -d[2] * 1.4 + rand(-0.3, 0.3), vy: rand(1.4, 2.2), vz: d[0] * 1.4 + rand(-0.3, 0.3), w: 0.014, h: 0.03, d: 0.014, life: 1.1, color: '#ffc648' });
       if (kind !== ITEM.BAZOOKA) return;
       for (let i = 0; i < (rich ? 9 : 5); i++) sprite({ x: x - d[0] * 1.3, y: y - d[1] * 1.3, z: z - d[2] * 1.3, vx: -d[0] * rand(1, 5) + rand(-0.7, 0.7), vy: rand(0, 0.9), vz: -d[2] * rand(1, 5) + rand(-0.7, 0.7), life: rand(0.5, 1), size: 0.3, grow: 0.8, color: i % 3 ? '#d8d2cf' : '#ffb765', alpha: 0.45, drag: 2.6 });
@@ -607,7 +607,7 @@ export function createFx(THREE, scene, opts = {}) {
     /** A claymore or a rocket: a round puff, somebody's homework, and the feathers of a pillow. r = metres; word = null for none. */
     blast(p, r = 1.5, word = 'KABOOM!') {
       const { x, y, z } = p, up = y + 0.35;
-      sprite({ x, y: up, z, life: 0.1, size: r * 1.5, grow: r, color: '#fffbe0', shape: STAR, spin: 3 }); sprite({ x, y: up, z, life: 0.26, size: r * 1.2, grow: r * 1.6, color: '#ffb03a', alpha: 0.85 });
+      sprite({ x, y: y + Math.max(0.35, r * 0.75), z, life: 0.1, size: r * 1.35, grow: r * 0.5, color: '#fffbe0', shape: STAR, spin: 3 }); sprite({ x, y: y + Math.max(0.35, r * 0.55), z, life: 0.26, size: r * 1.2, grow: r * 1.2, color: '#ffb03a', alpha: 0.85 });          // high enough that the floor does not cut them off
       for (let i = 0; i < (rich ? 12 : 7); i++) { const a = i / (rich ? 12 : 7) * TAU + rand(-0.2, 0.2), v = rand(1.2, 2.6) * r; sprite({ x: x + Math.cos(a) * 0.15, y: up + rand(-0.15, 0.25), z: z + Math.sin(a) * 0.15, vx: Math.cos(a) * v, vy: rand(0.3, 2.2), vz: Math.sin(a) * v, life: rand(0.5, 1.15), size: 0.4 * r, grow: 0.65 * r, color: ['#ffd9a0', '#d9d0cc', '#a79fa6', '#ff9a4a'][i % 4], alpha: 0.55, drag: 3.4, spin: rand(-1, 1) }); }
       for (let i = 0; i < 10; i++) { const a = rand(0, TAU), v = rand(3, 7); sprite({ x, y: up, z, vx: Math.cos(a) * v, vy: rand(1.5, 5.5), vz: Math.sin(a) * v, life: rand(0.35, 0.7), size: rand(0.08, 0.2), color: i % 2 ? '#ffd23f' : '#fff3b0', shape: i % 3 ? DROP : STAR, drag: 2, gravity: 8, spin: rand(-9, 9) }); }
       for (let i = 0; i < (rich ? 26 : 13); i++) {
@@ -620,7 +620,7 @@ export function createFx(THREE, scene, opts = {}) {
     /** The flashbang goes off. */
     flash(p, word = 'POP!') {
       const { x, y, z } = p;
-      sprite({ x, y: y + 0.2, z, life: 0.14, size: 3.2, grow: 2.4, color: '#ffffff', shape: STAR, spin: 2 }); sprite({ x, y: y + 0.2, z, life: 0.4, size: 4, grow: 3, color: '#e6f4ff', alpha: 0.95 }); sprite({ x, y: y + 0.2, z, life: 0.75, size: 1.6, grow: 1.5, color: '#bfe3ff', alpha: 0.6 });
+      sprite({ x, y: y + 1.25, z, life: 0.14, size: 2.5, grow: 0.7, color: '#ffffff', shape: STAR, spin: 2 }); sprite({ x, y: y + 1.1, z, life: 0.4, size: 3.6, grow: 2.4, color: '#e6f4ff', alpha: 0.95 }); sprite({ x, y: y + 0.6, z, life: 0.75, size: 1.4, grow: 1.1, color: '#bfe3ff', alpha: 0.6 });
       for (let i = 0; i < (rich ? 14 : 8); i++) { const a = rand(0, TAU), v = rand(2, 6), d = [Math.cos(a), rand(0.1, 1.1), Math.sin(a)]; sprite({ x, y: y + 0.15, z, vx: d[0] * v, vy: d[1] * v, vz: d[2] * v, life: rand(0.25, 0.5), size: 0.06, color: '#ffffff', shape: SPARK, along: d, long: 0.5, drag: 3 }); }
       for (let i = 0; i < 4; i++) sprite({ x, y: y + 0.1, z, vx: rand(-0.6, 0.6), vy: rand(0.3, 0.9), vz: rand(-0.6, 0.6), life: rand(0.8, 1.4), size: 0.25, grow: 0.6, color: '#dfe6f2', alpha: 0.4, drag: 2 });
       fx.ping(x, y, z, '#cfeaff', 3, { beam: false, through: false, seconds: 0.5, alpha: 0.8 });

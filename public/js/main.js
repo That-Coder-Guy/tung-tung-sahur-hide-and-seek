@@ -26,7 +26,7 @@ const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(p
 let game = null, session = null, backend = null, net = null, stopRooms = null, joining = false, slowService = false, lobbyKey = '';
 let expecting = false;                                           // came with a code and has not met anybody yet
 // the houses that look best behind the title, by the score of ui/stage.js
-const TITLE_SEEDS = [66, 57, 15, 4, 39, 69, 27, 30, 26, 45, 53, 1, 9, 10, 64, 42, 48, 5, 24, 19, 12, 70, 28];
+const TITLE_SEEDS = [66, 57, 15, 4, 39, 69, 27, 30, 26, 45, 53, 1, 9, 10, 64, 42, 48, 5, 24, 19, 12, 28];
 let newSeed = TITLE_SEEDS[Math.floor(Math.random() * TITLE_SEEDS.length)];       // also the first house played in, if this page hosts
 prepareLevel(newSeed);                                           // starts while the rest of the game is still loading
 const canvas = $('view'), hudRoot = $('hud');

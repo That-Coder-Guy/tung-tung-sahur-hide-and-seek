@@ -35,6 +35,42 @@ test('every thing has a model inside its budget, in both qualities, with sound n
   for (const id of GUNS) assert.ok(MUZZLE[id][2] < -0.2, 'the barrel points ahead');
 });
 
+/** The model as it looks with this form: the arithmetic of FORMS in lean.js. */
+function posed(kind, simple, form) {
+  const g = buildArm(kind, simple).build(), p = g.attributes.position, f = g.attributes.aMove, at = i => { const [x, y, z, w] = [f.getX(i), f.getY(i), f.getZ(i), f.getW(i)], v = new THREE.Vector3().fromBufferAttribute(p, i); return w > 50 ? (Math.abs(w - 100 - form) < 0.5 ? v : null) : v.applyAxisAngle(new THREE.Vector3(1, 0, 0), w * form).add(new THREE.Vector3(x, y, z).multiplyScalar(form)); };
+  const out = []; for (let i = 0; i < g.index.count; i += 3) { const t = [0, 1, 2].map(k => at(g.index.getX(i + k))); if (t.every(Boolean)) out.push(new THREE.Triangle(...t)); } g.dispose(); return out;
+}
+/** What a look from below meets first: 1 = the outside of something, -1 = the inside of something that has no bottom, 0 = nothing. */
+function fromBelow(triangles, x, z) {
+  const ray = new THREE.Ray(new THREE.Vector3(x, -2, z), new THREE.Vector3(0, 1, 0)), hit = new THREE.Vector3(), n = new THREE.Vector3(); let best = 99, side = 0;
+  for (const t of triangles) if (ray.intersectTriangle(t.a, t.b, t.c, false, hit) && hit.y < best) { best = hit.y; side = -Math.sign(t.getNormal(n).y); } return side;
+}
+
+test('nothing that tumbles or lies on its side is hollow, and the shut trap is empty where his foot is', () => {
+  for (const simple of [true, false]) {
+    for (const [kind, form] of [[ITEM.FLASH, 0], [ITEM.CLOCK, 0], [ITEM.BRICKS, 0], [ITEM.BRICKS, 1]]) {
+      const all = posed(kind, simple, form); let met = 0;
+      for (let x = -0.61; x < 0.62; x += 0.0237) for (let z = -0.61; z < 0.62; z += 0.0241) { const s = fromBelow(all, x, z); if (s) met++; assert.ok(s >= 0, `item ${kind} form ${form} simple ${simple}: one looks into it at ${x.toFixed(2)}, ${z.toFixed(2)}`); }
+      assert.ok(met > 5, `item ${kind}: ${met}`);
+    }
+    // scattered: some of them stand on their side, none of them dips into the floor
+    const lying = posed(ITEM.BRICKS, simple, 1); assert.ok(Math.min(...lying.flatMap(t => [t.a.y, t.b.y, t.c.y])) > -0.005);
+    const shut = posed(ITEM.BEARTRAP, simple, 1), open = posed(ITEM.BEARTRAP, simple, 0); assert.ok(open.length > shut.length + 10);
+    assert.ok(shut.every(t => { const c = t.getMidpoint(new THREE.Vector3()); return Math.hypot(c.x, c.z) > 0.1 || c.y > 0.12; }), 'neither plate nor bar between his toes');
+  }
+});
+
+test('the bricks in somebody\'s arms are a tower, not a heap of bricks in bricks', () => {
+  for (const simple of [true, false]) {
+    // a line through a layer enters one brick at a time
+    const all = posed(ITEM.BRICKS, simple, 0), top = Math.max(...all.flatMap(t => [t.a.y, t.b.y, t.c.y])), dir = new THREE.Vector3(1, 0, 0), hit = new THREE.Vector3(), n = new THREE.Vector3(); assert.ok(top > (simple ? 0.2 : 0.38) && top < 0.46, `${top}`);
+    for (let y = 0.035; y < top - 0.03; y += 0.07) for (let z = -0.2; z < 0.2; z += 0.0083) {
+      const ray = new THREE.Ray(new THREE.Vector3(-1, y, z), dir), hits = []; for (const t of all) if (ray.intersectTriangle(t.a, t.b, t.c, false, hit)) hits.push([hit.x, t.getNormal(n).x < 0 ? 1 : -1]);
+      let deep = 0; for (const [, d] of hits.sort((a, b) => a[0] - b[0] || a[1] - b[1])) { deep += d; assert.ok(deep < 2, `simple ${simple}: two bricks in one place at height ${y.toFixed(3)}, z ${z.toFixed(3)}`); }
+    }
+  }
+});
+
 test('nine armed kids and 24 things: ten draw calls at most, and one for the marks', () => {
   const level = generateLevel(3), S = fakeArms(level);
   while (S.things.length < 24) S.things.push({ ...S.things[S.things.length % 13], id: S.things.length + 1, x: S.things[0].x + S.things.length * 0.2 });
@@ -49,6 +85,12 @@ test('nine armed kids and 24 things: ten draw calls at most, and one for the mar
     if (simple) scene.traverse(o => assert.ok(!o.castShadow, 'no shadows from items on phones'));
     arms.dispose();
   }
+});
+
+test('somebody else\'s bazooka right at the lens is not drawn, the own one always', () => {
+  const scene = new THREE.Scene(), arms = createArms(THREE, scene, { simple: true }), m = new THREE.Matrix4(), drawn = (z, own) => { arms.own = own; arms.hold('a', ITEM.BAZOOKA, m.makeTranslation(0.05, 1.3, z)); arms.update(1 / 60, 0, see(0, 1.4, 0, 0, 1.3, -5)); return arms.stats.calls; };
+  for (let i = 0; i < 3; i++) drawn(-3, 'me');
+  assert.deepEqual([drawn(-3, 'me'), drawn(-0.8, 'me'), drawn(-0.8, 'a')], [1, 0, 1]); arms.dispose();
 });
 
 test('things in every mode show up where the host has them, a rocket flies on between two snapshots', () => {
@@ -80,6 +122,13 @@ test('kids hold everything at arm\'s length in front of them, the gun follows th
       const tip = char.muzzle(new THREE.Vector3()); assert.ok(tip.z < -0.3 && tip.y > 0.5, 'the muzzle is in front');
     }
     run(char, { held: 0 }); assert.equal(char.item, 0); assert.equal(char.grip(new THREE.Matrix4()), false); char.dispose();
+  }
+});
+
+test('a kid that crouches holds a trap lower, so that no arm lies over the eyes', () => {
+  for (const color of [0, 3, 7]) for (const item of [ITEM.CLAYMORE, ITEM.CLOCK]) {
+    const char = kid(color), high = from(at(run(char, { held: item }))).y, low = from(at(run(char, { held: item, crouch: true }))).y;
+    assert.ok(high - low > 0.25, `kid ${color}, item ${item}: ${(high - low).toFixed(3)} m lower`); char.dispose();
   }
 });
 

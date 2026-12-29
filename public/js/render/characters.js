@@ -26,15 +26,18 @@ export function createNameTag(THREE, text, color = '#ffffff') {
 
 // ---- shared plumbing ---------------------------------------------------------------------------
 
+/** The varnish of arms, legs, hands and feet glows in their own colour, this much brighter, or his dark legs would turn as pale as his arms. */
+const OWN = 'vec3(1.5)';
 /** The lamp behind him: a thin warm line along one edge of the wood, wherever you look from. The lean shaders have the same as RIM. */
 function addRim(material, name) {
   if (name !== 'log' && name !== 'wood' && name !== 'bat') return;
   material.userData.rim = true;
   material.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      ${name === 'wood' ? `totalEmissiveRadiance *= vColor * ${OWN};` : ''}
       totalEmissiveRadiance += vec3(1.0, 0.8, 0.52) * (0.62 * pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 0.999), 4.2) * smoothstep(0.0, 0.8, -normal.x) * smoothstep(-0.7, -0.15, normal.y));`);
   };
-  material.customProgramCacheKey = () => 'rim';
+  material.customProgramCacheKey = () => `rim ${name === 'wood'}`;
 }
 
 /**
@@ -76,13 +79,20 @@ function addWounds(material, wear) {
   material.customProgramCacheKey = () => `${key} wounds`;
 }
 
-/** Every part of a fused mesh glows in its own colour: a lean material with BONES reads its emissive colour per part. */
+/** The same for the lean shaders. */
+function ownGlow(material) {
+  const lean = material.onBeforeCompile, key = material.customProgramCacheKey();
+  material.onBeforeCompile = shader => { lean(shader); shader.fragmentShader = shader.fragmentShader.replace('* sum + emissive;', `* sum + emissive * vTint * ${OWN};`); };
+  material.customProgramCacheKey = () => `${key} own`;
+}
+
+/** Every part of a fused mesh glows in its own colour: a lean material with BONES reads its emissive colour per part; a negative one goes with the colours of the part. */
 function glowing(material, glow) {
   const lean = material.onBeforeCompile, key = material.customProgramCacheKey();
   material.onBeforeCompile = shader => {
     lean(shader);
     shader.uniforms.uGlow = { value: glow };
-    shader.vertexShader = shader.vertexShader.replace('void main() {', `uniform vec3 uGlow[${glow.length / 3}]; varying vec3 vGlow;\nvoid main() {\n  vGlow = uGlow[int(aBone + 0.5)];`);
+    shader.vertexShader = shader.vertexShader.replace('void main() {', `uniform vec3 uGlow[${glow.length / 3}]; varying vec3 vGlow;\nvoid main() {\n  vGlow = uGlow[int(aBone + 0.5)]; if (vGlow.r < 0.0) vGlow *= -color * ${OWN};`);
     shader.fragmentShader = shader.fragmentShader.replace('void main() {', 'varying vec3 vGlow;\nvoid main() {').replace('* sum + emissive;', '* sum + vGlow;');
   };
   material.customProgramCacheKey = () => `${key} glowing`;
@@ -99,7 +109,7 @@ function createSkin(key, define, opts, bones = null) {
     if (key.startsWith('seeker')) addRim(material, name);
     if (bones?.name === name) glowing(opts.lightGrid.lean(material, opts.lightGrid, { RIM: '', BONES: bones.matrices.length / 16 }, { uBones: { value: bones.matrices } }), bones.glow);
     else if (opts.patchMaterial) opts.patchMaterial(material);
-    else if (opts.lightGrid?.lean && material.userData.rim) opts.lightGrid.lean(material, opts.lightGrid, { RIM: '' });
+    else if (opts.lightGrid?.lean && material.userData.rim) { opts.lightGrid.lean(material, opts.lightGrid, { RIM: '' }); if (name === 'wood') ownGlow(material); }
     else if (opts.lightGrid) applyLightGrid(material, opts.lightGrid);
     if (name === 'log' && opts.wear) addWounds(material, opts.wear);
     return material;
@@ -379,21 +389,21 @@ void main() {
   gl_FragColor = vec4(gl_FragColor.rgb, 0.6) * min(alpha, 1.0);              // premultiplied: part paint, part light, so it stays red on any floor
 }`;
 
-const WOOD_GLOW = { emissive: '#ffa85a', emissiveIntensity: 0.24 }, LID_GLOW = { emissive: '#5a2a1c', emissiveIntensity: 0.12 }, BAT_GLOW = '#ff4a10', PALE = [0.25, 0.5];
+const WOOD_GLOW = { emissive: '#ffd6a0', emissiveIntensity: 0.24 }, LID_GLOW = { emissive: '#5a2a1c', emissiveIntensity: 0.12 }, BAT_GLOW = '#ff4a10', PALE = [0.25, 0.5];
 /**
  * Everything small on him in one mesh for phones: fist, bat, feet, open hand, lids, then the left fist and the blindfold, which are rarely there. The
  * colours stay as they are: what is not made of wood is divided by the colour of the wood where its texture coordinates point.
  */
-function fusedParts(THREE, geo, ember) {
+export function fusedParts(THREE, geo, ember) {
   const { width, height } = geo.wood.image, [r, g, b] = geo.wood.image.getContext('2d').getImageData(Math.floor(PALE[0] * width), Math.floor((1 - PALE[1]) * height), 1, 1).data, wood = new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
-  const small = (name, most) => simplify(THREE, geo[name], () => [1, 1, 1], most), painted = (name, most) => {
+  const small = (name, most, keep = () => false) => simplify(THREE, geo[name], (_, v) => (keep(geo[name].attributes.position, v) ? null : [1, 1, 1]), most), toes = (P, v) => P.getZ(v) < -0.235, painted = (name, most) => {
     const out = small(name, most), { color, uv } = out.attributes;
     for (let i = 0; i < color.count; i++) { color.setXYZ(i, color.getX(i) / wood.r / ember.color.r, color.getY(i) / wood.g / ember.color.g, color.getZ(i) / wood.b / ember.color.b); uv.setXY(i, ...PALE); }
     return out;
   };
-  const fist = small('fist', 420), lid = painted('lid', 130), parts = [fist, geo.bat, small('footL', 560), small('footR', 560), small('hand', 440), lid, lid, fist, painted('blindfold', 320)], geometry = fuse(THREE, parts.map(g => ({ g })));
+  const fist = small('fist', 660), lid = painted('lid', 130), parts = [fist, geo.bat, small('footL', 760, toes), small('footR', 760, toes), small('hand', 700), lid, lid, fist, painted('blindfold', 320)], geometry = fuse(THREE, parts.map(g => ({ g })));
   const glow = new Float32Array(parts.length * 3), c = new THREE.Color(), set = (i, { emissive, emissiveIntensity }, by) => { c.set(emissive).multiplyScalar(emissiveIntensity); glow.set(by ? [c.r / by.r, c.g / by.g, c.b / by.b] : [c.r, c.g, c.b], i * 3); };
-  for (const i of [0, 2, 3, 4, 7]) set(i, WOOD_GLOW);
+  for (const i of [0, 2, 3, 4, 7]) { set(i, WOOD_GLOW); for (let k = 0; k < 3; k++) glow[i * 3 + k] *= -1; }
   for (const i of [5, 6]) set(i, LID_GLOW, wood);
   const usual = parts.slice(0, 7).reduce((sum, p) => sum + p.index.count, 0);
   for (const p of new Set(parts)) if (p !== geo.bat) p.dispose();
@@ -407,7 +417,7 @@ function fusedParts(THREE, geo, ember) {
  * hop = toy bricks under it (true or a weight), blind = the same for the flash, limp 0 .. 1 = slowed by hits. wear(0 .. 1) = how much of the ring of wood is gone, hit(yaw, n) = a blow from there.
  * item, form, grip(matrix) = the trap on his foot (arms.carry() draws it); clanks counts its steps.
  * detailed (default: unless quality is 'low') = a finer mesh and large textures,
- * about 24400 triangles; otherwise about 8980, which looks the same from three metres away.
+ * about 24600 triangles; otherwise about 9300, which looks the same from three metres away.
  */
 export function createSeeker(THREE, opts = {}) {
   const detailed = opts.detailed ?? opts.quality !== 'low', partsKey = `seeker-parts:${detailed}`, geo = acquire(partsKey, () => buildSeekerParts(THREE, detailed));

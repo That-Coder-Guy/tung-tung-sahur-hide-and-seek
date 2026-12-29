@@ -45,6 +45,8 @@ const at = { x: 0, u: 0, v: 0, eye: 9, mouth: 9, lip: 0 };
 /** How deep the finest folds are cut: a coarse mesh leaves them to the paint. */
 let folds = 1;
 
+/** A round bump from 0 to 1 without the crease a root would leave along its rim. */
+const bulge = t => t / (t + 0.6 * (1 - t));
 const softMax = (a, b, k) => { const h = Math.max(0, k - Math.abs(a - b)) / k; return Math.max(a, b) + h * h * k * 0.25; };
 
 /** Radius of the sculpted surface at angle a (0 = front, + = his right) and height y. */
@@ -60,8 +62,8 @@ function surface(a, y) {
   if (top > 0 && y > 1.45) r += 0.024 * gauss(t - 0.95, 0.36) * round * top * smooth(1.45, 1.56, y);
   const x = r * sin, u = (x - EYE.x) * EYE_COS - (r * cos + EYE.z) * EYE_SIN, v = y - EYE.y;
   // cheeks: round apples, full right below the eye, tucked in below
-  const c = y - 1.598 - 0.06 * (t - 0.7);
-  if (c > -0.15 && c < 0.15) r += 0.031 * gauss(t - 0.76, 0.42) * gauss(c, c > 0 ? 0.052 : 0.05) * smooth(0.12, 0.42, t) * round;
+  const c = y - 1.594 - 0.06 * (t - 0.7);
+  if (c > -0.17 && c < 0.15) r += 0.032 * gauss(t - 0.76, 0.42) * gauss(c, c > 0 ? 0.054 : 0.06) * smooth(0.12, 0.42, t) * round;
   // eyes: a socket under the brow, and a hollow for the eyeball
   const eye = hyp(u / (LID.out + 0.0075), v / (v > 0 ? LID.up + 0.015 : LID.down + 0.0085)), brow = v - browY(u);
   if (eye < 1.6) {
@@ -80,7 +82,7 @@ function surface(a, y) {
   if (x < 0.12 && y > 1.46 && y < 1.84) {
     const n = clamp01((1.8 - y) / 0.25), under = smooth(NOSE.end - 0.016, NOSE.end + 0.012, y), tall = y > NOSE.tip ? 0.062 : 0.038;
     const wide = x / 0.0215, ridge = x < 0.045 ? mix(0.004, 0.04, n ** 0.75) * Math.exp(-wide * wide * wide) * smooth(1.83, 1.74, y) * under : 0;
-    const ball = 1 - (x / 0.038) ** 2 - ((y - NOSE.tip) / tall) ** 2, tip = ball > 0 ? 0.054 * ball ** 0.7 : 0, side = wing < 1.21 ? 0.034 * Math.max(0, 1 - 0.68 * wing * wing) ** 0.7 : 0;
+    const ball = 1 - (x / 0.038) ** 2 - ((y - NOSE.tip) / tall) ** 2, tip = ball > 0 ? 0.054 * bulge(ball) : 0, side = wing < 1.21 ? 0.034 * bulge(Math.max(0, 1 - 0.68 * wing * wing)) : 0;
     nose = softMax(softMax(ridge, tip, 0.03), side, 0.032);
   }
   r += nose - 0.0131 * (1 - smooth(1.93, 1.8, y) * smooth(1.7, 1.0, t) * smooth(1.16, 1.3, y));           // taken back towards the borders of the face
@@ -94,7 +96,7 @@ function surface(a, y) {
     full = clamp01(1 - (x / (0.8 * MOUTH.half)) ** 2) ** 1.3;
     r += 0.011 * gauss(x - 0.06, 0.038) * gauss(m - 0.03, 0.022);
     r += 0.003 * k * gauss(m - 0.012, 0.009) + 0.0115 * full * gauss(m + 0.02, 0.0135) - folds * k * 0.009 * gauss(m, 0.006);
-    r -= 0.008 * full * gauss(m + 0.05, 0.0165) + folds * 0.0045 * gauss(hyp(x - MOUTH.half - 0.009, y - SMILE_END - 0.003), 0.0125);        // the fold below the lip, dimples beside the mouth
+    r -= 0.008 * full * gauss(m + 0.05, 0.0165) + folds * 0.0032 * gauss(hyp(x - MOUTH.half - 0.009, y - SMILE_END - 0.003), 0.016);        // the fold below the lip, dimples beside the mouth
   }
   at.x = x; at.muzzle = e; at.u = u; at.v = v; at.eye = eye; at.mouth = m; at.lip = Math.sqrt(k); at.brow = brow; at.wing = wing;
   return r;
@@ -139,7 +141,7 @@ function lidLine(t, k, out) {
 /** The lids: around each eye opening a dark gap, then a thin pale fold. Their colours are in the strip of the log's texture. */
 const RIM_PROFILE = [[0, 0.0004, 0.02], [0.3, 0.0016, 0.3], [0.47, 0.0045, 0.46], [0.66, 0.0072, 0.6], [0.85, 0.0056, 0.74], [1.0, 0.0002, 0.88], [1.3, -0.014, 0.94], [1.7, -0.058, 0.98]];       // [inner .. outer edge, height above the eyeball, colour]
 function addRims(THREE, out, around, detailed) {
-  const n = new THREE.Vector3(), profile = detailed ? RIM_PROFILE : RIM_PROFILE.filter((_, i) => i !== 1 && i !== 6), cols = profile.length, q = [0, 0];
+  const n = new THREE.Vector3(), skin = new THREE.Vector3(), profile = detailed ? RIM_PROFILE : RIM_PROFILE.filter((_, i) => i !== 1 && i !== 6), cols = profile.length, q = [0, 0];
   for (const side of [-1, 1]) {
     const first = out.position.length / 3, P = [];
     for (let i = 0; i <= around; i++) {
@@ -160,7 +162,7 @@ function addRims(THREE, out, around, detailed) {
       const t = [a[0] - b[0], a[1] - b[1], a[2] - b[2]], q = [c[0] - d[0], c[1] - d[1], c[2] - d[2]];
       n.set(t[1] * q[2] - t[2] * q[1], t[2] * q[0] - t[0] * q[2], t[0] * q[1] - t[1] * q[0]).normalize();
       if (n.z > 0) n.negate();
-      if (profile[j][0] >= 1) { n.z -= 1.5; n.normalize(); }                    // where it dives into the face it catches no light from behind
+      if (profile[j][0] >= 1) { surfaceNormal(Math.atan2(side * p[0], -p[2]), p[1] - skew(side), skin); skin.x *= side; n.lerp(skin, profile[j][0] > 1 ? 1 : 0.85).normalize(); }        // where it dives into the face it is lit like the skin there, so its edge cannot be seen
       out.position.push(p[0], p[1] - ORIGIN_Y, p[2]); out.normal.push(n.x, n.y, n.z);
       out.uv.push(profile[j][2] * 0.5 + 0.01, STRIP * mix(mix(0.2, 0.7, smooth(-0.35, 0.35, Math.sin(i / around * TAU))), 0.94, 0.75 * smooth(-0.35, -0.95, Math.cos(i / around * TAU))));       // the upper lid lies in the shade, most of all beside the nose
       if (i < around && j < cols - 1) {
@@ -172,7 +174,7 @@ function addRims(THREE, out, around, detailed) {
 }
 
 function buildLog(THREE, detailed) {
-  const [front, back, belly, rowsFace, rim] = detailed ? [52, 11, 3, 59, 52] : [30, 4, 1, 30, 32];
+  const [front, back, belly, rowsFace, rim, plain] = detailed ? [52, 18, 3, 59, 52, 2] : [30, 11, 1, 30, 32, 1];        // plain = columns on either side of the back that still follow the face
   folds = detailed ? 1 : 0;
   const SIDE = 1.45, angles = spread(-SIDE, SIDE, front, a => 1 + 1.5 * gauss(a, 0.26) + 0.4 * gauss(Math.abs(a) - 0.75, 0.3));
   for (let i = 1; i <= back; i++) angles.push(SIDE + (TAU - 2 * SIDE) * i / back);
@@ -189,7 +191,17 @@ function buildLog(THREE, detailed) {
     out.position.push(Math.sin(a) * r, y - ORIGIN_Y + skew(b) * smooth(1.6, 1.0, Math.abs(b)) * smooth(1.15, 1.35, y) * smooth(1.95, 1.8, y), -Math.cos(a) * r); out.normal.push(n.x, n.y, n.z);
     out.uv.push(a > Math.PI ? 1 + logU(b) : logU(a), logV(y));
   }
+  // behind, he is a plain post: only some of the rows go round there, and fans close the gap to the many rows of the face
+  const from = front + plain, to = front + back - plain, few = rows.map((_, i) => i).filter(i => i <= belly || i >= rows.length - 1 - top || (i - belly) % (detailed ? 6 : 5) === 0);
+  for (let f = 1; f < few.length; f++) for (let j = from; j < to; j++) {
+    const low = few[f - 1] * cols + j, high = few[f] * cols + j;
+    if (j > from && j < to - 1) { out.index.push(low, high, low + 1, low + 1, high, high + 1); continue; }
+    const [fan, side] = j === from ? [low + 1, 0] : [low, 1];
+    for (let k = low + side; k < high + side; k += cols) out.index.push(...(side ? [fan, k + cols, k] : [fan, k, k + cols]));
+    out.index.push(...(side ? [low, high, high + 1] : [low + 1, high, high + 1]));
+  }
   for (let i = 0; i < rows.length - 1; i++) for (let j = 0; j < cols - 1; j++) {
+    if (j >= from && j < to) continue;
     // of the two ways to split a quad, the one along the fold: between the corners whose normals are most alike
     const k = i * cols + j, a = k + 1, b = k + cols, c = b + 1, N = out.normal, bend = (p, q) => hyp(N[p * 3] - N[q * 3], N[p * 3 + 1] - N[q * 3 + 1], N[p * 3 + 2] - N[q * 3 + 2]);
     out.index.push(...(bend(a, b) <= bend(k, c) + 1e-4 ? [k, b, a, a, b, c] : [k, c, a, k, b, c]));
@@ -197,7 +209,7 @@ function buildLog(THREE, detailed) {
   // the ends: a barely domed top, a straight cut below
   for (const [y, r, up] of [[LOG.y1, surface(3, LOG.y1), 1], [LOG.y0, logRadius(LOG.y0), -1]]) {
     const first = out.position.length / 3;
-    const flat = (px, pz) => (up > 0 ? out.uv.push(0.95 + 0.045 * px, STRIP * (0.5 - 0.42 * pz)) : out.uv.push(0.75, STRIP * 0.4)), edge = first - cols;
+    const flat = (px, pz) => out.uv.push((up > 0 ? 0.95 : 0.7) + 0.045 * px, STRIP * (0.5 - 0.42 * pz)), edge = first - cols;
     out.position.push(0, y - ORIGIN_Y + (up > 0 ? 0.012 : 0), 0); out.normal.push(0, up, 0); flat(0, 0);
     angles.forEach((a, j) => {
       out.position.push(Math.sin(a) * r, y - ORIGIN_Y, -Math.cos(a) * r); flat(Math.sin(a), Math.cos(a));
@@ -278,6 +290,7 @@ function* paintFace(w, h, detailed) {
     px[o] += (r - px[o]) * k; px[o + 1] += (g - px[o + 1]) * k; px[o + 2] += (b - px[o + 2]) * k; px[o + 3] += (1 - px[o + 3]) * k;
   };
   const lamp = X => smooth(0.05, -0.05, X);                                    // how close to the lamp, 1 = his left half
+  const under = x => NOSE.end - 0.003 + 0.0075 * smooth(0.016, 0.04, x);           // the tip of the nose hangs a little lower than its wings
   const Y = 0, CHEEK_LOW = 1, FOLD = 2;                                        // in at_: the height, the lower outline of the cheek, the line from the wing of the nose round the cheek to the corner of the mouth
 
   const measure = j => {
@@ -303,8 +316,8 @@ function* paintFace(w, h, detailed) {
   /** Below the cheeks everything outside the muzzle lies in a deep warm shade with a rounded outline, which fades away round the sides. */
   const shade = o => {
     const y = at_[Y], low = at_[CHEEK_LOW], t = seen[o], x = seen[o + 1], e = seen[o + 9], deep = smooth(1.38, 1.48, y);
-    const outside = seen[o + 4] < 9 ? Math.max(smooth(0.9, 1.1, e), smooth(-0.006, 0.012, y - at_[FOLD]) * smooth(0.05, 0.078, x)) : 1, spread = 0.03 * smooth(1.0, 1.8, t);
-    const k = smooth(low + 0.018 + spread, low - 0.02 - spread, y) * outside * mix(0.25, 1, smooth(1.5, 0.95, t)) * mix(0.55, 0.92, smooth(1.26, 1.45, y)), black = 0.85 * gauss(y - low + 0.022, 0.021) * outside * smooth(1.25, 0.7, t);
+    const outside = seen[o + 4] < 9 ? Math.max(smooth(0.9, 1.1, e), smooth(-0.006, 0.012, y - at_[FOLD]) * smooth(0.05, 0.078, x)) : 1, spread = 0.012 + 0.045 * smooth(0.6, 1.3, t);
+    const k = smooth(low + 0.018 + spread, low - 0.02 - spread, y) * outside * mix(0.25, 1, smooth(1.5, 0.95, t)) * mix(0.55, 0.92, smooth(1.26, 1.45, y)), black = 0.7 * gauss(y - low + 0.022, 0.021) * outside * smooth(1.0, 0.45, t);
     for (let s = 1; s > -2; s -= 2) {
       put(s, mix(66, 46, deep), mix(27, 19, deep), mix(18, 14, deep), k);
       put(s, 48, 20, 16, black);                                               // nearly black only right under the cheek
@@ -347,8 +360,8 @@ function* paintFace(w, h, detailed) {
   };
   /** The pale skin between nose, cheek fold and mouth, and the shade that falls from the nose. */
   const upperLip = o => {
-    const y = at_[Y], x = seen[o + 1], m = seen[o + 5], q = clamp01((y - 1.44) / (NOSE.end - 1.44)), wide = 0.027 + 0.025 * (1 - (1 - q) ** 2), soft = mix(0.017, 0.011, q);
-    const pale = smooth(0.005, 0.013, m) * smooth(0.004, -0.012, y - at_[FOLD]) * smooth(0.118, 0.1, x), fall = mix(0.95, 0.96, q) * smooth(NOSE.end + 0.007, NOSE.end - 0.005, y) * smooth(-0.004, 0.006, m);
+    const y = at_[Y], x = seen[o + 1], end = under(x), m = seen[o + 5], q = clamp01((y - 1.44) / (NOSE.end - 1.44)), wide = 0.027 + 0.025 * (1 - (1 - q) ** 2), soft = mix(0.017, 0.011, q);
+    const pale = smooth(0.005, 0.013, m) * smooth(0.004, -0.012, y - at_[FOLD]) * smooth(0.118, 0.1, x), fall = mix(0.95, 0.96, q) * smooth(end + 0.007, end - 0.005, y) * smooth(-0.004, 0.006, m);
     for (let s = 1; s > -2; s -= 2) {
       const X = s * x, L = lamp(X), edge = Math.abs(X - 0.005 * (1 - q)) - wide;       // < 0 in the shade
       put(s, mix(172, 246, L), mix(100, 209, L), mix(66, 155, L), mix(0.85, 0.96, L) * pale);
@@ -357,8 +370,8 @@ function* paintFace(w, h, detailed) {
   };
   /** Nose: one unbroken pale strip down to the tip, with an orange flank and a shaded one, */
   const bridge = o => {
-    const y = at_[Y], x = seen[o + 1], shadow = 0.8 * smooth(1.6, 1.64, y) * smooth(1.77, 1.73, y), flank = 0.85 * gauss(x - 0.034, 0.013) * smooth(1.57, 1.6, y) * smooth(1.77, 1.71, y), strip = 0.98 * smooth(1.79, 1.7, y) * smooth(NOSE.end + 0.008, NOSE.end + 0.026, y);
-    const base = 0.95 * smooth(NOSE.end + 0.008, NOSE.end + 0.019, y) * smooth(1.59, 1.56, y) * smooth(0.062, 0.045, x);
+    const y = at_[Y], x = seen[o + 1], end = under(x), shadow = 0.8 * smooth(1.6, 1.64, y) * smooth(1.77, 1.73, y), flank = 0.85 * gauss(x - 0.034, 0.013) * smooth(1.57, 1.6, y) * smooth(1.77, 1.71, y), strip = 0.98 * smooth(1.79, 1.7, y) * smooth(end + 0.008, end + 0.026, y);
+    const base = 0.95 * smooth(end + 0.008, end + 0.019, y) * smooth(1.59, 1.56, y) * smooth(0.062, 0.045, x);
     for (let s = 1; s > -2; s -= 2) {
       const X = s * x, L = lamp(X), lit = mix(0.8, 1, L);
       put(s, mix(214, 240, L), mix(142, 184, L), mix(80, 112, L), base);
@@ -370,14 +383,14 @@ function* paintFace(w, h, detailed) {
   };
   /** small round wings and a dark underside. */
   const wings = o => {
-    const y = at_[Y], x = seen[o + 1], wing = seen[o + 8], body = 0.92 * smooth(1.3, 0.8, wing) * smooth(0.02, 0.034, x), spot = smooth(1.15, 0.1, hyp((x - 0.043) / 0.0205, (y - NOSE.wing - 0.005) / 0.0165));
-    const under = 0.92 * smooth(NOSE.end + 0.017, NOSE.end + 0.005, y) * smooth(NOSE.end - 0.02, NOSE.end - 0.006, y) * smooth(0.07, 0.048, x);
+    const y = at_[Y], x = seen[o + 1], end = under(x), wing = seen[o + 8], body = 0.92 * smooth(1.3, 0.8, wing) * smooth(0.02, 0.034, x), spot = smooth(1.15, 0.1, hyp((x - 0.043) / 0.0205, (y - NOSE.wing - 0.005) / 0.0165));
+    const shade = 0.92 * smooth(end + 0.017, end + 0.005, y) * smooth(end - 0.02, end - 0.006, y) * smooth(0.07, 0.048, x);
     const crease = 0.7 * gauss(wing - 1.42, 0.2) * smooth(0.05, 0.062, x) * smooth(NOSE.wing + 0.014, NOSE.wing - 0.01, y) * smooth(NOSE.end - 0.01, NOSE.end + 0.004, y);
     for (let s = 1; s > -2; s -= 2) {
       const L = lamp(s * x);
       put(s, mix(218, 240, L), mix(146, 180, L), mix(86, 110, L), body);
       put(s, 255, 234, 192, mix(0.68, 0.96, L) * spot);
-      put(s, 44, 19, 13, under);                                              // it lies in its own shade as well
+      put(s, 44, 19, 13, shade);                                              // it lies in its own shade as well
       put(s, 74, 30, 18, crease);
     }
   };
@@ -448,8 +461,37 @@ function* paintFace(w, h, detailed) {
 }
 
 /** Colours across the lids, from the eyeball outwards: [where, beside the nose, upper lid, lower lid]. Above the eye two rolls of skin, below it one with a narrow bright crest. */
-const LID_INK = [[0, [40, 22, 20], [50, 28, 26], [92, 64, 58]], [0.1, [72, 48, 44], [92, 62, 58], [140, 106, 99]], [0.19, [40, 19, 18], [48, 24, 23], [100, 64, 58]], [0.31, [22, 8, 8], [20, 7, 7], [34, 13, 12]], [0.44, [34, 14, 13], [40, 18, 17], [48, 22, 20]], [0.53, [132, 100, 92], [178, 144, 137], [134, 98, 91]], [0.6, [206, 176, 164], [246, 228, 218], [204, 168, 159]], [0.67, [148, 112, 104], [196, 160, 152], [142, 104, 97]],
-  [0.76, [54, 25, 22], [66, 34, 31], [58, 28, 25]], [0.87, [34, 14, 12], [36, 14, 13], [42, 18, 15]], [1, [36, 15, 12], [42, 18, 14], [46, 19, 14]]];
+const LID_INK = [[0, [40, 22, 20], [50, 28, 26], [92, 64, 58]], [0.1, [72, 48, 44], [92, 62, 58], [140, 106, 99]], [0.19, [40, 19, 18], [48, 24, 23], [100, 64, 58]], [0.31, [22, 8, 8], [20, 7, 7], [34, 13, 12]], [0.44, [34, 14, 13], [40, 18, 17], [48, 22, 20]], [0.53, [118, 88, 80], [156, 124, 117], [122, 88, 81]], [0.6, [172, 142, 131], [214, 190, 179], [180, 146, 137]], [0.67, [126, 94, 86], [168, 134, 126], [126, 91, 84]],
+  [0.76, [54, 25, 22], [66, 34, 31], [58, 28, 25]], [0.87, [22, 8, 7], [30, 11, 10], [40, 17, 14]], [1, [22, 9, 7], [32, 13, 10], [44, 18, 14]]];
+
+/** Whoever plays him mostly sees his back: planks from top to bottom with crisp grooves, clear grain that flows around a few knots. */
+const BACK = 1.55, GROOVES = [[1.74, 0.6], [2.26, 0.9], [2.83, 0.55], [Math.PI, 0.75], [-2.62, 1], [-2.2, 0.6], [-1.72, 0.8]], KNOTS = [[2.05, 1.62, 1], [-2.45, 1.22, 1.15], [2.52, 0.98, 0.8]];
+function paintBack(ctx, size, k, X, Y, bump) {
+  const rnd = seededRandom(31), ink = v => (bump ? `rgba(40,40,40,${v * 0.7})` : `rgba(74,24,8,${v})`), pale = v => (bump ? `rgba(190,190,190,${v * 0.5})` : `rgba(255,196,120,${v})`), top = Y(2.0), foot = Y(LOG.y0), perM = Y(0) - Y(1);
+  const across = (X(2.5) - X(2)) / (0.5 * 0.19), round = a => (a > Math.PI ? a - TAU : a);          // pixels for a metre round the log and for one up it are not the same
+  ctx.lineCap = 'round';
+  const grains = bump ? 90 : 230;
+  for (let i = 0; i < grains; i++) {
+    const a = round(BACK + rnd() * (TAU - 2 * BACK)), y0 = 0.76 + rnd() * 1.2, y1 = Math.min(1.99, y0 + 0.12 + 0.5 * rnd()), dark = rnd() < 0.68, sway = (rnd() - 0.5) * 0.03;
+    ctx.strokeStyle = dark ? ink(0.1 + 0.26 * rnd() ** 2) : pale(0.06 + 0.16 * rnd() ** 2); ctx.lineWidth = Math.max(0.7, (0.8 + 1.5 * rnd() ** 2) * k);
+    ctx.beginPath();
+    for (let j = 0; j <= 14; j++) {
+      const y = mix(y0, y1, j / 14); let x = a * 0.19 + sway * Math.sin(y * 5 + i);
+      for (const [ka, ky, big] of KNOTS) { const d = x - ka * 0.19, near = gauss(y - ky, 0.05 * big); if (Math.abs(d) < 0.06) x += Math.sign(d || 1) * 0.02 * big * near * Math.exp(-Math.abs(d) / 0.02); }
+      ctx[j ? 'lineTo' : 'moveTo'](X(Math.max(-Math.PI, Math.min(Math.PI, x / 0.19))), Y(y));
+    }
+    ctx.stroke();
+  }
+  for (const [a, y, big] of KNOTS) for (const [r, v] of [[0.0185, 0.2], [0.0135, 0.3], [0.0085, 0.45], [0.0045, 0.75]]) {
+    ctx.beginPath(); ctx.ellipse(X(a), Y(y), r * big * across, r * big * 1.7 * perM, 0, 0, TAU);
+    ctx.fillStyle = ink(v * 0.7); ctx.fill(); ctx.strokeStyle = ink(v); ctx.lineWidth = Math.max(0.7, 1.3 * k); ctx.stroke();
+  }
+  for (const [a, deep] of GROOVES) for (const [dx, wide, paint, v] of [[0, 9, ink, 0.12], [0, 5, ink, 0.17], [-2.1, 1.6, pale, 0.28], [0, 2, ink, 0.72]]) {        // soft shade, a lit edge, the groove
+    const g = ctx.createLinearGradient(0, top, 0, foot), w = Math.max(1, wide * k); g.addColorStop(0, paint(0)); g.addColorStop(0.05, paint(v * deep)); g.addColorStop(1, paint(v * deep));
+    ctx.fillStyle = g;
+    for (const at of a === Math.PI ? [0, size] : [X(a)]) ctx.fillRect(at + dx * Math.max(k, 0.6) - w / 2, top, w, foot - top);
+  }
+}
 
 /** The log's colours, from the pale crown to the dark foot; bump = true: red = the fine relief of the grain, green = roughness (polished wood, dull folds). */
 function paintLog(detailed, face, bump = false) {
@@ -474,13 +516,14 @@ function paintLog(detailed, face, bump = false) {
   paintGrain(ctx, size, size, rnd, bump ? 160 : 480, bump ? '#404040' : '#7a3512', bump ? '#a0a0a0' : '#d08848', 3 * k, bump ? 0.6 : 0.5);
   // straight seams, as if he were made of planks, fading in and out along the log
   for (const [a, from, to, dark] of [[-0.62, 1.99, 1.86, 0.34], [-0.2, 1.99, 1.84, 0.36], [0.18, 1.99, 1.86, 0.3], [0.55, 1.99, 1.88, 0.3], [-0.55, 1.29, 0.98, 0.42], [-0.12, 1.27, 1.0, 0.42], [-0.12, 1.02, 0.76, 0.34], [0.32, 1.26, 0.76, 0.34],
-    [1.25, 1.96, 0.8, 0.2], [-1.25, 1.26, 0.8, 0.22], [1.8, 2.0, 0.76, 0.28], [-1.85, 1.98, 0.76, 0.28], [2.4, 1.98, 0.76, 0.4], [-2.45, 1.98, 0.76, 0.4], [3.05, 1.98, 0.76, 0.4]]) {
+    [1.25, 1.96, 0.8, 0.2], [-1.25, 1.26, 0.8, 0.22]]) {
     const g = ctx.createLinearGradient(0, Y(from), 0, Y(to)), ink = v => (bump ? `rgba(0,0,0,${v})` : `rgba(84,30,10,${v})`), wide = (Math.abs(a) < 1.2 ? 2.8 : 1.5) * k;
     g.addColorStop(0, ink(0)); g.addColorStop(0.12, ink(dark)); g.addColorStop(0.6, ink(dark * 0.8)); g.addColorStop(1, ink(0));
     ctx.fillStyle = g;
     for (const [grow, alpha] of [[3.2, 0.3], [1.9, 0.4], [0.8, 0.5]]) { ctx.globalAlpha = alpha; ctx.fillRect(X(a) - wide * grow / 2, Y(from), wide * grow, Y(to) - Y(from)); }       // soft edges
     ctx.globalAlpha = 1;
   }
+  paintBack(ctx, size, k, X, Y, bump);
   if (bump) {
     ctx.globalCompositeOperation = 'lighten'; ctx.drawImage(face.dull, X(-FACE_A), Y(FACE_Y[1]), X(FACE_A) - X(-FACE_A), Y(FACE_Y[0]) - Y(FACE_Y[1]));
     ctx.fillStyle = 'rgb(0,225,0)'; ctx.fillRect(0, size * (1 - STRIP), size, size * STRIP);
@@ -507,9 +550,12 @@ function paintLog(detailed, face, bump = false) {
       for (const [at, nose, upper, lower] of LID_INK) strip.addColorStop(at, tone([0, 1, 2].map(c => mix(upper[c], lower[c], k)), nose, inner));
       ctx.fillStyle = strip; ctx.fillRect(0, size - h + h * i / slices, size / 2, h / slices + 1);
     }
-    ctx.fillStyle = '#5a2716'; ctx.fillRect(size / 2, size - h, size * 0.4, h - 2 * k);
+    ctx.fillStyle = '#a8764f'; ctx.fillRect(size / 2, size - h, size * 0.4, h - 2 * k);
     ctx.fillStyle = '#fbe9b6'; ctx.fillRect(size * 0.9, size - h, size * 0.1, h - 2 * k);                     // the top: straight boards again, with a pale rim
-    for (const [x, v] of [[0.927, 0.16], [0.941, 0.1], [0.955, 0.17], [0.972, 0.12]]) { ctx.fillStyle = `rgba(150,90,36,${v})`; ctx.fillRect(size * x, size - h * 0.9, Math.max(1, 1.6 * k), h * 0.8); }
+    for (const [x, ink, most] of [[0.95, '150,90,36', 0.3], [0.7, '92,46,22', 0.6]]) for (const [r, v] of [[0.97, 0.7], [0.8, 0.5], [0.66, 1], [0.47, 0.6], [0.3, 1], [0.12, 0.8]]) {        // the rings of a cut trunk, a little off the middle
+      ctx.strokeStyle = `rgba(${ink},${most * v})`; ctx.lineWidth = Math.max(0.8, 2.2 * k);
+      ctx.beginPath(); ctx.ellipse(size * (x + 0.004 * (1 - r)), size - h * (0.5 + 0.04 * (1 - r)), size * 0.045 * r, h * 0.42 * r, 0, 0, TAU); ctx.stroke();
+    }
   }
   return el;
 }
@@ -658,28 +704,28 @@ const calm = (u, v) => [0.25 + 0.21 * Math.sin(u), v];
 function buildFoot(THREE, detailed) {
   const S = -1, up = ANKLE;                                                  // the big toe is on the inside
   // [across, start z, tip z, radius]; they fan out towards the tips
-  const toes = [[0.0705, -0.185, -0.31, 0.0305], [0.0215, -0.188, -0.323, 0.0196], [-0.0175, -0.18, -0.314, 0.0193], [-0.055, -0.164, -0.295, 0.0189], [-0.089, -0.14, -0.264, 0.0182]], tipX = x => x * (x > 0.05 ? 1.05 : 1.1);
-  const rays = toes.map(([x, z], i) => cone([x * 0.22, 0.083, -0.012], [x * 0.9, i ? 0.027 : 0.034, z + 0.034], 0.031, i ? 0.0165 : 0.028));
+  const toes = [[0.0715, -0.218, -0.312, 0.0314], [0.0195, -0.228, -0.318, 0.0193], [-0.0195, -0.22, -0.309, 0.0189], [-0.0568, -0.2, -0.289, 0.0184], [-0.0905, -0.173, -0.259, 0.0176]], tipX = x => x * (x > 0.05 ? 1.05 : 1.1);
+  const rays = toes.map(([x, z], i) => cone([x * 0.22, 0.083, -0.012], [x * 0.9, i ? 0.027 : 0.034, z + 0.034], 0.031, i ? 0.0165 : 0.0305));
   const body = union([...rays, cone([0, 0.04, 0.056], [0, 0.1, 0.028], 0.041, 0.033), cone([0, 0.21, 0.034], [0, 0.112, 0.031], 0.0165, 0.0295), cone([-0.018, 0.032, 0.02], [-0.058, 0.023, -0.095], 0.031, 0.021), cone([0.01, 0.06, 0.02], [0.058, 0.04, -0.13], 0.029, 0.028)], 0.032);
   const bones = union([cone([0.031, 0.112, 0.026], [0.033, 0.108, 0.03], 0.0125, 0.0125), cone([-0.031, 0.102, 0.034], [-0.033, 0.098, 0.036], 0.0125, 0.0125)], 0.01);        // the ankle stands out on both sides
   // every toe rises over its knuckle and comes down to a soft pad, flattened on top; the big one is only a little larger
-  const digits = union(toes.map(([x, z, tip, r], i) => i ? chain([x * 0.95, 0.033, z + 0.03, r * 0.84], [mix(x, tipX(x), 0.6), 0.03, mix(z, tip, 0.45), r * 0.88], [tipX(x), r + 0.001, tip + r * 1.45, r * 0.98], [tipX(x) * 1.005, r - 0.002, tip + r, r * 0.95])
-    : chain([x * 0.95, 0.036, z + 0.02, r * 0.98], [x, 0.036, mix(z, tip, 0.45), r * 0.92], [tipX(x) - 0.004, r - 0.003, tip + r * 1.3, r], [tipX(x) + 0.004, r - 0.004, tip + r * 1.05, r * 0.96])), detailed ? 0.002 : 0.006);
-  const foot = (x, y, z) => { const d = blend(blend(body(x, y, z), bones(x, y, z), 0.012), digits(x, y, z), detailed ? 0.009 : 0.013), h = Math.max(0, 0.008 - Math.abs(d + y)) / 0.008; return Math.max(d, -y) + h * h * 0.002; };
-  const f = (x, y, z) => foot(x * S, y + up, z + 0.034), tan = new THREE.Color('#b38053'), pale = new THREE.Color('#e2bd90'), side = new THREE.Color('#7d472b'), leg = new THREE.Color(ANKLE_INK), nail = new THREE.Color(NAIL), toe = new THREE.Color('#522619'), c = new THREE.Color();
+  const digits = union(toes.map(([x, z, tip, r], i) => i ? chain([x * 0.95, 0.033, z + 0.03, r * 0.88], [mix(x, tipX(x), 0.6), 0.029, mix(z, tip, 0.35), r * 0.9], [tipX(x), r + 0.0005, tip + r * 1.3, r * 1.02], [tipX(x) * 1.005, r - 0.001, tip + r, r])
+    : chain([x * 0.93, 0.035, z + 0.03, r * 0.88], [x * 0.99, 0.034, mix(z, tip, 0.35), r * 0.92], [tipX(x) - 0.004, r - 0.002, tip + r * 1.3, r], [tipX(x) + 0.004, r - 0.003, tip + r * 1.05, r * 0.98])), detailed ? 0.002 : 0.006);
+  const foot = (x, y, z) => { const d = blend(blend(body(x, y, z), bones(x, y, z), 0.012), digits(x, y, z), detailed ? 0.013 : 0.014), h = Math.max(0, 0.008 - Math.abs(d + y)) / 0.008; return Math.max(d, -y) + h * h * 0.002; };
+  const f = (x, y, z) => foot(x * S, y + up, z + 0.034), tan = new THREE.Color('#b38053'), pale = new THREE.Color('#e2bd90'), side = new THREE.Color('#7d472b'), leg = new THREE.Color(ANKLE_INK).multiply(new THREE.Color(...LEG)), nail = new THREE.Color(NAIL), toe = new THREE.Color('#522619'), c = new THREE.Color();
   const zs = [...lines(-0.39, -0.18, detailed ? 0.0112 : 0.021), ...lines(-0.18, 0.08, detailed ? 0.02 : 0.043).slice(1)];
   // grid lines run along the toes and the gaps between them, so even a coarse mesh keeps all five apart
   const cs = toes.map(([x, , , r]) => [tipX(x), r]), gaps = cs.slice(1).map(([x, r], i) => (x + r + cs[i][0] - cs[i][1]) / 2), k = detailed ? [0.62, 0, -0.62] : [0.55, -0.55];
   const xs = [cs[0][0] + 0.05, cs[0][0] + (detailed ? 0.0375 : 0.0395), ...cs.flatMap(([x, r], i) => [...k.map(q => x + q * r), ...(i < 4 ? [gaps[i]] : [])]), cs[4][0] - (detailed ? 0.0195 : 0.021), cs[4][0] - 0.036].map(x => -x);
-  return meshSdf(THREE, f, [xs, lines(-up - 0.016, 0.066, detailed ? 0.0145 : 0.0235), zs], (x, y, z) => {
-    const X = x * S, Y = y + up, Z = z + 0.034, i = gaps.findIndex(g => X > g), [tx, , tip, r] = toes[i < 0 ? 4 : i], on = (X - mix(tx, tipX(tx), 0.8)) / r;
+  return meshSdf(THREE, f, [xs, [...(detailed ? [] : [-up - 0.04]), ...lines(-up - 0.016, 0.066, detailed ? 0.0145 : 0.0235)], zs], (x, y, z) => {
+    const X = x * S, Y = y + up, Z = z + 0.034, i = gaps.findIndex(g => X > g), [tx, zStart, tip, r] = toes[i < 0 ? 4 : i], on = (X - mix(tx, tipX(tx), 0.8)) / r;
     c.copy(tan).lerp(side, 0.75 * smooth(0.05, 0.012, Y) * smooth(-0.25, -0.2, Z) + 0.4 * smooth(0.035, 0.012, Y));                 // the sides and the soles are darker
     c.lerp(pale, 0.85 * smooth(0.03, 0.062, Y + 0.12 * (Z + 0.2)) * smooth(0.045, 0.0, Math.abs(X - 0.012 - 0.25 * Math.max(0, -Z - 0.1))) * smooth(-0.29, -0.2, Z) * smooth(0.03, -0.03, Z));        // the bright instep
-    c.lerp(pale, 0.4 * smooth(-0.2, -0.24, Z) * smooth(0.7, 0.2, Math.abs(on)) * smooth(0.02, 0.034, Y));
-    c.multiplyScalar(1 - 0.72 * smooth(-0.17, -0.2, Z) * smooth(0.66, 1.0, Math.abs(on)) * smooth(tip + r * 0.2, tip + r * 1.2, Z));      // dark lines between the toes, running up into the foot
-    for (const t of [0.0215, -0.0175, -0.055]) c.multiplyScalar(1 - 0.12 * gauss(X - t * mix(0.45, 1, smooth(-0.04, -0.19, Z)) - 0.009, 0.0055) * smooth(-0.04, -0.09, Z) * smooth(-0.2, -0.17, Z));      // tendons
-    c.lerp(toe, 0.9 * smooth(tip + r * 2.4, tip + r * 0.8, Z) * smooth(r * 2.25, r * 1.15, Y));                                   // the tips are darker and redder
-    c.lerp(nail, 0.45 * smooth(0.8, 0.55, Math.abs(on)) * smooth(r * 1.3, r * 1.5, Y) * smooth(tip + r * 2.0, tip + r * 1.7, Z) * smooth(tip + r * 0.0, tip + r * 0.25, Z));
+    c.lerp(pale, 0.5 * smooth(-0.22, -0.25, Z) * smooth(0.7, 0.2, Math.abs(on)) * smooth(0.02, 0.034, Y));
+    c.multiplyScalar(1 - 0.62 * smooth(mix(zStart, tip, -0.1), mix(zStart, tip, 0.2), Z) * smooth(0.66, 1.0, Math.abs(on)) * smooth(tip + r * 0.2, tip + r * 1.2, Z));      // dark lines between the toes, running up into the foot
+    for (const t of [0.0215, -0.0175, -0.055]) c.multiplyScalar(1 - 0.12 * gauss(X - t * mix(0.45, 1, smooth(-0.04, -0.19, Z)) - 0.009, 0.0055) * smooth(-0.04, -0.09, Z) * smooth(-0.23, -0.19, Z));      // tendons
+    c.lerp(toe, 0.6 * smooth(tip + r * 2.0, tip + r * 0.5, Z) * smooth(r * 1.7, r * 0.7, Y));                                   // the tips are darker and redder
+    c.lerp(nail, 0.6 * smooth(0.8, 0.55, Math.abs(on)) * smooth(r * 1.3, r * 1.5, Y) * smooth(tip + r * 2.0, tip + r * 1.7, Z) * smooth(tip + r * 0.0, tip + r * 0.25, Z));
     c.lerp(leg, smooth(0.035, 0.14, Y + 0.45 * Z));
     return c.multiplyScalar(1 - 0.4 * smooth(0.35, -0.6, -z / hyp(x, z)) * smooth(0.09, 0.145, Y));
   }, (x, y, z) => calm(x * 14, z * 0.8 + y * 0.5), (x, y, z, n) => lean(n, x, 0, z, smooth(-0.012, 0.03, y)));
@@ -699,17 +745,21 @@ function buildOpenHand(THREE, detailed) {
   return meshSdf(THREE, f, [lines(-0.034, 0.056, step), lines(-0.202, 0.03, step * (detailed ? 1.7 : 1.62)), zs], (x, y, z) => skin(smooth(0.012, -0.012, x) * smooth(-0.13, -0.05, y), smooth(-0.09, -0.17, y)), (x, y, z) => calm(z * 14, y * 0.8), (x, y, z, n) => lean(n, x, 0, z, smooth(-0.034, -0.008, y)));
 }
 
+const FINGER = { y: -0.031, step: 0.0205 };
 /** Fist around a grip that runs along Y; the palm and wrist are at +Z, the knuckles curl round the front. */
 function buildFist(THREE, detailed) {
   const palm = union([cone([0.001, 0, 0.08], [0.006, 0.0, 0.046], 0.0118, 0.02), cone([0.011, -0.023, 0.034], [0.011, 0.023, 0.034], 0.013, 0.0145)], 0.018), digits = [];
   for (let i = 0; i < 4; i++) {
-    const y = -0.031 + i * 0.0195, r = 0.0104 + 0.0006 * Math.min(i, 3 - i), R = 0.029, points = [];
-    for (let k = 0; k < 6; k++) { const a = 1.25 - k * 0.92; points.push([Math.cos(a) * R + 0.002, y + 0.004 * Math.sin(k), Math.sin(a) * R, r * (1 - 0.03 * k)]); }
+    const y = FINGER.y + i * FINGER.step, r = (detailed ? 0.0103 : 0.0114) + 0.0005 * Math.min(i, 3 - i), R = 0.029, points = [];
+    for (let k = 0; k < 6; k++) { const a = 1.25 - k * 0.92; points.push([Math.cos(a) * R + 0.002, y, Math.sin(a) * R, r * (1 - 0.02 * k)]); }
     digits.push(chain(...points));
   }
   digits.push(chain([-0.01, 0.02, 0.04, 0.0128], [-0.03, 0.042, 0.015, 0.0112], [-0.02, 0.051, -0.019, 0.0098], [0.003, 0.051, -0.031, 0.0082]));
-  const curled = union(digits, detailed ? 0.006 : 0.012), f = (x, y, z) => blend(palm(x, y, z), curled(x, y, z), detailed ? 0.01 : 0.016), skin = handSkin(THREE), step = detailed ? 0.0084 : 0.0128;
-  return meshSdf(THREE, f, [lines(-0.06, 0.056, step), lines(-0.062, 0.074, step), lines(-0.06, 0.1, step * 1.15)], (x, y, z) => skin(smooth(0.0, 0.05, z), smooth(-0.01, -0.04, z)).multiplyScalar(0.8), (x, y, z) => calm(x * 14, z * 0.8), (x, y, z, n) => lean(n, x, y, 0, smooth(0.045, 0.066, z)));
+  const curled = union(digits, detailed ? 0.002 : 0.012), f = (x, y, z) => blend(palm(x, y, z), curled(x, y, z), 0.008), skin = handSkin(THREE), step = detailed ? 0.0084 : 0.0118;
+  // rows run along the fingers and the gaps between them, which are dark, so that all four can be told apart
+  const at = i => FINGER.y + i * FINGER.step, ys = [-0.066, -0.05, ...[0, 1, 2, 3].flatMap(i => (detailed ? [at(i - 0.5) + 0.0022, at(i - 0.22), at(i + 0.22), at(i + 0.5) - 0.0022] : [at(i - 0.5) + 0.0032, at(i + 0.5) - 0.0032])), at(3.5) + 0.0022, 0.045, 0.054, 0.063, 0.075];
+  const gap = (x, y, z) => { let k = 0; for (let i = 0; i < 4; i++) k = Math.max(k, gauss(y - at(i + 0.5), 0.0034)); return k * smooth(0.052, 0.038, z) * smooth(0.03, 0.036, hyp(x, z)); };
+  return meshSdf(THREE, f, [lines(-0.06, 0.056, step), ys, lines(-0.06, 0.1, step * 1.15)], (x, y, z) => skin(smooth(0.0, 0.03, z) * smooth(0.064, 0.05, z), smooth(-0.01, -0.04, z)).multiplyScalar(1 - 0.55 * gap(x, y, z)), (x, y, z) => calm(x * 14, z * 0.8), (x, y, z, n) => lean(n, x, y, 0, smooth(0.045, 0.066, z)));
 }
 
 /**
@@ -717,18 +767,20 @@ function buildFist(THREE, detailed) {
  * A ring = [metres from the start of the first bone, radius, how far it sits to the front, colour, * = left out on phones]. Front is where the joint points when it bends.
  */
 const RINGS = {
-  arm: [[-0.0305, 0.0006, 0, '#f8e2ba'], [-0.0255, 0.0165, 0, '#f8e2ba'], [-0.013, 0.0272, 0, '#f6dbae', '*'], [0.002, 0.0305, 0, '#efcb98'], [0.018, 0.0288, 0, '#dcaa74', '*'], [0.036, 0.0248, 0, '#cf9c6e'], [0.075, 0.0232, 0, '#d6a274'], [0.12, 0.022, 0, '#cc9268', '*'], [0.158, 0.021, 0.0008, '#b87f5a'],
-    [0.176, 0.0222, 0.0028, '#cb9668'], [0.186, 0.0228, 0.0038, '#ecc898', '*'], [0.196, 0.0222, 0.0026, '#f4d6a8'], [0.214, 0.0206, 0, '#efcd9a'], [0.25, 0.0198, 0, '#e4bb8a', '*'], [0.29, 0.0178, 0, '#dfb486'], [0.33, 0.0158, 0, '#e0b684', '*'], [0.35, 0.0152, 0, '#e6c092'], [0.368, 0.0148, 0, '#e6c092'], [0.38, 0.0115, 0, '#d9ae80'], [0.387, 0.0006, 0, '#d9ae80']],
+  arm: [[-0.0305, 0.0006, 0, '#f8e2ba'], [-0.0265, 0.0145, 0, '#f8e2ba'], [-0.014, 0.0265, 0, '#f6dbae'], [0.002, 0.0305, 0, '#efcb98'], [0.018, 0.0288, 0, '#dcaa74', '*'], [0.036, 0.0248, 0, '#cf9c6e'], [0.075, 0.0232, 0, '#d6a274'], [0.12, 0.022, 0, '#cc9268', '*'], [0.15, 0.0208, 0.0004, '#b87f5a'],
+    [0.168, 0.0224, 0.0014, '#cb9668'], [0.185, 0.0238, 0.0022, '#ecc898'], [0.202, 0.0224, 0.0014, '#f4d6a8'], [0.22, 0.0204, 0, '#efcd9a'], [0.25, 0.0198, 0, '#e4bb8a', '*'], [0.29, 0.0178, 0, '#dfb486'], [0.33, 0.0158, 0, '#e0b684', '*'], [0.345, 0.0146, 0, TAN], [0.36, 0.0124, 0, TAN], [0.372, 0.0095, 0, TAN], [0.38, 0.0006, 0, TAN]],
   leg: [[0.03, 0.0485, 0, '#32170f'], [0.058, 0.0475, 0, '#3c1c12'], [0.085, 0.0458, 0, '#4b2417', '*'], [0.115, 0.044, 0, '#643221'], [0.155, 0.0415, 0, '#874a33'], [0.195, 0.0392, 0, '#8e5037', '*'], [0.222, 0.0386, 0, '#864931'], [0.24, 0.0394, 0.0012, '#8c4e36', '*'], [0.254, 0.0402, 0.0018, '#90523a'],
-    [0.268, 0.0402, 0.0012, '#854a35', '*'], [0.284, 0.039, 0, '#703d2c'], [0.302, 0.0382, -0.003, '#673728'], [0.345, 0.0405, -0.006, '#562c22'], [0.4, 0.0405, -0.006, '#582e23'], [0.46, 0.0382, -0.004, '#5a3025', '*'], [0.53, 0.035, -0.001, '#643728'], [0.585, 0.0326, 0, '#784430'], [0.622, 0.0318, 0, ANKLE_INK], [0.655, 0.0316, 0, ANKLE_INK], [0.685, 0.0302, 0, ANKLE_INK], [0.715, 0.0255, 0, ANKLE_INK], [0.728, 0.006, 0, ANKLE_INK]],
+    [0.268, 0.0402, 0.0012, '#854a35', '*'], [0.284, 0.039, 0, '#703d2c'], [0.302, 0.0382, -0.003, '#70402d'], [0.345, 0.0405, -0.006, '#683729'], [0.4, 0.0405, -0.006, '#663529'], [0.46, 0.0382, -0.004, '#67372a', '*'], [0.53, 0.035, -0.001, '#6c3c2c'], [0.585, 0.0326, 0, '#784430'], [0.622, 0.0318, 0, ANKLE_INK], [0.655, 0.0316, 0, ANKLE_INK], [0.685, 0.0302, 0, ANKLE_INK], [0.715, 0.0255, 0, ANKLE_INK], [0.728, 0.006, 0, ANKLE_INK]],
 };
-const KNEECAP = { at: 0.257, tall: 0.0205, out: 0.0125 };
+const KNEECAP = { at: 0.257, tall: 0.024, out: 0.0125 };
+/** Legs and ankles are this much lighter than their inks say, which were mixed for a dark room. */
+const LEG = [1.5, 1.68, 1.65];
 /** The skins of both arms and both legs in one geometry: right arm, left arm, left leg, right leg. userData.rings tells bendLimb() how to lay them. */
 function buildLimbs(THREE, segments, detailed) {
   const out = { position: [], normal: [], uv: [], color: [], index: [] }, limbs = [], c = new THREE.Color(), pale = new THREE.Color('#eab07e'), dark = new THREE.Color();
   for (const kind of ['arm', 'arm', 'leg', 'leg']) {
     const list = RINGS[kind].filter(ring => detailed || ring[4] !== '*'), first = out.position.length / 3, leg = kind === 'leg', P = [];
-    const cap = (m, cos) => (leg && cos > 0 ? KNEECAP.out * gauss(m - KNEECAP.at, KNEECAP.tall) * smooth(0.3, 0.98, cos) : 0);
+    const cap = (m, cos) => (leg && cos > 0 ? KNEECAP.out * gauss(m - KNEECAP.at, KNEECAP.tall) * smooth(0.15, 0.98, cos) : 0);
     for (const [m, r, shift] of list) for (let i = 0; i < segments; i++) { const a = i / segments * TAU, cos = Math.cos(a), R = r + cap(m, cos); P.push([cos * R + shift, Math.sin(a) * R, m]); }
     const n = new THREE.Vector3(), get = (j, i) => P[Math.max(0, Math.min(list.length - 1, j)) * segments + (i + segments) % segments];
     list.forEach(([m, , , css], j) => {
@@ -736,15 +788,16 @@ function buildLimbs(THREE, segments, detailed) {
         const a = get(j, i + 1), b = get(j, i - 1), d = get(j + 1, i), e = get(j - 1, i), t = [a[0] - b[0], a[1] - b[1], a[2] - b[2]], q = [d[0] - e[0], d[1] - e[1], d[2] - e[2]], ang = i / segments * TAU, cos = Math.cos(ang), v = out.position.length / 3;
         n.set(t[1] * q[2] - t[2] * q[1], t[2] * q[0] - t[0] * q[2], t[0] * q[1] - t[1] * q[0]).normalize();
         out.position.push(...get(j, i)); out.normal.push(n.x, n.y, n.z); out.uv.push(...calm(i / segments * Math.PI * (i * 2 < segments ? 1 : -1), m * 0.8));
-        c.set(css);
-        if (leg) c.lerp(pale, 0.95 * gauss(m - KNEECAP.at + 0.002, 0.0155) * smooth(0.6, 0.98, cos)).multiplyScalar(1 - 0.28 * (gauss(m - KNEECAP.at - 0.032, 0.014) + 0.7 * gauss(m - KNEECAP.at + 0.036, 0.014)) * smooth(0.2, 0.8, cos));
-        c.lerp(dark.copy(c).multiplyScalar(leg ? 0.6 : 0.7), smooth(0.35, -0.6, cos));                // lit from the front, darker behind
-        if (!leg && !limbs.length) c.setRGB(c.r * 0.52, c.g * 0.42, c.b * 0.34);                    // the right arm is the one away from the lamp
+        c.set(css); if (leg) c.setRGB(c.r * LEG[0], c.g * LEG[1], c.b * LEG[2]);
+        if (leg) c.lerp(pale, 0.66 * gauss(m - KNEECAP.at + 0.002, 0.0185) * smooth(0.45, 1, cos)).multiplyScalar(1 - 0.2 * (gauss(m - KNEECAP.at - 0.032, 0.014) + 0.7 * gauss(m - KNEECAP.at + 0.036, 0.014)) * smooth(0.2, 0.8, cos));
+        const hand = leg ? 0 : smooth(0.3, 0.35, m);                                                // at the wrist it has the plain colour of the hand
+        c.lerp(dark.copy(c).multiplyScalar(leg ? 0.7 : 0.75), smooth(0.35, -0.6, cos) * (1 - hand));                // lit from the front, darker behind
+        if (!leg && !limbs.length) c.lerp(dark.setRGB(c.r * 0.74, c.g * 0.66, c.b * 0.58), 1 - hand);        // the right arm is the one away from the lamp
         out.color.push(c.r, c.g, c.b);
         if (j < list.length - 1) { const w = first + j * segments + (i + 1) % segments, up = segments; out.index.push(v, w, v + up, w, w + up, v + up); }
       }
     });
-    limbs.push({ first, count: list.length, segments, along: list.map(ring => ring[0] - BONES[kind][0]), lengths: BONES[kind], soft: leg ? 0.035 : 0.022 });
+    limbs.push({ first, count: list.length, segments, along: list.map(ring => ring[0] - BONES[kind][0]), lengths: BONES[kind], soft: leg ? 0.035 : 0.032 });
   }
   const g = geometry(THREE, out);
   g.userData.rest = { position: Float32Array.from(out.position), normal: Float32Array.from(out.normal) };
@@ -841,7 +894,7 @@ function buildBlindfold(THREE, segments) {
 const drain = job => { let r; do r = job.next(); while (!r.done); return r.value; };
 
 /**
- * All geometry and textures of one level of detail. detailed: about 24400 triangles, otherwise about 8980. Each of them has dispose().
+ * All geometry and textures of one level of detail. detailed: about 24600 triangles, otherwise about 9300. Each of them has dispose().
  * He starts as a quick sketch, so nobody waits for him: refine.step(ms), called every frame, works out the fine portrait (and, if detailed, the finer sculpture) bit by bit and swaps it in.
  */
 export function buildSeekerParts(THREE, detailed) {

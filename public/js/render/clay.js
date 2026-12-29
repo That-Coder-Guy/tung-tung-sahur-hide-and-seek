@@ -47,13 +47,13 @@ export function kit(THREE, detail = 1, rough = false) {
       for (let k = 0; k < sides; k++) {
         const a = k / sides * TAU, x = Math.cos(a) * radius(t), y = Math.sin(a) * radius(t) * flat;
         position.push(c.x + N.x * x + B.x * y, c.y + N.y * x + B.y * y, c.z + N.z * x + B.z * y);
-        if (i < steps) { const p = i * sides + k, q = i * sides + (k + 1) % sides; index.push(p, q, p + sides, q, q + sides, p + sides); }
+        if (i < steps) { const p = i * sides + k, q = i * sides + (k + 1) % sides; index.push(p, p + sides, q, q, p + sides, q + sides); }
       }
     }
     for (const [ring, t] of [[0, 0], [steps, 1]]) {              // round ends: one point a little further out
       curve.getPoint(t, c); curve.getTangent(t, T); c.addScaledVector(T, (ring ? 0.6 : -0.6) * radius(t) * flat);
       const tip = position.length / 3; position.push(c.x, c.y, c.z);
-      for (let k = 0; k < sides; k++) { const p = ring * sides + k, q = ring * sides + (k + 1) % sides; ring ? index.push(p, q, tip) : index.push(q, p, tip); }
+      for (let k = 0; k < sides; k++) { const p = ring * sides + k, q = ring * sides + (k + 1) % sides; ring ? index.push(q, p, tip) : index.push(p, q, tip); }
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3)); g.setIndex(index); g.computeVertexNormals();
@@ -66,7 +66,7 @@ export function kit(THREE, detail = 1, rough = false) {
    */
   function cloth(rings, { sides = 16, sub = 2, fold = null, arc = null, lining = false, metric = [1, 1, 1] } = {}) {
     rings = rings.map(r => (r.length < 5 ? [...r, r[3]] : r)); sides = n(sides, 6); sub = Math.max(1, Math.round(sub * Math.min(1, detail * 1.25)));
-    const rows = (rings.length - 1) * sub, position = [], index = [], last = rings.length - 1, V = () => new THREE.Vector3(), T = V(), N = V(), B = V(), frames = [];
+    const rows = (rings.length - 1) * sub, position = [], index = [], last = rings.length - 1, V = () => new THREE.Vector3(), T = V(), N = V(), B = V(), was = V(), frames = [];
     const ring = t => {                                         // Catmull-Rom through all five numbers
       const i = Math.min(last - 1, Math.max(0, Math.floor(t))), k = t - i, P = j => rings[Math.min(last, Math.max(0, j))], [a, b, c, d] = [P(i - 1), P(i), P(i + 1), P(i + 2)];
       return b.map((v, j) => { const m0 = (c[j] - a[j]) / 2, m1 = (d[j] - v) / 2, e = c[j] - v; return v + k * (m0 + k * (3 * e - 2 * m0 - m1 + k * (m0 + m1 - 2 * e))); });
@@ -75,6 +75,8 @@ export function kit(THREE, detail = 1, rough = false) {
       const t = r / sub, c = ring(t), p = ring(Math.max(0, t - 0.05)), q = ring(Math.min(last, t + 0.05)), i = Math.min(last - 1, Math.floor(t));
       T.set(q[0] - p[0], q[1] - p[1], q[2] - p[2]).normalize(); B.set(...[0, 1, 2].map(k => rings[i + 1][k] - rings[i][k])).normalize();
       if (T.dot(B) < 0.3) T.copy(B);
+      if (r && T.dot(was) < 0) T.negate();                       // a cuff that turns back into its sleeve: the ring must not turn over
+      was.copy(T);
       if (!r) N.crossVectors(T, B.set(0, 0, 1)); else N.addScaledVector(T, -N.dot(T));
       N.normalize(); B.crossVectors(N, T);
       frames.push({ c, N: N.clone(), B: B.clone() });
@@ -173,9 +175,9 @@ export function kit(THREE, detail = 1, rough = false) {
     const cap = (r, lift, w = 14, h = 2) => { const a = Math.asin(r); return new THREE.SphereGeometry(1, n(w, 7), h, 0, TAU, 0, a).rotateX(-Math.PI / 2).scale(1, 1, 1 + lift); };
     if (rough) return [[0.62, 0.02, 9, iris, 1], [0.42, 0.04, 6, '#0b0410', 1], [0.2, 0.06, 4, '#ffffff', 1.8]].map(([r, lift, w, color, gain], i) => ({ g: new THREE.SphereGeometry(1, w, 1, 0, TAU, 0, Math.asin(r)).rotateX(-Math.PI / 2).scale(1, 1, 1 + lift), rot: i > 1 ? [0.27, 0.27, 0] : [0, 0, 0], color, gain, gloss: i > 1 ? 0 : 0.4 }));
     return [
-      { g: cap(0.62, 0.01), color: '#1a0b1f' }, { g: cap(0.55, 0.022), color: iris }, { g: cap(0.42, 0.036, 11, 1), color: '#0b0410' },
-      { g: cap(0.18, 0.047, 8, 1), rot: [0.27, 0.27, 0], color: '#ffffff', gain: 1.8, gloss: 0 }, { g: cap(0.09, 0.05, 6, 1), rot: [-0.3, -0.27, 0], color: '#ffffff', gain: 1.5, gloss: 0 },
-    ].map(p => ({ ...p, gloss: p.gloss ?? 0.4 }));
+      { g: cap(0.62, 0.025, 16), color: '#1a0b1f' }, { g: cap(0.55, 0.036, 16), color: iris }, { g: cap(0.42, 0.06, 13), color: '#0b0410' },
+      { g: cap(0.18, 0.071, 9, 1), rot: [0.27, 0.27, 0], color: '#ffffff', gain: 1.8, gloss: 0 }, { g: cap(0.09, 0.067, 6, 1), rot: [-0.3, -0.27, 0], color: '#ffffff', gain: 1.5, gloss: 0 },
+    ].map(p => ({ ...p, gloss: 0 }));                                   // the glints are modelled; a painted one would lie across them
   }
   /** Half a shell over the eye, with a dark edge so that a shut eye reads as one. */
   const lid = color => (rough ? [{ g: new THREE.SphereGeometry(1, 9, 2, 0, TAU, 0, Math.PI / 2), color, gloss: 0.02 }] : [{ g: ball(14, 4, 0, TAU, 0, Math.PI / 2), color, gloss: 0.02 }, { g: new THREE.SphereGeometry(1.03, n(14, 9), 1, Math.PI, Math.PI, Math.PI / 2 - 0.13, 0.19), color: `#${new THREE.Color(color).multiplyScalar(0.12).getHexString()}`, gloss: 0 }]);

@@ -2,6 +2,7 @@
 // chained to loops and triangulated by ear cutting. Large untouched areas cost next to nothing.
 import { ShapeUtils, Vector2 } from '../../vendor/three.module.min.js';
 
+const dice = (a, b, k) => { const v = Math.sin(a[0] * 12.9898 + a[1] * 78.233 + b[0] * 37.719 + k * 4.581) * 43758.5453; return v - Math.floor(v); };
 /**
  * cols x rows cells; f = value per node, (cols + 1) x (rows + 1) (> 0 = skin); cell(c, r) -> false where there never was any (openings);
  * pos(c, r) -> [u, v] of a node; eps = bends smaller than this are straightened, from 0.2 on small scraps and holes are left out as well. fine = keep the small triangles (for bent surfaces).
@@ -39,6 +40,7 @@ export function contour(cols, rows, f, cell, pos, eps = 0.004, fine = false) {
     if (c === 0 || !cell(c - 1, r)) side(d, a);
   }
   if (fine) return { tris, rim };
+  const low = pos(0, 0), high = pos(cols, rows), within = (v, a, b) => Math.min(b, Math.max(a, v));
   const least = eps > 0.2 ? 0.07 : 0, outer = [], holes = [], area = l => { let a = 0; for (let i = 0, j = l.length - 1; i < l.length; j = i++) a += l[j][0] * l[i][1] - l[i][0] * l[j][1]; return a / 2; };
   for (const start of next.keys()) while (next.get(start)?.length) {      // chain to loops
     const loop = []; let at = start, guard = 0;
@@ -51,6 +53,11 @@ export function contour(cols, rows, f, cell, pos, eps = 0.004, fine = false) {
       out.push([q, torn]);
     }
     if (out.length < 3) continue;
+    if (eps >= 0.05) for (let i = out.length - 1; i >= 0; i--) {              // so much has been straightened that a long slope would look sawn: it gets teeth, few and uneven
+      const [a, torn] = out[i], b = out[(i + 1) % out.length][0], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy), n = Math.min(9, Math.round(l / 0.3)); if (!torn || n < 2) continue;
+      const teeth = []; for (let k = 1; k < n; k++) { const t = (k + 0.7 * (dice(a, b, k) - 0.5)) / n, d = (k & 1 ? -1 : 1) * (0.03 + 0.1 * dice(b, a, k)); teeth.push([[within(a[0] + dx * t - dy / l * d, low[0], high[0]), within(a[1] + dy * t + dx / l * d, low[1], high[1])], torn]); }
+      out.splice(i + 1, 0, ...teeth);
+    }
     const l = out.map(e => e[0]), a = area(l); if (Math.abs(a) < least) continue;
     out.forEach(([p, torn], i) => { if (torn) rim.push([...p, ...out[(i + 1) % out.length][0]]); });
     if (a > 0.004) outer.push({ l, a, holes: [] }); else if (a < -0.0005) holes.push(l);

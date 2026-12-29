@@ -2,11 +2,11 @@
 // InstancedMesh per kind of thing for all of these together, drawn only while there is one in view, and one more for all marks on the floor.
 import { ITEM, ARMS } from '../shared/arms.js';
 import { TAU, clamp01, mix, smooth, easeOut, canvasTexture } from './anim.js';
-import { ARM_MODELS, ROCKET, JUNK_KINDS, buildArm, paintArms } from './arms-models.js';
+import { ARM_MODELS, MUZZLE, ROCKET, JUNK_KINDS, buildArm, paintArms } from './arms-models.js';
 import { applyLightGrid } from './lighting.js';
 import { SHINE, FORMS, FORMS_HEAD } from './lean.js';
 
-const MOST = 48, REACH = 0.9, POP = 0.5, MODE = { LYING: 0, SET: 1, FLYING: 2 };
+const MOST = 48, REACH = 0.9, LENS = 0.5, POP = 0.5, MODE = { LYING: 0, SET: 1, FLYING: 2 };
 /** How a thing floats when it lies about: height of its origin, tilt, size. */
 const LIE = { [ITEM.GLOCK]: [0.3, 0, 0.35, 1.1], [ITEM.SHOTGUN]: [0.32, 0, 0.3, 0.9], [ITEM.BAZOOKA]: [0.36, 0.12, 0, 0.8], [ITEM.FLASH]: [0.3, 0, 0.3, 1.3], [ITEM.CLAYMORE]: [0.14, 0, 0, 0.9], [ITEM.BEARTRAP]: [0.2, 0.35, 0, 0.8], [ITEM.BRICKS]: [0.12, 0, 0, 0.9], [ITEM.CLOCK]: [0.12, 0, 0, 0.9] };
 
@@ -60,7 +60,7 @@ function polish(material) {
     shader.vertexShader = `${FORMS_HEAD} attribute float aGloss; varying float vGloss;\n${shader.vertexShader}`
       .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvec3 formAt = position;').replace('#include <defaultnormal_vertex>', `${FORMS('formAt', 'objectNormal')}\n#include <defaultnormal_vertex>`)
       .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = formAt; vGloss = aGloss > 1.5 ? 1.0 + iForm : aGloss;');
-    shader.fragmentShader = `varying float vGloss;\n${SHINE}\n${shader.fragmentShader}`
+    shader.fragmentShader = `varying float vGloss;\n#define FORMS\n${SHINE}\n${shader.fragmentShader}`
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.9, 0.36, min(vGloss, 1.0));')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * max(0.0, vGloss - 1.0) * 3.0;')
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n{ vec3 lit = irradiance * RECIPROCAL_PI + 0.35 * reflectedLight.directDiffuse / max(diffuseColor.rgb, vec3(0.1)); reflectedLight.indirectSpecular += shine(normal) * min(vGloss, 1.0) * min(1.0, 0.85 / max(lit.g, 0.01)) * lit; }');
@@ -151,20 +151,30 @@ export function createArms(THREE, scene, { simple = false, lightGrid = null, fx 
     }
   }
   let eye = null;
+  const JUNK_SIDE = { sock: 1.2, duck: 0.8, sandwich: 0.8, roll: 0.5 };            // how far a piece of junk turns aside from whoever looks, so that one sees what it is
   const HERO = 1.75, FLOP = 1.15;                    // seconds a find is admired, seconds until junk has dropped
   /** What was in the furniture. A find shoots up, turns its best side to whoever looks and hangs there in glory; junk comes up just as proudly, sees what it is and drops. */
   function popping(p, dt) {
     p.age += dt; const junk = p.item === ITEM.JUNK, k = p.age / (junk ? FLOP : HERO); if (k >= 1) return false;
     const c = clamp01(p.age / POP) - 1, back = 1 + 2.7 * c * c * c + 1.7 * c * c, lie = LIE[p.item] ?? [0, 0, 0, 1], flat = p.item > 4 && p.item < 8, s = easeOut(clamp01(p.age / 0.2)) * (1 - smooth(junk ? 0.88 : 0.86, 1, k));
-    if (junk) { const fall = Math.max(0, p.age - 0.55), y = Math.max(p.floor + 0.04, p.y + 0.6 * back - 6.5 * fall * fall); draw(p.item, place(p.x, y, p.z, p.yaw + 5 * easeOut(clamp01(p.age / 0.5)), 5 * Math.min(fall, 0.42), 0, 1.5 * s * lie[3]), p.form, 1.5 - 0.5 * k); return true; }
+    if (junk) { const fall = Math.max(0, p.age - 0.55), turned = (eye ? Math.atan2(eye.x - p.x, eye.z - p.z) + Math.PI + (JUNK_SIDE[JUNK_KINDS[p.form]] ?? 0.25) : p.yaw) + 5 * (easeOut(clamp01(p.age / 0.5)) - 1), y = Math.max(p.floor + 0.04, p.y + 0.6 * back - 6.5 * fall * fall); draw(p.item, place(p.x, y, p.z, turned, 5 * Math.min(fall, 0.42), 0, 1.5 * s * lie[3]), p.form, 1.5 - 0.5 * k); return true; }
     const side = eye ? Math.atan2(eye.x - p.x, eye.z - p.z) + (p.item === ITEM.CLAYMORE || p.item === ITEM.CLOCK ? Math.PI : Math.PI / 2) : p.yaw, turn = 6 * (1 - easeOut(clamp01(p.age / 0.8))) + 0.5 * (p.age - 1);
     draw(p.item, place(p.x, p.y + 0.62 * back + 0.02 * Math.sin(p.age * 5) - (flat ? 0.12 : 0), p.z, side + turn, 0, flat && p.item !== ITEM.CLAYMORE ? 0.55 : 0.06, 1.2 * s * lie[3]), p.form, 1.35 + 0.5 * Math.exp(-p.age * 4));
     return true;
   }
 
+  /** Somebody else's bazooka right in front of the lens would fill the picture. */
+  function fillsLens({ item, m }) {
+    const back = item === ITEM.BAZOOKA ? 0.45 : 0, front = MUZZLE[item]?.[2] ?? 0;
+    for (let z = front; eye && z <= back + 0.01; z += 0.15) if (pos.set(0, 0, z).applyMatrix4(m).distanceTo(eye) < LENS) return true;
+    return false;
+  }
+
   const api = {
     /** 'hider' or 'seeker': who looks. Kids see marks around their traps. */
     side,
+    /** Whose hands are one's own: what they hold is drawn however near it is. */
+    own: null,
     /** (x, y, z) -> how far the drawn house has moved there (sag.js); and what to do when something lands on the floor below. */
     bend: null, onLand: null,
     /** Something in somebody's hands. matrix4 = where its grip is, null = nothing. form: see arms-models.js. */
@@ -189,7 +199,7 @@ export function createArms(THREE, scene, { simple = false, lightGrid = null, fx 
       dt = Math.min(dt, 0.1); clock += dt; if (t !== undefined) at = t;
       if (camera) { eye = camera.position; camera.updateMatrixWorld(); frustum.setFromProjectionMatrix(view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)); }
       for (const k of kinds.values()) k.n = 0;
-      for (const h of held.values()) if (h.item) draw(h.item, h.m, h.form, 1.12);
+      for (const [id, h] of held) if (h.item && !(id !== api.own && fillsLens(h))) draw(h.item, h.m, h.form, 1.12);
       for (const s of seen.values()) s.live = false;
       for (const d of list) thing(d, dt);
       for (const [id, s] of seen) if (!s.live) seen.delete(id);

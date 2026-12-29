@@ -7,7 +7,7 @@ import { U, V, F, WALL_ROWS, hash } from '../shared/fracture.js';
 import { restOf } from '../shared/structure.js';
 import { STRIDE, Geo, rgb } from './world-geo.js';
 import { LAYER as L } from './world-textures.js';
-import { bandsOf, flake, PLASTER, STUD, JOIST, TORN, splinters } from './wound.js';
+import { bandsOf, flake, PLASTER, STUD, BATT, SHEATHING, JOIST, TORN, splinters } from './wound.js';
 import { split } from './contour.js';
 import { plankShape } from './debris.js';
 import { sideOf } from './sag.js';
@@ -40,11 +40,11 @@ class Parts {
   give(p) { this.data.fill(0, p.at * 3 * STRIDE, (p.at + p.n) * 3 * STRIDE); this.touch(p); this.free.push([p.at, p.at + p.n]); this.free.sort((a, b) => a[0] - b[0]); for (let i = this.free.length - 1; i; i--) if (this.free[i - 1][1] === this.free[i][0]) { this.free[i - 1][1] = this.free[i][1]; this.free.splice(i, 1); } const last = this.free.at(-1); this.top = last && last[1] === this.capacity ? last[0] : this.capacity; this.used -= p.n; this.show(); }
   show() { this.geometry.setDrawRange(0, this.top * 3); this.mesh.visible = this.top > 0; }
   touch(p) { if (this.buf.updateRanges.length > 50) { this.buf.clearUpdateRanges(); this.buf.addUpdateRange(0, this.data.length); } else this.buf.addUpdateRange(p.at * 3 * STRIDE, p.n * 3 * STRIDE); this.buf.needsUpdate = true; }
-  /** Place and turn; every corner is lit by the storey it is in. */
-  put(p, q, x, y, z, storeyTag) {
+  /** Place and turn; every corner is lit by the storey it is in. least = height below which nothing reaches: rubble lies half sunk in the floor, and on an upper floor it must not come out of the ceiling under it. */
+  put(p, q, x, y, z, storeyTag, least = -99) {
     const { data } = this, { soup } = p, [a, b, c, d] = q, m0 = 1 - 2 * (b * b + c * c), m1 = 2 * (a * b - c * d), m2 = 2 * (a * c + b * d), m3 = 2 * (a * b + c * d), m4 = 1 - 2 * (a * a + c * c), m5 = 2 * (b * c - a * d), m6 = 2 * (a * c - b * d), m7 = 2 * (b * c + a * d), m8 = 1 - 2 * (a * a + b * b);
     for (let i = 0, o = p.at * 3 * STRIDE; i < soup.length; i += STRIDE, o += STRIDE) {
-      const u = soup[i], v = soup[i + 1], w = soup[i + 2], r = soup[i + 3], s = soup[i + 4], t = soup[i + 5], Y = m3 * u + m4 * v + m5 * w + y;
+      const u = soup[i], v = soup[i + 1], w = soup[i + 2], r = soup[i + 3], s = soup[i + 4], t = soup[i + 5], Y = Math.max(least, m3 * u + m4 * v + m5 * w + y);
       data[o] = m0 * u + m1 * v + m2 * w + x; data[o + 1] = Y; data[o + 2] = m6 * u + m7 * v + m8 * w + z; data[o + 3] = m0 * r + m1 * s + m2 * t; data[o + 4] = m3 * r + m4 * s + m5 * t; data[o + 5] = m6 * r + m7 * s + m8 * t; data[o + TAG] = storeyTag(Y);
     }
     this.touch(p);
@@ -120,7 +120,7 @@ export function createCollapse({ level, ruin: start, mats, sag, wreck, paintOf, 
     const { rest: r } = p; if (!p.hit) { p.hit = p.seen = true; litter(p); if (!p.quiet) thud(r.x, r.y, r.z, p.b); } if (t >= REST) return { ...r, still: true };
     const k = t / REST; return { x: r.x, y: r.y + 4 * BOUNCE * k * (1 - k), z: r.z, q: mul(about(1, 0, 0, 0.05 * Math.sin(k * 9) * (1 - k)), r.q), fold: r.fold * (1 - (1 - k) ** 2) };
   }
-  function place(p, o) { for (const { part, side, late } of p.halves) if (late && !p.seen) parts.put(part, o.q, o.x, -60, o.z, tagAt); else parts.put(part, o.fold ? mul(o.q, p.along ? about(1, 0, 0, side * o.fold) : about(0, 0, 1, -side * o.fold)) : o.q, o.x, o.y, o.z, tagAt); if (p.litter) parts.put(p.litter, o.q, o.x, o.y, o.z, tagAt); p.at = o; }
+  function place(p, o) { const least = p.rest?.level > 0 ? p.rest.level * STOREY_H - 0.07 : -99; for (const { part, side, late } of p.halves) if (late && !p.seen) parts.put(part, o.q, o.x, -60, o.z, tagAt); else parts.put(part, o.fold ? mul(o.q, p.along ? about(1, 0, 0, side * o.fold) : about(0, 0, 1, -side * o.fold)) : o.q, o.x, o.y, o.z, tagAt, least); if (p.litter) parts.put(p.litter, o.q, o.x, o.y, o.z, tagAt, least); p.at = o; }
   /** What lies on a plate when it has come down: lumps of ceiling, ends of boards and joists that stick up. Lower than a knee, nobody bumps into it. */
   function litter(p) {
     if (p.litter !== undefined) return; p.litter = null; const g = scratch, r = p.rest, w = p.along ? p.w : p.d, l = p.along ? p.d : p.w, look = p.look, n = Math.round((low ? 0.6 : 2.2) * w * l); g.n = g.ni = 0;
@@ -164,7 +164,9 @@ export function createCollapse({ level, ruin: start, mats, sag, wreck, paintOf, 
       const dir = s ? 1 : -1, tris = pts.slice(2).map((q, i) => [pts[0], pts[i + 1], q]); let left = tris;
       for (const [to, layer, color] of bandsOf(sides[s])) { const [below, above] = to >= WALL_H ? [left, []] : split(left, to - y0); g.paint(color, layer); for (const t of below) { if (t.length < 3) continue; const i = t.map(([u, v]) => g.vert(...at(u, v, dir * T), ...at(0, 0, dir), (base + u) * dir * flip, layer === L.SIDING || layer === L.PLANKS ? (y0 + v) / V / 5 : y0 + v)); for (let k = 2; k < i.length; k++) dir * flip > 0 ? g.tri(i[0], i[k - 1], i[k]) : g.tri(i[0], i[k], i[k - 1]); } left = above; }
     }
-    pts.forEach(([u, v], i) => { const [x, y] = pts[(i + 1) % pts.length]; g.paint(i & 1 ? PLASTER : STUD, i & 1 ? L.PLASTER : L.GRAIN); const q = [at(u, v, T), at(u, v, -T), at(x, y, -T), at(x, y, T)]; flip > 0 ? g.quad(...q) : g.quad(q[3], q[2], q[1], q[0]); });
+    // the broken edge shows what a wall is made of: a board of drywall or sheathing on either side, wool and timber between them
+    const K = T - 0.045, coat = s => (sides[s].layer === L.SIDING || sides[s].layer === L.PLANKS ? [SHEATHING, L.GRAIN] : [PLASTER, L.PLASTER]);
+    pts.forEach(([u, v], i) => { const [x, y] = pts[(i + 1) % pts.length]; for (const [t0, t1, color, layer] of [[T, K, ...coat(1)], [K, -K, ...(i % 3 === 1 ? [STUD, L.GRAIN] : [BATT, L.BATT])], [-K, -T, ...coat(0)]]) { g.paint(color, layer); const q = [at(u, v, t0), at(u, v, t1), at(x, y, t1), at(x, y, t0)]; flip > 0 ? g.quad(...q) : g.quad(q[3], q[2], q[1], q[0]); } });
     if (!low) for (let c = c0; c < c1; c++) if (c % 3 === 1) { g.paint(STUD, L.GRAIN); const u = (c + 0.5 - (c0 + c1) / 2) * U; if (upper) g.at(...at(u, v1, 0), {}, () => splinters(g, 0, 0, 0, a ? 0.09 : 0.2, a ? 0.2 : 0.09, 1, p.id + c, 4)); }
     return { w, h, mid };
   }
@@ -176,12 +178,15 @@ export function createCollapse({ level, ruin: start, mats, sag, wreck, paintOf, 
   }
   /** Tips over its lower edge like a tree, faster and faster, while its foot drops to the floor; breaks as it lands, and sinks into the rubble later. */
   function tip(o, dt) {
-    if (o.wait > 0) { if (!wreck.waits(o.p.id)) o.wait -= dt; if (o.wait > 0) return true; } o.t += dt; const w = Math.sqrt(1.5 * G / Math.max(0.5, o.h)), fall = Math.sqrt(2 * Math.max(0, o.y - o.foot) / G), lean = Math.min(Math.PI / 2, 0.09 * (Math.cosh(w * o.t) - 1)), base = o.t < fall ? o.y - G / 2 * o.t * o.t : o.foot;
+    if (o.wait > 0) { if (!wreck.waits(o.p.id)) o.wait -= dt; if (o.wait > 0) return true; } o.t += dt;
+    if (o.hit && !o.drop) { const f = floorAt(o.x + (o.a ? 0 : o.side * o.h / 2), o.foot + 0.3, o.z + (o.a ? o.side * o.h / 2 : 0)); if (f < o.foot - 0.5) { o.drop = { from: o.foot, at: o.t }; o.foot = f; o.still = false; } }      // the floor it lay on goes as well
+    let air = 0; if (o.drop) { air = Math.max(0, o.drop.from - G / 2 * (o.t - o.drop.at) ** 2 - o.foot); o.landed = o.t; if (!air) { o.drop = null; thud(o.x, o.foot + 0.1, o.z, { storey: o.p.storey }); } }
+    const w = Math.sqrt(1.5 * G / Math.max(0.5, o.h)), fall = Math.sqrt(2 * Math.max(0, o.y - o.foot) / G), lean = Math.min(Math.PI / 2, 0.09 * (Math.cosh(w * o.t) - 1)), base = o.t < fall ? o.y - G / 2 * o.t * o.t : o.foot + air, least = o.foot > 1 && !air ? o.foot - 0.07 : -99;
     const flat = lean >= Math.PI / 2 && o.t >= fall; if (flat && !o.hit) { o.hit = true; o.landed = o.t; thud(o.x + (o.a ? 0 : o.side * o.h / 2), o.foot + 0.1, o.z + (o.a ? o.side * o.h / 2 : 0), { storey: o.p.storey }); }
     const s = o.hit ? o.t - o.landed : 0; if (o.hit && s > STAY + SINK) { for (const h of o.halves) parts.give(h); return false; } if (o.still && s < STAY) return true; o.still = s > 0.5;
-    const down = o.hit ? Math.max(0, s - STAY) / SINK * 0.34 : 0, hop = o.hit && s < 0.2 ? Math.sin(s / 0.2 * Math.PI) * 0.05 : 0, q = about(...o.axis, lean - (o.hit ? 0.06 : 0)), lift = Math.sin(lean) * o.thick * 0.7, y = base + lift + hop - down, kink = o.hit ? 0.11 * Math.min(1, s * 6) : 0;
-    parts.put(o.halves[0], q, o.x, y, o.z, tagAt); if (!kink) parts.put(o.halves[1], q, o.x, y, o.z, tagAt);
-    else { const k = mul(q, about(...o.axis, kink)), m = turned(q, 0, o.mid, 0), n = turned(k, 0, o.mid, 0); parts.put(o.halves[1], k, o.x + m[0] - n[0], y + m[1] - n[1], o.z + m[2] - n[2], tagAt); }
+    const down = o.hit ? Math.max(0, s - STAY) / SINK * 0.34 : 0, hop = o.hit && s < 0.2 ? Math.sin(s / 0.2 * Math.PI) * 0.05 : 0, q = about(...o.axis, lean - (o.hit ? 0.06 : 0)), lift = Math.sin(lean) * o.thick * 0.7, y = base + lift + hop - down, kink = o.hit ? 0.11 * Math.min(1, air ? 1 : s * 6) : 0;
+    parts.put(o.halves[0], q, o.x, y, o.z, tagAt, least); if (!kink) parts.put(o.halves[1], q, o.x, y, o.z, tagAt, least);
+    else { const k = mul(q, about(...o.axis, kink)), m = turned(q, 0, o.mid, 0), n = turned(k, 0, o.mid, 0); parts.put(o.halves[1], k, o.x + m[0] - n[0], y + m[1] - n[1], o.z + m[2] - n[2], tagAt, least); }
     return true;
   }
 

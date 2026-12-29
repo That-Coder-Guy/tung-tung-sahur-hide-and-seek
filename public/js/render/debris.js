@@ -6,7 +6,7 @@ import { STRIDE, Geo } from './world-geo.js';
 import { LAYER as L } from './world-textures.js';
 import { splinters } from './wound.js';
 
-const STEP = 1 / 60, REST = 180, TAG = STRIDE - 1;
+const STEP = 1 / 60, REST = 180, TAG = STRIDE - 1, LENS = 0.6;          // metres in front of the lens that flying boards keep free
 
 /** floorAt(x, y, z) -> height of what is under a point; blocked(x, y, z) -> is there a wall; storeyTag(y) -> value of aTag at that height; onThud(body, speed). */
 export function createDebris(material, { capacity, maxLive, floorAt, blocked, storeyTag, onThud }) {
@@ -14,7 +14,7 @@ export function createDebris(material, { capacity, maxLive, floorAt, blocked, st
   buf.setUsage(THREE.DynamicDrawUsage);
   for (const [n, s, o] of [['position', 3, 0], ['normal', 3, 3], ['color', 3, 6], ['aSurf', 4, 9], ['aTag', 1, 13]]) geometry.setAttribute(n, new THREE.InterleavedBufferAttribute(buf, s, o));
   const mesh = new THREE.Mesh(geometry, material); mesh.frustumCulled = false; mesh.matrixAutoUpdate = false; mesh.name = 'debris'; geometry.setDrawRange(0, 0);
-  let bodies = [], head = 0, top = 0, clock = 0, acc = 0, dirty = [];               // bodies: oldest first, in the order of the ring
+  let bodies = [], head = 0, top = 0, clock = 0, acc = 0, lens = null, dirty = [];               // bodies: oldest first, in the order of the ring
   const live = new Set(), m = new Float64Array(9); let unseen = [];                 // unseen: new ones, drawn with the next update
   const erase = b => { data.fill(0, b.at * 3 * STRIDE, (b.at + b.n) * 3 * STRIDE); dirty.push([b.at, b.at + b.n]); live.delete(b); b.drawn = true; };
   /** Take a place in the ring; whatever lies there disappears. */
@@ -27,7 +27,7 @@ export function createDebris(material, { capacity, maxLive, floorAt, blocked, st
   /** shape = { soup, n: triangles, half: [x, y, z] }; delay = seconds until it lets go. */
   function add({ soup, n, half, round = 0 }, pos, quat, vel, spin, delay = 0) {
     if (n > capacity / 4) return null;
-    const r = round || Math.hypot(...half), b = { at: reserve(n), n, soup, half, round, x: pos[0], y: pos[1], z: pos[2], q: quat ? [...quat] : [0, 0, 0, 1], v: [...vel], w: [...spin], delay, still: 0, age: 0, s: 1, r, inv: 1 / (0.28 * r * r + 0.0008), heavy: Math.min(1, half[0] * half[1] * half[2] * 700), floorY: -9, floorT: 99, tips: 0, rest: -1, stay: round ? 90 : REST };
+    const r = round || Math.hypot(...half), b = { at: reserve(n), n, soup, half, round, x: pos[0], y: pos[1], z: pos[2], q: quat ? [...quat] : [0, 0, 0, 1], v: [...vel], w: [...spin], delay, still: 0, age: 0, s: 1, r, inv: 1 / (0.28 * r * r + 0.0008), heavy: Math.min(1, half[0] * half[1] * half[2] * 700), floorY: -9, floorT: 99, tips: 0, over: 0, rest: -1, stay: round ? 90 : REST };
     bodies.push(b); if (live.size < maxLive) live.add(b); else settle(b);
     b.drawn = false; unseen.push(b); return b;
   }
@@ -38,8 +38,13 @@ export function createDebris(material, { capacity, maxLive, floorAt, blocked, st
   }
   function write(b) {
     const first = !b.drawn; b.drawn = true;                 // paint never changes, only places do
-    const [x, y, z, w] = b.q, s = b.s, src = b.soup, tag = storeyTag(b.y);
+    let s = b.s; const [x, y, z, w] = b.q, src = b.soup, tag = storeyTag(b.y);
     m[0] = 1 - 2 * (y * y + z * z); m[1] = 2 * (x * y - z * w); m[2] = 2 * (x * z + y * w); m[3] = 2 * (x * y + z * w); m[4] = 1 - 2 * (x * x + z * z); m[5] = 2 * (y * z - x * w); m[6] = 2 * (x * z - y * w); m[7] = 2 * (y * z + x * w); m[8] = 1 - 2 * (x * x + y * y);
+    if (lens && b.r > 0.25 && live.has(b)) {                 // the way from the lens to the nearest point of its box
+      const to = [lens.x - b.x, lens.y - b.y, lens.z - b.z]; let far = 0;
+      for (let k = 0; k < 3; k++) far += Math.max(0, Math.abs(m[k] * to[0] + m[3 + k] * to[1] + m[6 + k] * to[2]) - b.half[k]) ** 2;
+      if (far < LENS * LENS) s = 0;
+    }
     for (let i = 0, o = b.at * 3 * STRIDE; i < src.length; i += STRIDE, o += STRIDE) {
       const a = src[i] * s, c = src[i + 1] * s, d = src[i + 2] * s, p = src[i + 3], q = src[i + 4], r = src[i + 5];
       data[o] = m[0] * a + m[1] * c + m[2] * d + b.x; data[o + 1] = m[3] * a + m[4] * c + m[5] * d + b.y; data[o + 2] = m[6] * a + m[7] * c + m[8] * d + b.z;
@@ -86,16 +91,21 @@ export function createDebris(material, { capacity, maxLive, floorAt, blocked, st
       if (fall < -2.2 && !b.thud) { b.thud = true; onThud?.(b, -fall); }
       for (let k = 0; k < 3; k++) w[k] *= 0.93 - 0.05 * b.heavy; b.still = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] < 0.12 && w[0] * w[0] + w[1] * w[1] + w[2] * w[2] < 1.2 ? b.still + dt : 0;
     }
-    if (b.still > 0.22 && b.age < 7 && b.tips < 3) {      // a board standing on its end is not at rest
-      const tall = Math.abs(X1) * half[0] + Math.abs(Y1) * half[1] + Math.abs(Z1) * half[2];
-      if (tall > 1.7 * Math.min(...half) + 0.03 && tall > 0.07) { b.tips++; b.still = 0; w[0] += Math.random() < 0.5 ? 2.2 : -2.2; w[2] += Math.random() < 0.5 ? 2.2 : -2.2; v[1] += 0.4; }
+    if (b.still > 0.22 && b.tips < 3 || b.over > 0) {      // a board or a mattress standing on its end is not at rest: it goes over, thin side down, or somebody has it in front of the camera until the round ends
+      const tall = Math.abs(X1) * half[0] + Math.abs(Y1) * half[1] + Math.abs(Z1) * half[2], thin = Math.min(...half);
+      if (tall > 1.7 * thin + 0.03 && tall > 0.07 || tall > 0.7 && tall > 1.2 * thin) {      // the second: a whole bed on its end, thick as it is, is as high as a door
+        if (!(b.over > 0)) { b.tips++; b.over = 1.2; b.age = Math.min(b.age, 7 - b.over); } b.still = 0;
+        const [n0, n1, n2] = half[0] === thin ? [X0, X1, X2] : half[1] === thin ? [Y0, Y1, Y2] : [Z0, Z1, Z2], push = (n1 < 0 ? -1 : 1) * 26 * dt; w[0] -= n2 * push; w[2] += n0 * push;
+      } else b.over = 0;
+      b.over -= dt;
     }
     if (b.still > 0.22 || b.age > 7) { live.delete(b); b.rest = clock; }
   }
   return {
     mesh, add, stats: () => ({ bodies: bodies.length, live: live.size, triangles: bodies.reduce((n, b) => n + b.n, 0), round: bodies.filter(b => b.round).length }),
-    update(dt) {
-      clock += dt; acc = Math.min(acc + dt, 0.1);
+    /** eye = the camera: a board that flies past right in front of it is left out for that moment. */
+    update(dt, eye = null) {
+      clock += dt; lens = eye; acc = Math.min(acc + dt, 0.1);
       const moving = [...live];
       for (; acc >= STEP; acc -= STEP) for (const b of live) step(b, STEP);
       for (const b of moving) if (b.delay <= 0) write(b);
@@ -110,7 +120,7 @@ export function createDebris(material, { capacity, maxLive, floorAt, blocked, st
       geometry.setDrawRange(0, top * 3); mesh.visible = bodies.length > 0;
     },
     /** The floor has changed: whatever rests in the box starts to fall. */
-    wake(x0, z0, x1, z1) { for (const b of bodies) if (!live.has(b) && b.x > x0 && b.x < x1 && b.z > z0 && b.z < z1) { b.still = 0; b.age = 1; b.floorT = 99; b.rest = -1; b.thud = false; live.add(b); } },
+    wake(x0, z0, x1, z1) { for (const b of bodies) if (!live.has(b) && b.x > x0 && b.x < x1 && b.z > z0 && b.z < z1) { b.still = 0; b.age = 1; b.tips = b.over = 0; b.floorT = 99; b.rest = -1; b.thud = false; live.add(b); } },
     clear() { bodies = []; unseen = []; live.clear(); head = top = 0; geometry.setDrawRange(0, 0); mesh.visible = false; },
     dispose() { geometry.dispose(); },
   };
