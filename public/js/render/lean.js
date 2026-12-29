@@ -4,6 +4,7 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { STOREY_H, WORLD } from '../shared/constants.js';
 import { MOON_DIR, NIGHT, OFFSET } from './lighting.js';
+import { ROCKED } from './world-tags.js';
 
 const vec3 = (c, k = 1) => `vec3(${[c.r, c.g, c.b].map(v => (v * k).toFixed(5)).join()})`;
 const linear = hex => new THREE.Color(hex);
@@ -44,7 +45,13 @@ vec3 shine(vec3 v) {
 // the top 45 cm of a storey, on the last treads.
 // SURF = made with Geo (texture array, wind, tags of what is gone); otherwise a character or a thing. OPEN = above the light grid, moon and sky only.
 // RIM = a warm line of light along one edge (a character with a map). GLOSS = shine() on top, as much as the attribute aGloss says.
+// FORMS = an instance has a form (iForm) that moves some of its vertices, see arms-models.js; with it a gloss of 2 is a lamp that shines as much as the form says.
 // PLAIN = colour as it is. GRASS and PLAIN are finished per vertex. BONES = one mesh of rigid parts, each with its own matrix.
+/** Moves the vertex p and its normal n of a thing with FORMS: aMove = way, turn about x; 100 + k = only there in form k. */
+export const FORMS = (p, n) => `
+  if (aMove.w > 50.0) ${p} *= step(abs(aMove.w - 100.0 - iForm), 0.5);
+  else { float formC = cos(aMove.w * iForm), formS = sin(aMove.w * iForm); ${p}.yz = vec2(${p}.y * formC - ${p}.z * formS, ${p}.y * formS + ${p}.z * formC) + aMove.yz * iForm; ${p}.x += aMove.x * iForm; ${n ? `${n}.yz = vec2(${n}.y * formC - ${n}.z * formS, ${n}.y * formS + ${n}.z * formC);` : ''} }`;
+export const FORMS_HEAD = 'attribute vec4 aMove; attribute float iForm;';
 const VERT = `
 varying float vFog;
 #ifndef FLAT_COLOR
@@ -60,12 +67,16 @@ varying vec3 vTint;
 #ifdef SURF
   attribute vec4 aSurf; attribute float aTag;
   uniform float uTime; uniform highp sampler2D uDamage;
+  ${ROCKED}
 #endif
 #ifdef GRASS
   attribute float aFar;
 #endif
 #ifdef BONES
   attribute float aBone; uniform mat4 uBones[BONES];
+#endif
+#ifdef FORMS
+  ${FORMS_HEAD}
 #endif
 #ifdef PLAIN
   uniform vec3 diffuse;
@@ -88,6 +99,9 @@ void main() {
   mat4 bone = uBones[int(aBone + 0.5)];
   p = (bone * vec4(p, 1.0)).xyz; n = mat3(bone) * (n / vec3(dot(bone[0].xyz, bone[0].xyz), dot(bone[1].xyz, bone[1].xyz), dot(bone[2].xyz, bone[2].xyz)));
 #endif
+#ifdef FORMS
+  ${FORMS('p', 'n')}
+#endif
 #ifdef USE_INSTANCING
   p = (instanceMatrix * vec4(p, 1.0)).xyz; n = mat3(instanceMatrix) * (n / vec3(dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz), dot(instanceMatrix[1].xyz, instanceMatrix[1].xyz), dot(instanceMatrix[2].xyz, instanceMatrix[2].xyz)));
 #endif
@@ -101,7 +115,7 @@ void main() {
   #endif
   #ifndef USE_INSTANCING
     int tag = int(aTag + 0.5) & 4095;
-    if (tag > 0 && texelFetch(uDamage, ivec2(tag % 64, tag / 64), 0).r > 0.75) p = vec3(0.0, -60.0, 0.0);
+    if (tag > 0) { float r = texelFetch(uDamage, ivec2(tag % 64, tag / 64), 0).r; if (r > 0.75) p = vec3(0.0, -60.0, 0.0); else if (r > 0.0) p = rocked(p, r, aTag); }
   #endif
 #else
   p = (modelMatrix * vec4(p, 1.0)).xyz; n = mat3(modelMatrix) * n;
@@ -111,6 +125,9 @@ void main() {
   n = normalize(n);
 #ifdef GLOSS
   vGloss = vec4(mat3(viewMatrix) * n, aGloss);
+  #ifdef FORMS
+    if (aGloss > 1.5) vGloss.w = 1.0 + iForm;
+  #endif
 #endif
 #if defined(SURF) && !defined(USE_INSTANCING)
   float layer = min(floor((aTag + 0.5) / 4096.0), LAYERS - 1.0), up = p.y - layer * STOREY;
@@ -191,7 +208,10 @@ void main() {
     #else
       c = c * diffuse * sum + emissive;
       #ifdef GLOSS
-        c += shine(normalize(vGloss.xyz)) * (vGloss.w * min(1.0, 0.85 / max(sum.g, 0.01))) * sum;
+        c += shine(normalize(vGloss.xyz)) * (min(vGloss.w, 1.0) * min(1.0, 0.85 / max(sum.g, 0.01))) * sum;
+        #ifdef FORMS
+          c += vTint * max(0.0, vGloss.w - 1.0) * 3.0;
+        #endif
       #endif
       #ifdef USE_MAP
         c *= texture(map, vSurf.xy).rgb;

@@ -1,5 +1,7 @@
-// A little help for Sahur on touch screens, where a thumb is not a mouse. It only knows kids he can see on his screen.
+// Aiming, and a little help with it on touch screens, where a thumb is not a mouse. It only knows whom the player can see on his screen.
 import { SWING, WALL_H, angDiff, clamp, storeyAt } from '../shared/constants.js';
+import { ITEM, isGun } from '../shared/arms.js';
+import { aimFrom, chestOf, dirVec, lookAt, muzzle, castShot } from '../shared/ballistics.js';
 import { raycast } from '../shared/physics.js';
 import { sameFloor } from './floors.js';
 
@@ -22,6 +24,23 @@ export function assist({ x, y, z, yaw }, kids, { dt, steering, striking }) {
   if (!best) return { slow: 1, turn: 0 };
   const { off } = best, near = clamp(1 - Math.abs(off) / NEAR, 0, 1), speed = striking ? STRIKE : steering ? FOLLOW * (1 - Math.abs(off) / WIDE) : 0;
   return { slow: 1 - 0.45 * near, turn: clamp(off, -speed * dt, speed * dt) };
+}
+
+const DEG = Math.PI / 180;
+const STEADY = { near: 5 * DEG, reach: 18, slow: 0.55 }, SNAP = { touch: 4 * DEG, pad: 2.5 * DEG, mouse: 0 };
+/** Radians between the middle of the picture and his chest. */
+const offChest = (cam, foe) => { const [x, y, z] = dirVec(cam.yaw, cam.pitch), c = chestOf(foe), dx = c.x - cam.x, dy = c.y - cam.y, dz = c.z - cam.z; return Math.acos(clamp((x * dx + y * dy + z * dz) / (Math.hypot(dx, dy, dz) || 1), -1, 1)); };
+/** Factor for a thumb's turning while a kid with a gun has Tung Tung (foe, in plain sight, or null) near the cross. cam = { x, y, z, yaw, pitch }. */
+export const steady = (cam, foe) => (foe && Math.hypot(foe.x - cam.x, foe.z - cam.z) <= STEADY.reach && offChest(cam, foe) <= STEADY.near ? STEADY.slow : 1);
+/**
+ * Where a kid at `a` shoots: at what the middle of the picture shows, or at the chest of Tung Tung if a thumb is nearly there.
+ * cam = the picture as it really is, over either shoulder; device = 'touch' | 'pad' | 'mouse'. -> like aimFrom, for `use`, plus snapped.
+ */
+export function shotAim(world, cam, a, foe, device, item = ITEM.GLOCK) {
+  const aim = aimFrom(world, cam, a, foe);
+  if (!foe || !isGun(item) || offChest(cam, foe) > SNAP[device]) return aim;
+  const from = muzzle(a), chest = chestOf(foe), at = lookAt(from, chest), shot = castShot(world, from, at.yaw, at.pitch, foe, Math.hypot(chest.x - from.x, chest.y - from.y, chest.z - from.z) + 0.5);
+  return shot.foe ? { ...at, x: shot.x, y: shot.y, z: shot.z, blocked: null, onFoe: true, snapped: true } : aim;
 }
 
 const HAND = 1.35, STEEP = 0.7;                              // like on the host: a bat swung steeper than this goes for the floor or the ceiling

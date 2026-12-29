@@ -1,10 +1,11 @@
 // The playable client: turns snapshots into a 3D scene, predicts the local player, and feeds camera, HUD and audio.
 import * as THREE from '../vendor/three.module.min.js';
 import {
-  PHASE, SWING, SPOT, DOOR, CALL, TAUNT, FINAL, SCORE, SLAM, BOARD, INTERP_MS, ROLE, PLAYER_COLORS, STOREY_H, WALL_H, storeyAt, ears, angDiff, clamp, fwd,
+  PHASE, SWING, CALL, TAUNT, FINAL, SCORE, SLAM, BOARD, INTERP_MS, ROLE, PLAYER_COLORS, STOREY_H, WALL_H, storeyAt, ears, angDiff, clamp, fwd,
 } from './shared/constants.js';
-import { getBreakables, getOpenings } from './shared/breakables.js';
+import { getBreakables, getOpenings, panesBetween } from './shared/breakables.js';
 import { makeWorld, applyChange, createActor, stepActor, lineOfSight, raycast, floorAt, floorUnder } from './shared/physics.js';
+import { ITEM, JOB, boxDistance, boxNear, getBoxes, goalFor, isGun, isTrap } from './shared/arms.js';
 import { moveMods, nextSeed } from './shared/sim.js';
 import { buildWorldAsync } from './render/world.js';
 import { setupRenderer } from './render/lighting.js';
@@ -16,11 +17,14 @@ import { History } from './ui/history.js';
 import { findStage, lineUp, beside, FRONT_ROW } from './ui/stage.js';
 import { Governor, Pacer, guessQuality, pixelRatio } from './ui/quality.js';
 import { Coach } from './ui/coach.js';
-import { Boarding, boardProgress, boardsAhead, findOpening } from './ui/boarding.js';
+import { Hands, jobProgress } from './ui/hands.js';
+import { boardsAhead, findOpening, findTarget } from './ui/target.js';
+import { Arsenal } from './ui/arsenal.js';
+import { Fight, iconOf } from './ui/fight.js';
 import { assist, swingAim, swingTurn } from './ui/aim.js';
 import { FloorSign, floorDiff, floorMask, floorName, indoors, railAhead, route, sameFloor, stairPins } from './ui/floors.js';
 import { buzz, watchBattery } from './ui/device.js';
-import { SPOT_NAMES, TIPS } from './ui/copy.js';
+import { BOX_NAMES, ITEM_TEXT, SPOT_NAMES, tipText } from './ui/copy.js';
 import { prepareLevel } from './levels.js';
 
 const STEP = 1 / 60, HUD_MS = 45;            // physics step; how often texts and buttons are brought up to date
@@ -40,9 +44,16 @@ const PING_SHOW_MS = 2600;
 const GLIDE = 11;                            // feet glide over treads, see CameraRig.ground
 const HARD = 2.5, CRASH = 6.4;               // m/s: a landing one hears, and one after falling a floor
 const FULL_FIGURE = 8;                       // metres up to which kids have all their triangles
-const PHONE_TRIS = 118000, KID_TRIS = [3980, 1300];      // on phones only as many of them as fit into this many triangles a frame; what one costs close by and far away
+const PHONE_TRIS = 118000, KID_TRIS = [4070, 1300];      // on phones only as many of them as fit into this many triangles a frame; what one costs close by and far away
 const OVERHEAD = 8, ABOVE_EVERY_MS = 20000;  // metres within which steps upstairs are heard in the ceiling
-const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, hammer: HONEY, crash: HONEY, taunt: CORAL, decoy: CORAL, ping: CORAL };
+const PING_COLOR = { step: TEAL, land: TEAL, cough: HONEY, rustle: HONEY, hammer: HONEY, crash: HONEY, loot: HONEY, yell: HONEY, taunt: CORAL, decoy: CORAL, ping: CORAL, shot: CORAL, boom: CORAL, snap: CORAL };
+const THROUGH_BLINDFOLD = new Set(['loot', 'hammer']);      // what he hears of the kids while they get ready
+const TAG_FAR = { low: 12, high: 24 }, TAGS = { low: 3, high: 9 };      // metres up to which kids have their names over their heads, and how many of them: each is a draw call
+const AT_LENS = 0.75;                        // metres: another kid's head that near to the lens is not drawn
+const SEE_THROUGH = 0.5;                     // how much of the own kid fades while a trap is about to go down behind him
+const BOX_GUIDE = 12, BOX_TIP = 3;           // metres: how far away the nearest piece of furniture is pointed out before the first search, and where the tip comes
+const HIDE_SOON_MS = 10000;                  // of GET READY: from now on hiding places are pointed out instead
+const within = (v, a, b) => v > a && v < b;
 /** Lets the browser paint; the timeout covers hidden tabs, where animation frames stop. */
 const nextPaint = () => new Promise(done => { requestAnimationFrame(() => setTimeout(done, 0)); setTimeout(done, 400); });
 
@@ -74,7 +85,9 @@ export class Game {
     this.lost = this.revived = false;        // the system took the graphics away; they are back, but empty
     this.coach = new Coach(settings.tips, saveSettings);
     this.sign = new FloorSign();             // which floor this player is on
-    this.boarding = new Boarding((...action) => this.session.action(...action));
+    this.hands = new Hands((...action) => this.session.action(...action));
+    this.arsenal = new Arsenal((...action) => this.session.action(...action));
+    this.fight = new Fight(this, THREE, { still: reducedMotion });
     this.point = new THREE.Vector3();
     this.clock = 0;                          // ms of rendering time, drives idle animation
     this.resetPlay();
@@ -101,18 +114,20 @@ export class Game {
     this.knocked = null;                     // how many kids this player's current slam has knocked down
     this.hasMoved = false;
     this.lingers = false;                    // the camera has found its place for the moment after being caught
-    this.stunUntil = 0; this.charged = false;
+    this.charged = false;
     this.stayUntil = 0;                      // a second press of E right after a knock must not throw one out of the hiding place
     this.part = null; this.away = false;     // { seed, role } of this player in the running round; whether the round went on without them
     this.offset = { x: 0, y: 0, z: 0 };      // smooths host corrections out
     this.jumpQueued = false;
-    this.boarding.reset();
-    this.opening = null;                     // the door or window the planks would go on, see findOpening
-    this.works = new Map();                  // player id -> { op, at, pry }: everybody who is nailing or prying right now
+    this.hands.reset(); this.arsenal.reset(); this.fight.reset();
+    this.pressedE = false;                   // E went down since the last frame
+    this.target = null;                      // what E would do, see ui/target.js
+    this.opening = null;                     // the door or window B would put planks on, see findOpening
+    this.works = new Map();                  // player id -> { kind: 'board' | 'search', id, at, pry }: everybody who has his hands full right now
     this.doorGuess = new Map();              // door id -> { open, until }: doors react before the host confirms
     this.pings = [];
     this.watch = null;                       // id of the player a spectator follows
-    this.tauntAt = new Map(); this.decoysSeen = new Map();
+    this.tauntAt = new Map();
     this.callShown = null; this.lastTick = 0; this.finalShown = false;
     this.showScores = false;
     this.hudAt = 0; this.guides = []; this.waveFrom = null;            // see showHud and follow
@@ -150,6 +165,7 @@ export class Game {
       await step(0.3);
       this.clearChars();
       for (const char of this.understudies) { this.scene.remove(char.group); char.dispose(); }
+      this.fight.dispose();
       this.fx?.dispose();
       if (this.view) { this.scene.remove(this.view.group); this.view.dispose(); this.view = null; }
       this.revived = false;
@@ -177,7 +193,8 @@ export class Game {
       this.rebuild = false;
       this.view = view;
       await step(0.8);
-      const extra = { lightGrid: view.lightGrid, quality: this.quality, name: '', color: PLAYER_COLORS[0], floors: this.fx.floors };
+      this.fight.build(view, this.fx, this.quality);
+      const extra = { lightGrid: view.lightGrid, quality: this.quality, name: '', color: PLAYER_COLORS[0], floors: this.fx.floors, fx: this.fx };
       this.understudies = [createSeeker(THREE, extra), createHider(THREE, extra)];
       for (const { group } of this.understudies) { group.visible = group.matrixWorldAutoUpdate = false; this.scene.add(group); }
       await step(0.85);
@@ -222,6 +239,7 @@ export class Game {
       return;
     }
     if (!this.view) return;
+    this.input.role = this.me?.role === 'seeker' ? 'seeker' : 'hider';
     if (S) this.trackPhase(S);
     if (S && S.phase !== PHASE.LOBBY) this.play(S, dt, clamp(raw / 1000, 0.001, SLOWEST)); else this.idle(S, dt);
     this.adapt(raw);                          // before drawing: resizing clears the canvas
@@ -317,21 +335,21 @@ export class Game {
     this.phaseKey = key;
     this.phase = S.phase;
     const me = S.players.find(p => p.id === this.session.selfId), role = me?.role ?? 'none';
-    if (S.phase === PHASE.LOBBY) { this.clearChars(); this.hud.reset(); this.fxReset(); this.actor = null; }
+    if (S.phase === PHASE.LOBBY) { this.clearChars(); this.hud.reset(); this.fight.reset(); this.actor = null; }
     if (S.phase === PHASE.HIDING) {
-      hud.reset(); this.fxReset();
+      hud.reset(); this.fight.reset(); this.hands.reset(); this.arsenal.reset();
       this.aimView();
-      Object.assign(this, { pings: [], watch: null, finalShown: false, callShown: null, spawnYaw: true, lastTick: 0, hudAt: 0 });
-      if (role !== 'none') this.voice.say(role === 'seeker' ? 'count' : 'hide', me.color);
+      Object.assign(this, { pings: [], watch: null, watched: null, finalShown: false, callShown: null, spawnYaw: true, lastTick: 0, hudAt: 0 });
+      if (role !== 'none') this.voice.say(role === 'seeker' ? 'count' : 'ready', me.color);
       this.doorGuess.clear(); this.tauntAt.clear();
       this.swing = { at: 0, readyAt: 0 };
-      this.slamAt = this.stunUntil = this.stayUntil = this.leapOver = 0; this.away = false; this.charged = false; this.knocked = null; this.hasMoved = false;
-      if (role === 'hider') hud.roleCard(role, me.color); else if (role === 'none') hud.banner('A round is *running*', 'You are watching. You join in when the next one starts.', { ms: 4500 });
+      this.slamAt = this.stayUntil = this.leapOver = 0; this.away = false; this.charged = false; this.knocked = null; this.hasMoved = false;
+      if (role === 'hider') hud.roleCard(role, me.color, this.kidsOf(S)); else if (role === 'none') hud.banner('A round is *running*', 'You are watching. You join in when the next one starts.', { ms: 4500 });
     }
     if (S.phase === PHASE.SEEKING && !first) {
       hud.hideCard();
       if (role === 'seeker') hud.banner('Go and *bonk* them', this.input.touch ? `${this.settings.lefty ? 'Right thumb walks, left' : 'Left thumb walks, right'} thumb looks.` : 'W A S D to move, Shift to run.');
-      else if (role === 'hider') hud.banner('Tung Tung is *coming*', 'Stay quiet. Answer when he knocks.', { alarm: true });
+      else if (role === 'hider') hud.banner('Tung Tung is *coming*', 'Weapons free. Mom refilled the drawers.', { alarm: true });
       audio.play('tung', { gain: 0.9 }); audio.play('tung', { gain: 0.9, delay: 0.22 }); audio.play('tung', { gain: 1, delay: 0.44, pitch: 0.84 }); audio.play('bass', { gain: 0.7, delay: 0.46 }); this.voice.say('seek', 0, 700);
     }
     if (S.phase === PHASE.RESULTS) {
@@ -344,7 +362,7 @@ export class Game {
     this.onMode(S.phase);
   }
 
-  fxReset() { for (const id of this.decoysSeen.keys()) this.fx.removeClock(id); this.decoysSeen.clear(); }
+  kidsOf(S) { return S.wood.kids || S.players.filter(p => p.role === 'hider').length; }
 
   // ---- one frame of a round -------------------------------------------------------------------
 
@@ -356,22 +374,27 @@ export class Game {
     Object.assign(this, { now: t, me, alive, blind, final });
     this.syncDoors(S, t);
     this.syncRuin(S);
+    this.fight.openBoxes(S);
+    if (me) this.arsenal.sync(me, t);
     if (me && role !== 'none') this.predict(S, me, t, real);
     this.noteAway(S, role);
     this.works = new Map(S.players.flatMap(p => {
-      const { job } = this.boarding, work = p === me ? job : p.boardOp >= 0 && p.status === 'alive' ? { op: p.boardOp, at: p.boardAt, pry: S.boards[p.boardOp] > 0 } : null;
+      const work = p === me ? this.hands.job : p.status !== 'alive' || !p.job ? null : p.job === JOB.BOARD ? { kind: 'board', id: p.jobId, at: p.jobAt, pry: S.boards[p.jobId] > 0 } : { kind: 'search', id: p.jobId, at: p.jobAt, pry: false };
       return work ? [[p.id, work]] : [];
     }));
+    this.fight.watchShots(S, me, t);
     const seekerPos = this.drawPlayers(S, me, t, rt, dt, blind);
     this.events(S, me, t);
     const focus = this.view3d(S, me, alive, t, rt, dt);
     this.focus = focus;
-    this.drawDecoys(S, t, dt);
     this.sortFigures();
-    const building = [...this.works.values()].map(w => [w.op, w.pry ? 1 - boardProgress(w, t) : boardProgress(w, t)]);
-    this.view.update(dt, this.clock, { doors: this.world.doors, camera: this.camera, focus, building });
+    const building = [...this.works.values()].filter(w => w.kind === 'board').map(w => [w.id, w.pry ? 1 - jobProgress(w, t) : jobProgress(w, t)]);
+    const searching = [...this.works.values()].filter(w => w.kind === 'search').map(w => [w.id, jobProgress(w, t)]);
+    this.view.update(dt, this.clock, { doors: this.world.doors, camera: this.camera, focus, building, searching });
     // what the house hides from here need not be drawn; only known once the view has looked
-    for (const [id, { char, x, y, z }] of this.chars) if (char.group.visible && id !== me?.id && !this.view.sees(x, y + 0.9, z)) char.group.visible = false;
+    const lens = this.camera.position, atLens = (x, y, z) => Math.hypot(x - lens.x, y + 1.1 - lens.y, z - lens.z) < AT_LENS;                  // a friend's cap must not fill the picture
+    for (const [id, { char, key, x, y, z }] of this.chars) if (char.group.visible && id !== me?.id && (!this.view.sees(x, y + 0.9, z) || key[0] === 'h' && atLens(x, y, z))) char.group.visible = false;
+    this.fight.draw(S, me, alive, t, dt);
     if (S.slam) {                                                                        // on every frame, so that the ring stays where the wave is
       const { x, y, z, at } = S.slam;
       this.fx.slam(x, y, z, this.clock - (t - at), indoors(this.level, x, y, z));
@@ -379,7 +402,7 @@ export class Game {
     }
     this.fx.update(dt, this.clock, this.camera);
     this.hearAt({ x: focus.x, y: focus.y + 0.95, z: focus.z });
-    const danger = role === 'hider' && alive && S.phase === PHASE.SEEKING && seekerPos ? clamp(1 - (ears(seekerPos, this.actor) - 2) / 12, 0, 1) : 0;
+    const danger = role === 'hider' && alive && S.phase === PHASE.SEEKING && seekerPos && !this.fight.isHarmless(S, t) ? clamp(1 - (ears(seekerPos, this.actor) - 2) / 12, 0, 1) : 0;
     this.audio.update({ outdoors: this.outdoors(focus) ? 1 : 0.15, danger, final, charge: role === 'seeker' && this.input.enabled ? me.ult : 0 });
     this.callBeats(S, t);
     if (this.clock - this.hudAt > HUD_MS) { this.hudAt = this.clock; this.showHud(S, me, alive, t, danger, final, blind, seekerPos && me ? { d: ears(seekerPos, focus), flat: Math.hypot(seekerPos.x - focus.x, seekerPos.z - focus.z), dl: floorDiff(focus, seekerPos) } : { d: 99, flat: 99, dl: 0 }); }
@@ -424,6 +447,7 @@ export class Game {
     if (change.fresh || hurt.some(b => b.kind === 'window')) this.rig.windows = this.level.windows.filter(w => !ruin.isGone(this.windowPiece.get(w)));
     if (change.fresh || hurt.some(b => b.kind === 'slab')) this.fx.setFloors(floorMask(this.level, ruin));
     this.view.setRuin(ruin, change);
+    if (this.view.boxBroken) for (const b of hurt) if (b.prop >= 0 && ruin.isGone(b.id)) this.view.boxBroken(b.prop);
   }
   isBroken(piece) { return this.world.ruin.isGone(piece); }
 
@@ -440,19 +464,19 @@ export class Game {
       this.ep = me.ep;
       const gap = old ? Math.hypot(old.x - me.x, old.y - me.y, old.z - me.z) : 9;
       this.offset = gap < 2 && me.spot < 0 ? { x: old.x - me.x, y: old.y - me.y, z: old.z - me.z } : { x: 0, y: 0, z: 0 };
-      if (this.spawnYaw) { this.input.yaw = me.yaw; this.input.pitch = role === 'hider' ? -0.12 : -0.05; this.spawnYaw = false; this.rig.cut(); }
+      if (this.spawnYaw) { this.input.yaw = (role === 'hider' && S.phase === PHASE.HIDING ? this.firstLook(S, me) : null) ?? me.yaw; this.input.pitch = role === 'hider' ? -0.12 : -0.05; this.spawnYaw = false; this.rig.cut(); }
       const spot = this.level.spots[me.spot];
       if (spot && spot.id !== this.lastSpot) { this.input.yaw = Math.atan2(-(spot.exit.x - spot.x), -(spot.exit.z - spot.z)); this.input.pitch = 0; }
       this.lastSpot = me.spot;
     }
     const a = this.actor;
-    if (this.input.touch) this.help(S, me, t, dt);
+    if (this.input.device !== 'mouse') this.help(S, me, t, dt);
     const input = this.input.read();
-    if (role === 'hider') this.board(S, me, input, t); else this.opening = null;
-    const mods = moveMods(S, { ...me, boardOp: this.boarding.job?.op ?? -1, swingAt: Math.max(me.swingAt, this.swing.at), slamAt: me.slamAt || this.slamAt }, t);
+    this.fight.throwOwn(S, me, a, t);
+    if (role === 'hider') { this.work(S, me, input, t); if (input.use && this.alive) this.fight.use(S, me, t, false); } else this.opening = null;
+    const mods = moveMods(S, { ...me, job: this.hands.job ? 1 : 0, stunUntil: this.fight.stunnedUntil(me), swingAt: Math.max(me.swingAt, this.swing.at), slamAt: me.slamAt || this.slamAt }, t);
     if (me.slamAt || t - this.slamAt > 1000) this.slamAt = 0;
     this.hasMoved ||= Math.hypot(input.mx, input.mz) > 0.1;
-    this.knockDown(S, me, a);
     if (S.phase === PHASE.RESULTS && this.clock - this.resultsAt > RESULTS_DELAY_MS) mods.frozen = true;
     if (this.leapOver && me.spot < 0) { const wave = this.waveFor(S, me, t); if (wave?.at !== this.leapOver) this.leapOver = 0; else if (wave.arrives <= LEAP_MS && a.grounded) { this.leapOver = 0; this.jumpQueued = true; } }
     if (this.jumpQueued) input.jump = true;
@@ -481,7 +505,9 @@ export class Game {
 
   /** Aim assist, for thumbs only: kids Sahur can see make his view a little stickier, and draw the bat. */
   help(S, me, t, dt) {
-    const { input } = this, off = me.role !== 'seeker' || S.phase !== PHASE.SEEKING || t < this.swing.at - 1;
+    const { input } = this;
+    if (me.role === 'hider') { input.grip = this.fight.steadyHand(S, t); return; }
+    const off = !input.touch || S.phase !== PHASE.SEEKING || t < this.swing.at - 1;
     if (off) { input.grip = 1; return; }
     const eye = { x: this.actor.x, y: this.actor.y + 1.6, z: this.actor.z };
     const kids = S.players.filter(p => p.role === 'hider' && p.status === 'alive' && p.spot < 0).map(p => this.chars.get(p.id)).filter(rec => rec?.char.group.visible && sameFloor(rec, this.actor) && Math.hypot(rec.x - eye.x, rec.z - eye.z) < 8 && lineOfSight(this.world, eye, { x: rec.x, y: rec.y + 0.7, z: rec.z }));
@@ -490,25 +516,28 @@ export class Game {
     input.yaw += turn;
   }
 
-  /** Holding B: nail up the door or window in reach, or pull its boards off. Whoever does that stands still. */
-  board(S, me, input, t) {
-    const a = this.actor, able = this.alive && S.phase !== PHASE.RESULTS && me.spot < 0 && t >= me.stunUntil;
-    this.opening = able ? findOpening(this.world, this.openings, a, this.input.yaw, S.players.filter(p => p !== me && p.status === 'alive' && p.spot < 0)) : null;
-    const what = this.boarding.step({ t, me, boards: S.boards, held: input.board, move: Math.hypot(input.mx, input.mz), rest: this.input.touch ? 0.6 : 0.3, able: able && (a.grounded || !!this.boarding.job), target: this.opening });
-    const { job } = this.boarding, door = job ? this.openings[job.op].door : -1;
-    if (what === 'start' && !job.pry && door >= 0 && this.world.doors[door] && !this.isBroken(this.doorPiece.get(door))) this.guessDoor(door, false);
-    if (what === 'knock') { this.audio.play('hammer', { gain: 0.8 }); this.rig.shake(0.05); buzz('knock', this.settings); }
-    if (what === 'done') this.coach.learned('board');
-  }
-
-  /** The shock wave got this player: the host only says so, the flight is simulated here. */
-  knockDown(S, me, a) {
-    if (me.stunUntil > this.stunUntil + 200 && me.stunUntil > this.now && S.slam) {
-      const dx = a.x - S.slam.x, dz = a.z - S.slam.z, d = Math.hypot(dx, dz) || 1;
-      Object.assign(a, { vx: dx / d * SLAM.knockOut, vz: dz / d * SLAM.knockOut, vy: SLAM.knockUp, grounded: false });
+  /** E and B: search, open, hide, nail up. Whoever is at something slow stands still. */
+  work(S, me, input, t) {
+    const a = this.actor, { hands } = this, able = this.alive && S.phase !== PHASE.RESULTS && me.spot < 0 && t >= this.fight.stunnedUntil(me), others = able ? this.others(S, me) : null;
+    this.opening = able ? findOpening(this.world, this.openings, a, this.input.yaw, others) : null;
+    this.panicking = able && this.fight.panic(S, a);
+    if (this.pressedE && able) this.target = findTarget(this.world, S, a, this.input.yaw, others, { me: this.asCarried(me), t });
+    const what = hands.step({ t, me, S, held: input.interact, pressed: this.pressedE, board: input.board, move: Math.hypot(input.mx, input.mz), rest: this.input.touch ? 0.6 : 0.3, able, grounded: a.grounded, target: this.target, opening: this.opening, panic: this.panicking });
+    if (this.pressedE && !what && able && !this.target && boxNear(this.world, S, a, this.input.yaw, true)) this.fight.refuse('Already searched');
+    this.pressedE = false;
+    if (what === 'far') this.fight.refuse('Step closer to search it');
+    if (what === 'tap') this.quick(hands.tapped);
+    if (what === 'start') {
+      const { job } = hands, door = job.kind === 'board' && !job.pry ? this.openings[job.id].door : -1;
+      if (door >= 0 && this.world.doors[door] && !this.isBroken(this.doorPiece.get(door))) this.guessDoor(door, false);
+      if (job.kind === 'search') { this.audio.play('rummage', { gain: 0.7 }); buzz('tap', this.settings); this.hud.hideCard(); }
     }
-    this.stunUntil = me.stunUntil;
+    if (what === 'knock') { this.audio.play('hammer', { gain: 0.8 }); this.rig.shake(0.05); buzz('knock', this.settings); }
+    if (what === 'done' && hands.last.kind === 'board') this.coach.learned('board');
   }
+  others(S, me) { return S.players.filter(p => p !== me && p.status === 'alive' && p.spot < 0); }
+  /** This player with the bag as it is on the screen. */
+  asCarried(me) { return { ...me, bag: this.arsenal.bagNow }; }
 
   // ---- characters --------------------------------------------------------------------------------
 
@@ -520,19 +549,19 @@ export class Game {
     if (this.newChar) return null;
     this.newChar = true;
     if (rec) this.dropChar(p.id);
-    const opts = { lightGrid: this.view.lightGrid, quality: this.quality, name: p.name, color: PLAYER_COLORS[p.color], floors: this.fx.floors };
+    const opts = { lightGrid: this.view.lightGrid, quality: this.quality, name: p.name, color: PLAYER_COLORS[p.color], floors: this.fx.floors, fx: this.fx };
     const char = p.role === 'seeker' ? createSeeker(THREE, opts) : createHider(THREE, opts);
     this.scene.add(char.group);
     rec = { char, key, x: p.x, y: p.y, z: p.z, speed: 0, stride: 0, bodyYaw: p.yaw, phase: this.chars.size * 777, seen: 0 };
     this.chars.set(p.id, rec);
     return rec;
   }
-  dropChar(id) { const rec = this.chars.get(id); if (!rec) return; this.scene.remove(rec.char.group); rec.char.dispose(); this.chars.delete(id); }
+  dropChar(id) { const rec = this.chars.get(id); if (!rec) return; this.scene.remove(rec.char.group); rec.char.dispose(); this.chars.delete(id); this.fight.arms?.drop(id); }
   clearChars() { for (const id of [...this.chars.keys()]) this.dropChar(id); }
   pruneChars(keep) { for (const id of [...this.chars.keys()]) if (!keep.has(id)) this.dropChar(id); }
 
   pose(p, extra) {
-    return { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed, crouch: false, air: false, sprint: false, swingT: -1, slamT: -1, caughtT: -1, board: -1, pry: false, ult: 0, stun: false, taunt: -1, final: false, blindfold: false, call: -1, alpha: 1, t: this.clock, view: this.rig.yaw, ...extra };
+    return { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed, crouch: false, air: false, sprint: false, swingT: -1, slamT: -1, caughtT: -1, board: -1, pry: false, ult: 0, stun: false, taunt: -1, final: false, blindfold: false, call: -1, alpha: 1, t: this.clock, view: this.rig.yaw, held: 0, kick: -1, search: 0, tumble: 0, ...extra };
   }
 
   /** Poses everyone who may be seen from here. Returns where Sahur is, for the danger meter. */
@@ -549,44 +578,47 @@ export class Game {
       // Sahur's screen never contains hidden kids, nor anybody at all while he is counting.
       const show = p.status !== 'spectating' && at.spot < 0 && p.spot < 0 && caughtT < CAUGHT_SHOW_MS && !(blind && !mine);
       rec.char.group.visible = show;
-      if (rec.char.nameTag) rec.char.nameTag.visible = !mine && me?.role !== 'seeker' && p.id !== this.watch && Math.hypot(at.x - this.camera.position.x, at.y + 1 - this.camera.position.y, at.z - this.camera.position.z) > 2.6;
+      if (rec.char.nameTag) rec.char.nameTag.visible = !mine && me?.role !== 'seeker' && p.id !== this.watch && within(Math.hypot(at.x - this.camera.position.x, at.y + 1 - this.camera.position.y, at.z - this.camera.position.z), 2.6, TAG_FAR[this.quality]);
       const dx = at.x - rec.x, dz = at.z - rec.z, moved = Math.hypot(dx, dz), jumped = moved > 1.5;
       const stairs = show && !at.air && !jumped && Math.abs(at.y - rec.y) < 0.75, y = stairs ? rec.y + (at.y - rec.y) * Math.min(1, dt * GLIDE) : at.y;      // no hopping from tread to tread
       Object.assign(rec, { x: at.x, y, z: at.z });
-      if (!show) { rec.speed = rec.stride = 0; continue; }
+      if (!show) { rec.speed = rec.stride = 0; this.fight.posed(S, p, rec, t); continue; }
       rec.speed += ((jumped ? 0 : moved / dt) - rec.speed) * Math.min(1, dt * 14);
-      const work = this.works.get(p.id);
-      this.turnBody(rec, p.role, at, dx, dz, dt, work && this.openings[work.op]);
+      const work = this.works.get(p.id), seeks = p.role === 'seeker';
+      this.turnBody(rec, p.role, at, dx, dz, dt, work && (work.kind === 'board' ? this.openings : getBoxes(this.level))[work.id], !seeks && this.fight.faces(rec, p, me, at, t));
       this.footstep(rec, p, at, jumped ? 0 : moved, mine);
       const swingAt = mine ? Math.max(this.swing.at, p.swingAt) : p.swingAt, swingT = (mine ? t : rt) - swingAt;
       rec.char.update(dt, this.pose({ x: at.x, y, z: at.z, yaw: rec.bodyYaw, pitch: at.pitch, speed: rec.speed }, {
-        crouch: at.crouch, air: at.air, sprint: at.sprint, caughtT, t: this.clock + rec.phase,
+        crouch: at.crouch, air: at.air, sprint: at.sprint, caughtT, t: this.clock + rec.phase, lens: mine ? this.camera.position : null,
         swingT: swingAt > 0 && swingT >= 0 && swingT < 1000 ? swingT : -1,
         // he is rooted while he slams, and hammering has to match its noise: neither is drawn in the past
         slamT: p.role === 'seeker' && (p.slamAt || (mine && this.slamAt)) ? Math.max(0, t - (p.slamAt || this.slamAt)) : -1,
-        board: work ? Math.max(0, t - work.at) : -1, pry: !!work?.pry, stun: t < p.stunUntil, ult: p.ult,
+        board: work?.kind === 'board' ? Math.max(0, t - work.at) : -1, pry: !!work?.pry, search: work?.kind === 'search' ? Math.max(0.001, jobProgress(work, t)) : 0, stun: false, ult: p.ult,
         taunt: this.tauntAt.has(p.id) ? t - this.tauntAt.get(p.id) : -1, final: this.final, blindfold: p.role === 'seeker' && S.phase === PHASE.HIDING,
         call: S.call?.by === p.id && t - S.call.at < 2400 ? Math.max(0, t - S.call.at) : -1,
-        alpha: caughtT > 0 ? clamp((CAUGHT_SHOW_MS - caughtT) / 700, 0, 1) : 1,
+        alpha: caughtT > 0 ? clamp((CAUGHT_SHOW_MS - caughtT) / 700, 0, 1) : !mine || seeks ? 1 : !rec.warm ? (rec.warm = 0.99) : 1 - SEE_THROUGH * (this.rig.firstPerson ? 0 : Math.max(this.rig.plan, this.rig.level * Math.hypot(...this.rig.slope))),      // glassy while he looks where the trap goes, or aims up or down the stairs; the first frame gets that shader ready
+        ...(seeks ? this.fight.poseSeeker(S, at, t) : this.fight.poseKid(p, rec, me, at, t)),
       }));
+      this.fight.posed(S, p, rec, t);
     }
     return seekerPos;
   }
 
-  /** Sahur always faces where he looks. Kids turn towards what they nail up or where they run, and to the view direction when standing. */
-  turnBody(rec, role, at, dx, dz, dt, opening) {
+  /** Sahur always faces where he looks. Kids turn towards what they are busy with, where they aim or where they run, and to the view direction when standing. */
+  turnBody(rec, role, at, dx, dz, dt, place, aims) {
     if (role === 'seeker') { rec.bodyYaw = at.yaw; return; }
-    const want = opening ? Math.atan2(-(opening.x - at.x), -(opening.z - at.z)) : rec.speed > 0.6 && at.moving ? Math.atan2(-dx, -dz) : angDiff(at.yaw, rec.bodyYaw) ** 2 > 1 ? at.yaw : rec.bodyYaw;
-    rec.bodyYaw += angDiff(want, rec.bodyYaw) * Math.min(1, dt * 13);
+    const want = place ? Math.atan2(-(place.x - at.x), -(place.z - at.z)) : aims ? at.yaw : rec.speed > 0.6 && at.moving ? Math.atan2(-dx, -dz) : angDiff(at.yaw, rec.bodyYaw) ** 2 > 1 ? at.yaw : rec.bodyYaw;
+    rec.bodyYaw += angDiff(want, rec.bodyYaw) * Math.min(1, dt * (aims ? 24 : 13));
   }
 
-  /** Kids close by are drawn with all their detail. */
+  /** Kids close by are drawn with all their detail and, on a phone, only they have names. */
   sortFigures() {
     const eye = this.camera.position, list = [];
     for (const rec of this.chars.values()) if (rec.char.setFar && rec.char.group.visible) list.push({ rec, d: Math.hypot(rec.x - eye.x, rec.y + 0.6 - eye.y, rec.z - eye.z) - (rec.char.far ? 0 : 0.7) });
     const [near, far] = KID_TRIS, rest = this.renderer.info.render.triangles - list.reduce((n, { rec }) => n + (rec.char.far ? far : near), 0);      // of the last picture without the kids
     const room = this.quality === 'low' ? Math.max(3, Math.floor((PHONE_TRIS - rest - list.length * far) / (near - far))) : Infinity;
-    list.sort((a, b) => a.d - b.d).forEach(({ rec, d }, i) => rec.char.setFar(d > FULL_FIGURE || i >= room));
+    let tags = TAGS[this.quality];
+    list.sort((a, b) => a.d - b.d).forEach(({ rec, d }, i) => { const tag = rec.char.nameTag; rec.char.setFar(d > FULL_FIGURE || i >= room); if (tag?.visible) tag.visible = tags-- > 0; });
   }
 
   footstep(rec, p, at, moved, mine) {
@@ -607,21 +639,6 @@ export class Game {
     if (at.sprint && this.quality === 'high') this.fx.dust(at.x, at.y, at.z);
   }
 
-  drawDecoys(S, t, dt) {
-    const live = new Set();
-    for (const d of S.decoys) {
-      live.add(d.id);
-      const ringing = t >= d.ringAt && t < d.until;
-      const fall = this.decoysSeen.get(d.id) ?? { y: d.y, v: 0 };                     // the floor under it may give way
-      this.decoysSeen.set(d.id, fall);
-      if (fall.y > d.y) { fall.v += 11.5 * dt; fall.y = Math.max(d.y, fall.y - fall.v * dt); if (fall.y === d.y) { fall.v = 0; this.fx.dust(d.x, d.y, d.z, 2); this.audio.play('knock', { at: { ...d, y: d.y + 0.2 }, range: 14 }); } } else fall.y = d.y;
-      this.fx.clock(d.id, d.x, fall.y, d.z, ringing);
-      const beat = Math.floor((t - d.ringAt) / (ringing ? 560 : 500));
-      if (this.lastRing !== `${d.id}:${beat}`) { this.lastRing = `${d.id}:${beat}`; this.audio.play(ringing ? 'alarm' : 'tick', { at: { x: d.x, y: d.y + 0.3, z: d.z }, range: ringing ? 30 : 6 }); }
-    }
-    for (const id of this.decoysSeen.keys()) if (!live.has(id)) { this.fx.removeClock(id); this.decoysSeen.delete(id); }
-  }
-
   // ---- camera -------------------------------------------------------------------------------------
 
   /** Places the camera for whoever is being watched and returns the point the player "is" at. */
@@ -633,21 +650,25 @@ export class Game {
       if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: spot.y, z: spot.z }; }
       const at = alive ? this.shown : { ...(this.history.sample(me.id, rt) ?? me), crouch: false };
       if (alive) this.lingers = false; else if (!this.lingers) { this.lingers = true; input.yaw = rig.roomiest(this.world, at, input.yaw, S.players.find(p => p.role === 'seeker')); input.pitch = -0.25; rig.dist = 9; }
-      const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson, pull: this.windup(me, t), down: t < me.stunUntil, falling: alive && !this.actor.grounded ? -this.actor.vy : 0, asleep: !alive });
+      const inside = rig.follow(this.world, at, me.role, input.yaw, input.pitch, dt, { sprinting: alive && this.actor.sprinting, moving: alive && this.actor.moving, firstPerson: alive && rig.firstPerson, pull: this.windup(me, t), down: me.role === 'seeker' ? this.fight.isLying(S, t) : t < me.stunUntil && me.stunKind < 2, falling: alive && !this.actor.grounded ? -this.actor.vy : 0, asleep: !alive, floor: alive && me.role === 'hider' ? this.fight.plans(S, me, t) : 0, aims: alive && me.role === 'hider' && isGun(this.arsenal.hand) });
       const own = this.chars.get(me.id);
       if (own && inside) own.char.group.visible = false;
       return at;
     }
     const list = this.watchable(S);
-    if (!list.some(p => p.id === this.watch)) this.watch = (list.find(p => p.role === 'hider') ?? list[0])?.id ?? null;
+    if (!list.some(p => p.id === this.watch)) this.watch = (list.find(p => p.role === 'seeker') ?? list[0])?.id ?? null;                  // where he is something happens
     const target = list.find(p => p.id === this.watch), at = target && this.history.sample(target.id, rt);
+    if (at && this.watched !== this.watch) { this.watched = this.watch; input.yaw = at.yaw; input.pitch = -0.15; rig.cut(); }
     this.watching = target ? `${target.name}${target.role === 'seeker' ? ' (Tung Tung)' : target.spot >= 0 ? ` (${SPOT_NAMES[this.level.spots[target.spot]?.type] ?? 'hidden'})` : ''}${at && storeyAt(at.y) ? `, ${floorName(this.level, at.x, at.y, at.z).toLowerCase()}` : ''}` : null;
     const spot = target && this.level.spots[target.spot];
     const seen = spot ? `${target.id}:${spot.id}` : '';
     if (seen !== this.watchedSpot) { this.watchedSpot = seen; if (spot) { input.yaw = Math.atan2(spot.x - spot.exit.x, spot.z - spot.exit.z); input.pitch = 0; } }      // begin with a look out of it
     if (spot) { input.yaw = rig.peek(spot, input.yaw, input.pitch, dt); return { x: spot.x, y: spot.y, z: spot.z }; }
     const from = at ?? this.level.seekerSpawn;
-    rig.follow(this.world, from, target?.role ?? 'hider', input.yaw, input.pitch, dt, { firstPerson: false });
+    const w = S.wood, down = target?.role === 'seeker' && this.fight.isLying(S, t), [fx, fz] = fwd(from.yaw), way = this.fight.falling?.forward ? 1.3 : -1.3, body = down ? { x: from.x + fx * way, y: from.y, z: from.z + fz * way } : from;
+    if (down && this.fell !== w.falls) { input.yaw = rig.roomiest(this.world, body, input.yaw); input.pitch = -0.5; }                    // the one who watches sees him lie there, and not the wall behind
+    this.fell = down ? w.falls : 0;
+    rig.follow(this.world, body, target?.role ?? 'hider', input.yaw, input.pitch, dt, { firstPerson: false, asleep: down, lies: down });
     return from;
   }
 
@@ -679,26 +700,29 @@ export class Game {
     }
     if (name === 'view') { this.rig.firstPerson = !this.rig.firstPerson; this.rig.cut(); return; }
     const { me, alive } = this, t = this.now;
-    if (!me || t < me.stunUntil) return;
+    if (!me) return;
     if (!alive) { if (name === 'prev' || name === 'next' || name === 'primary') this.cycleWatch(S, name === 'prev' ? -1 : 1); return; }
+    if (name === 'swap' || name === 'slot1' || name === 'slot2') { if (me.role === 'hider' && me.spot < 0 && S.phase !== PHASE.RESULTS && this.arsenal.swap(t)) { this.dropTools(); this.audio.play('swap', { gain: 0.6 }); buzz('tap', this.settings); this.coach.learned('swap'); } return; }
+    if (t < this.fight.stunnedUntil(me)) { if (name === 'interact' && this.callFor(S, me, t)?.open) this.session.action('answer'); return; }      // that works lying down
     const seeks = me.role === 'seeker' && S.phase === PHASE.SEEKING, hunted = me.role === 'hider' && S.phase === PHASE.SEEKING;
     if (name === 'primary' && seeks) return this.doSwing(t);
-    if (name === 'interact' || name === 'primary') return this.interact(S, me, t);
+    if (name === 'primary') { if (me.role === 'hider') this.fight.use(S, me, t, true); else this.interact(S, me, t); return; }
+    if (name === 'interact') return this.interact(S, me, t);
     if (name === 'ability' && seeks && t >= me.callReadyAt && !S.call) { this.session.action('call'); this.coach.learned('call'); }
-    if (name === 'ability' && hunted && t >= me.tauntReadyAt) { this.session.action('taunt'); this.coach.learned('taunt'); }
+    if (name === 'ability' && hunted) this.taunt(S, me, t);
     if (name === 'slam' && seeks && me.ult >= 1 && !me.slamAt && !S.slam && !this.slamAt && (!S.call || S.call.done)) {              // in the middle of a swing it follows the swing, here and at the host
       this.slamAt = Math.max(t, this.swing.at + SWING.windupMs + SWING.activeMs);
       this.session.action('slam');
     }
-    if (name === 'decoy' && hunted && me.decoys > 0 && me.spot < 0) { this.session.action('decoy'); this.coach.learned('decoy'); }
   }
+  taunt(S, me, t) { if (S.phase === PHASE.SEEKING && t >= me.tauntReadyAt) { this.session.action('taunt'); this.coach.learned('taunt'); } }
 
   /** Caught in practice, there is nobody else to wait for: the round may end right away. */
   mayEnd(S) { return this.session.mode === 'solo' && S.phase === PHASE.SEEKING && this.me?.status === 'caught'; }
   endRound() { this.session.transport.runner.endRound(); }
 
-  /** Jumping and hiding come before hammering. */
-  dropTools() { if (this.boarding.job) this.boarding.stop(this.now); }
+  /** Jumping, hiding and shooting come before searching and hammering. */
+  dropTools() { if (this.hands.job) this.hands.stop(this.now); }
 
   doSwing(t) {
     if (t < Math.max(this.swing.readyAt, this.me.swingReadyAt) || this.slamAt || moveMods(this.session.snapshot, this.me, t).frozen) return;
@@ -718,18 +742,21 @@ export class Game {
     return aim;
   }
 
-  /** E: answer the call, leave a spot, or use whatever is nearest in view. */
+  /** E: answer the call, leave a hiding place, or whatever the hands find to do, see ui/hands.js. */
   interact(S, me, t) {
     const call = this.callFor(S, me, t);
-    if (call && (call.open || me.spot >= 0 || !this.target)) return this.session.action('answer');
-    if (me.spot >= 0) { const wave = this.waveFor(S, me, t); if (t >= this.stayUntil || wave) this.session.action('leave'); if (wave) this.leapOver = wave.at; return; }
-    const target = this.target;
-    if (!target) return;
+    if (call && (call.open || me.spot >= 0 || !this.target)) { this.hands.swallow(); return this.session.action('answer'); }
+    if (me.spot >= 0) { const wave = this.waveFor(S, me, t); this.hands.swallow(); if (t >= this.stayUntil || wave) this.session.action('leave'); if (wave) this.leapOver = wave.at; return; }
+    if (me.role === 'hider') this.pressedE = true; else if (this.target?.tap) this.quick(this.target.tap);
+  }
+  /** The quick thing at hand: { kind: 'door' | 'spot' | 'take', id }. */
+  quick({ kind, id }) {
     this.dropTools();
-    if (target.kind === 'spot') { this.hud.hideCard(); return this.session.action('enter', target.id); }
-    const open = !this.world.doors[target.id];
-    this.session.action('door', target.id);
-    this.guessDoor(target.id, open);
+    if (kind === 'spot') { this.hud.hideCard(); return this.session.action('enter', id); }
+    if (kind === 'take') return this.session.action('take', id);
+    const open = !this.world.doors[id];
+    this.session.action('door', id);
+    this.guessDoor(id, open);
   }
   /** Shows a door moving before the host has answered. */
   guessDoor(id, open) {
@@ -741,33 +768,6 @@ export class Game {
   cycleWatch(S, step) {
     const list = this.watchable(S), i = list.findIndex(p => p.id === this.watch);
     if (list.length) { this.watch = list[(i + step + list.length) % list.length].id; this.rig.cut(); }
-  }
-
-  /** The door or hiding spot E would use: on this floor, close, and preferably in front of the camera. */
-  findTarget(S, me, t) {
-    const a = this.actor, [fx, fz] = fwd(this.input.yaw), taken = new Set(S.players.map(p => p.spot));
-    let best = null;
-    const consider = (kind, id, x, z, d, reach) => {
-      if (d > reach) return;
-      const dx = x - a.x, dz = z - a.z, len = Math.hypot(dx, dz) || 1, score = d - 0.9 * (dx * fx + dz * fz) / len;
-      if (!best || score < best.score) best = { kind, id, score };
-    };
-    if (me.role === 'hider' && t >= me.noSpotUntil) for (const s of this.level.spots) {
-      if (!sameFloor(a, s) || taken.has(s.id) || this.isBroken(this.spotPiece.get(s.id))) continue;
-      const nx = clamp(a.x, s.box.x0, s.box.x1), nz = clamp(a.z, s.box.z0, s.box.z1);
-      const d = Math.min(Math.hypot(nx - a.x, nz - a.z), Math.hypot(s.exit.x - a.x, s.exit.z - a.z));
-      if (d <= SPOT.reach && this.reaches(a, s)) consider('spot', s.id, s.x, s.z, d, SPOT.reach);
-    }
-    for (const d of this.level.doors) if (sameFloor(a, d) && !this.isBroken(this.doorPiece.get(d.id)) && !this.world.boards[this.doorOpening.get(d.id)]) consider('door', d.id, d.x, d.z, Math.hypot(d.x - a.x, d.z - a.z), DOOR.reach);
-    return best;
-  }
-  /** No wall between the player and a spot (its own furniture does not count). Same test as on the host. */
-  reaches(a, s) {
-    const nx = clamp(a.x, s.box.x0, s.box.x1), nz = clamp(a.z, s.box.z0, s.box.z1), y = s.y + Math.min(0.9, (s.box.y1 - s.y) * 0.7);
-    return [0.6, 1].some(h => [[nx, nz], [s.x, s.z], [s.exit.x, s.exit.z]].some(([x, z]) => {
-      const dx = x - a.x, dy = y - a.y - h, dz = z - a.z, d = Math.hypot(dx, dy, dz) || 1, hit = raycast(this.world, a.x, a.y + h, a.z, dx / d, dy / d, dz / d, d);
-      return !hit || hit.solid.prop === s.prop;
-    }));
   }
 
   // ---- the call ---------------------------------------------------------------------------------------
@@ -793,7 +793,7 @@ export class Game {
   callout(me, call, wave, t) {
     const { touch } = this.input;
     if (call) return { kind: 'answer', title: call.open ? 'Answer *now!*' : 'He is *knocking*', button: !call.open ? 'Wait for the third' : touch ? 'Tap to answer' : 'Press E', press: 'interact', ...call };
-    if (this.alive && t < me?.stunUntil) return { kind: 'down', title: 'Knocked *down*', button: 'Getting up', press: null, open: false, left: (me.stunUntil - t) / SLAM.stunMs, beat: null };
+    if (this.alive && t < me?.stunUntil && me.stunKind < 2) return { kind: 'down', title: 'Knocked *down*', button: 'Getting up', press: null, open: false, left: (me.stunUntil - t) / SLAM.stunMs, beat: null };
     if (!wave) return null;
     const title = wave.dl ? '*Shock* wave below!' : '*Shock* wave!';
     if (me.spot >= 0) return { kind: 'wave', title, button: touch ? 'Get out and jump' : 'E to get out, then jump', press: 'interact', open: true, left: wave.arrives / wave.total, beat: null };
@@ -843,7 +843,11 @@ export class Game {
   event(e, S, me, t) {
     const { hud, audio, fx, blind } = this, by = S.players.find(p => p.id === e.by), own = !!me && e.by === me.id;
     const spot = this.level.spots[e.spot], watching = !me || me.role !== 'seeker';
-    if (blind && e.type !== 'join' && e.type !== 'left') return;                  // counting: no hints at all
+    if (blind) {                                                                  // counting: he hears drawers and hammers through his blindfold, nothing else
+      if (e.type === 'noise' && THROUGH_BLINDFOLD.has(e.kind)) { this.audio.play(e.kind === 'loot' ? 'rummage' : 'hammer', { at: { x: e.x, y: e.y + 0.8, z: e.z }, range: 60, gain: 0.5, through: 0.8 }); this.ping({ x: e.x, y: e.y, z: e.z, kind: e.kind, color: HONEY, ms: 1600, by: e.by }); }
+      if (e.type !== 'join' && e.type !== 'left') return;
+    }
+    if (this.fight.event(e, S, me, t)) return;
     switch (e.type) {
       case 'swing': if (!own && by) audio.play('whoosh', { at: { x: by.x, y: by.y + 1.4, z: by.z }, range: 14 }); break;
       case 'hit': return this.onHit(e, S, me);
@@ -889,7 +893,7 @@ export class Game {
         const hit = S.players.find(p => p.id === e.target), self = e.target === me?.id;
         if (!hit) break;
         audio.play('oof', { at: self ? null : { x: hit.x, y: hit.y + 0.8, z: hit.z }, range: 22 });
-        if (self) { hud.flash('dizzy'); this.rig.shake(0.7); buzz('down', this.settings); } else if (S.slam?.by === me?.id) {
+        if (self) { hud.flash('dizzy'); this.rig.shake(0.7); buzz('down', this.settings); } else if (S.slam && S.slam.by === me?.id && !hit.stunKind) {
           fx.reveal(e.target, hit.x, hit.y + 0.8, hit.z, SLAM.stunMs);
           this.ping({ x: hit.x, y: hit.y, z: hit.z, kind: 'reveal', color: CORAL, ms: SLAM.stunMs });
           const n = this.knocked ? ++this.knocked.n : 1;
@@ -929,7 +933,6 @@ export class Game {
           if (me?.role === 'seeker') this.ping({ x: e.x, y: e.y, z: e.z, kind: 'reveal', color: CORAL, ms: CALL.revealMs });
         }
         break;
-      case 'decoy': if (own) hud.banner('Alarm *set*', 'It rings in 3 seconds.', { ms: 1500 }); break;
       case 'join': if (by && !own && !by.bot) hud.feed(`${by.name} joined`, TEAL); break;
       case 'left': hud.feed(`${e.name} left`, HONEY); break;
     }
@@ -970,6 +973,7 @@ export class Game {
     else if (e.kind === 'taunt') audio.play('giggle', { at: own ? null : at, range: e.r * 1.8 });
     else if (e.kind === 'rustle') { audio.play('rustle', { at, range: e.r * 1.6, gain: 0.55 }); this.shakeNear(e); }
     else if (e.kind === 'hammer' && !own) audio.play('hammer', { at, range: e.r * 2 });
+    else if (e.kind === 'loot' && !own) audio.play('rummage', { at, range: e.r * 1.6 });
     else if ((e.kind === 'land' || e.kind === 'crash') && !own) audio.play(e.kind, { at, range: e.r * 1.5 });
     const same = floorDiff(this.focus ?? e, e) === 0, tall = indoors(this.level, e.x, e.y, e.z) ? 2.4 : 7;          // a beam ends at the ceiling
     if (own) {
@@ -980,7 +984,7 @@ export class Game {
     if (seeker && e.by !== me.id && (e.kind === 'ping' || ears(e, this.focus ?? me) <= e.r)) {
       const quiet = e.kind === 'step' || e.kind === 'land';
       if (e.kind === 'ping') audio.play('bell', { f: 660, gain: 0.5 });
-      fx.ping(e.x, e.y, e.z, PING_COLOR[e.kind], quiet ? 1 : e.kind === 'rustle' ? 1.2 : e.kind === 'hammer' ? 1.6 : 2.6, { tall, beam: same, alpha: same ? 1 : 0.35 });
+      fx.ping(e.x, e.y, e.z, PING_COLOR[e.kind], quiet ? 1 : e.kind === 'rustle' ? 1.2 : e.kind === 'hammer' || e.kind === 'loot' ? 1.6 : 2.6, { tall, beam: same, alpha: same ? 1 : 0.35 });
       this.ping({ x: e.x, y: e.y, z: e.z, kind: e.kind, color: PING_COLOR[e.kind], ms: quiet ? 900 : PING_SHOW_MS, by: e.by });
     } else if (!seeker && e.kind === 'ping' && e.by === me?.id) this.hud.banner('He can *sense* you', 'Keep moving.', { alarm: true, ms: 1700 });
   }
@@ -995,8 +999,8 @@ export class Game {
 
   showHud(S, me, alive, t, danger, final, blind, he) {
     const { hud } = this, role = me?.role ?? 'none', seeking = S.phase === PHASE.SEEKING, left = Math.max(0, S.phaseEnd - t);
-    const active = alive && S.phase !== PHASE.RESULTS, { job } = this.boarding, hiding = active && role === 'hider', spot = hiding ? this.level.spots[me.spot] : null;
-    if (final && !this.finalShown && left > FINAL.lastMs - 4000) { this.voice.say('last'); this.audio.play('bass', { gain: 0.8 }); hud.banner('Last *30 seconds*', role === 'seeker' ? 'You are faster now. Finish it!' : active ? 'He is faster and can sense you.' : 'Tung Tung is faster now.', { alarm: true, ms: 3000 }); }
+    const active = alive && S.phase !== PHASE.RESULTS, { job } = this.hands, hiding = active && role === 'hider', spot = hiding ? this.level.spots[me.spot] : null;
+    if (final && !this.finalShown && left > FINAL.lastMs - 4000) { this.voice.say('last'); this.audio.play('bass', { gain: 0.8 }); hud.banner('Last *30 seconds*', role === 'seeker' ? 'You are faster now. Finish it!' : active ? 'He is faster and can sense you. Hold the line!' : 'Tung Tung is faster now.', { alarm: true, ms: 3000 }); }
     this.finalShown ||= final;
     if (role === 'seeker' && active && me.ult >= 1 && !this.charged) { this.audio.play('charged', { gain: 0.8 }); buzz('ready', this.settings); hud.banner('Slam is *ready*', this.input.touch ? 'Tap Slam near a hiding place.' : 'Press R near a hiding place.', { ms: 2600 }); }
     this.charged = role === 'seeker' && me.ult >= 1;
@@ -1006,34 +1010,39 @@ export class Game {
     }
     // count the last seconds of either phase out loud
     const second = Math.ceil(left / 1000);
-    if (S.phase !== PHASE.RESULTS && second <= 5 && second > 0 && second !== this.lastTick) { this.lastTick = second; this.audio.play('tung', { gain: 0.35, pitch: 1.5 }); }
+    if (S.phase !== PHASE.RESULTS && second <= 5 && second > 0 && second !== this.lastTick) { this.lastTick = second; this.audio.play('tung', { gain: 0.35, pitch: 1.5 }); if (S.phase === PHASE.HIDING && hiding && second <= 3) hud.count(second); }
     const hiders = S.players.filter(p => p.role === 'hider'), kids = hiders.map(p => ({ color: p.color, caught: p.status !== 'alive', name: p.name }));
-    this.target = active && !spot && !blind ? this.findTarget(S, me, t) : null;
+    this.target = active && !spot && !blind ? findTarget(this.world, S, this.actor, this.input.yaw, hiding ? this.others(S, me) : [], { me: hiding ? this.asCarried(me) : me, t }) : null;
+    this.rookie = hiding && !seeking && !me.found;
+    this.offer = this.offered(this.target);
     this.rail = active && !spot && !blind && !this.target && this.actor.grounded && railAhead(this.world, this.actor, this.input.yaw);
     this.surface = active && role === 'seeker' && seeking ? this.aim().surface : null;
     const showBoard = S.phase === PHASE.RESULTS ? this.clock - this.resultsAt > RESULTS_DELAY_MS : this.showScores;
-    const { status } = this.session, call = this.callFor(S, me, t), wave = this.waveFor(S, me, t), callout = active ? this.callout(me, call, wave, t) : null;
+    const { status } = this.session, call = this.callFor(S, me, t), wave = this.waveFor(S, me, t), callout = active ? (role === 'seeker' ? this.fight.callout(S, t) : this.callout(me, call, wave, t)) : null, goal = goalFor(this.kidsOf(S)), bonked = kids.filter(k => k.caught).length;
     if (hiding && seeking && !callout && he.dl === 1 && he.flat < 3 && t - this.aboveAt > ABOVE_EVERY_MS) { this.aboveAt = t; hud.feed('He is right above you', CORAL); }
     if (showBoard && S.phase === PHASE.RESULTS && !this.boardShown) hud.banner('');                         // nothing over the table
     this.boardShown = showBoard;
-    if (hiding && (spot || job || (this.hasMoved && t - S.phaseStart > (this.input.touch ? 2500 : 5000)))) hud.hideCard();       // read, or already doing it
-    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot, callout?.press === 'jump' && callout.open) : [], crowded = this.input.touch && !!(this.target || this.opening || !this.hasMoved), tip = active && !blind && !callout && !crowded ? this.coach.pick(this.tips(S, me, t, seeking, he.d), t) : null;
+    if (hiding && (left < 5000 || spot || job || me.found || (this.hasMoved && t - S.phaseStart > (this.input.touch ? 2500 : 5000)))) hud.hideCard();       // read, or already doing it
+    const busy = hiding && seeking && this.fight.facing(S, this.actor);                                       // no lessons in the middle of a fight
+    const abilities = active && !blind ? this.abilities(S, me, t, seeking, spot, callout?.press === 'jump' && callout.open) : [], tip = active && !blind && !callout && !busy && !this.hud.talking ? this.coach.pick(this.tips(S, me, t, seeking, he.d), t) : null;
     hud.update({
       phase: S.phase, timed: true, left, total: Math.max(1, S.phaseEnd - S.phaseStart), final, round: S.round, rounds: S.rounds,
       me: { role, color: me?.color ?? 0 }, score: me?.score ?? 0, caught: me?.status === 'caught', kids,
       net: status === 'reconnecting' ? 'Connection lost, trying again' : this.migratedAt && t - this.migratedAt < 3000 ? 'The host left, the game goes on' : null,
       floor: blind || !this.focus ? null : this.sign.update(this.level, this.focus, t),
-      danger: danger * 0.9, inSpot: !!spot, reticle: active && role === 'seeker' && !blind,
+      danger: danger * 0.6, inSpot: !!spot, reticle: active && role === 'seeker' && !blind, white: this.fight.white(S, me, t),
+      wood: role === 'none' || S.phase === PHASE.SEEKING || S.phase === PHASE.HIDING ? this.fight.woodLeft(S, t) : null, tally: seeking ? { bonked: Math.min(bonked, goal), goal } : null,
       stamina: active && !spot && !blind ? this.actor.stamina : null, breath: spot ? me.breath : null,
-      hints: active && !blind && !callout && !job ? this.hints(S, me, spot, tip, t - S.phaseStart) : [],
-      work: active && job ? { k: boardProgress(job, t), text: job.pry ? 'Pulling the boards off' : `Boarding up the ${this.openings[job.op].kind}` } : null,
+      hints: active && !blind && !callout && !job && !(busy && !this.target) ? this.hints(S, me, spot, tip, t - S.phaseStart) : [],
+
       slam: active && !blind && role === 'seeker' ? { charge: me.ult, ready: me.ult >= 1 && !me.slamAt && !this.slamAt, active: !!(this.slamAt || me.slamAt) && !(S.slam && t - S.slam.at > SLAM.recoverMs) } : null,
-      abilities, tip: tip && abilities.some(a => a.id === tip.id) ? tip : null,
-      callout, blindfold: blind && active ? second : null,
+      abilities, tip: tip && abilities.some(a => a.id === tip.on && !(a.touchOnly && !this.input.touch)) ? tip : null,
+      callout, blindfold: blind && active ? { second, goal, kids: this.kidsOf(S) } : null,
       watching: !active && S.phase !== PHASE.RESULTS && !(me?.status === 'caught' && t - me.caughtAt < CAUGHT_SHOW_MS) ? this.watching : null, mayEnd: this.mayEnd(S),
     });
-    this.guides = hiding && !spot && !callout ? this.nearSpots(S, me, t) : [];
-    this.signs = hiding && !spot && !callout && !seeking ? stairPins(this.level, this.actor, this.freeSpots(S, me, t))
+    const soon = seeking || left < HIDE_SOON_MS;
+    this.guides = !hiding || spot || callout || job ? [] : !seeking && !soon && !me.found ? this.nearBox(S) : soon ? this.nearSpots(S, me, t) : [];
+    this.signs = hiding && !spot && !callout && !seeking && soon ? stairPins(this.level, this.actor, this.freeSpots(S, me, t))
       : active && role === 'seeker' && seeking && !blind && t - S.phaseStart < STAIRS_MS ? stairPins(this.level, this.actor, this.level.spots) : [];      // where the stairs are is the first thing he has to know
     const slammer = hiding && !wave && S.players.find(p => p.role === 'seeker' && p.slamAt), from = slammer && (S.slam ?? slammer);
     this.waveFrom = wave && active ? wave.from : from && floorDiff(this.actor, from) && ears(from, this.actor) < 18 ? from : null;            // on other floors it only shakes, but one likes to know
@@ -1048,14 +1057,25 @@ export class Game {
     } : null);
   }
 
-  /** The context hints above the stamina bar: at most two. press = what a tap on one does, hold = what holding it does. */
+  /** The context hints above the stamina bar: at most two on a computer, one on a phone, where a tip comes first. press = what a tap on one does, hold = what holding it does. */
   hints(S, me, spot, tip, sincePhase) {
-    const { input, opening } = this, list = [me.role === 'seeker' ? this.smackHint(S) : null, this.hint(me, spot, tip, sincePhase)].filter(Boolean).slice(0, 1);
-    if (!opening || spot || input.wantsClick) return list;
-    const { kind } = opening.o;
-    if (opening.blocked) return input.read().board && me.planks ? [{ key: null, text: opening.blocked === 'self' ? `Step out of the ${kind} first` : 'Somebody is in the way', press: null }] : list;
-    if (!opening.pry && !me.planks) return list;
-    return [...(input.touch ? [] : list), { key: input.touch ? null : 'Hold B', text: input.touch ? `Hold Planks: ${opening.pry ? 'pull the boards off' : `board up the ${kind}`}` : opening.pry ? 'Pull the boards off' : `Board up the ${kind} (${me.planks} left)`, hold: 'board' }];
+    const { input, opening, offer: target } = this, { touch } = input;
+    if (touch && tip) return [];
+    if (me.role === 'seeker') return [this.smackHint(S) ?? this.hint(me, spot, tip, sincePhase)].filter(Boolean);
+    if (input.wantsClick) return [this.hint(me, spot, tip, sincePhase)];
+    if (opening?.blocked && input.read().board && me.planks) return [{ key: null, text: opening.blocked === 'self' ? `Step out of the ${opening.o.kind} first` : 'Somebody is in the way', press: null }];
+    const slow = target?.hold && !spot && !this.panicking ? this.slowHint(me, target) : null;
+    if (touch) return [slow ?? this.hint(me, spot, tip, sincePhase)].filter(Boolean);
+    const quick = this.hint(me, spot, tip, sincePhase);
+    const both = [target?.hold && !target.tap ? null : quick, slow].filter(Boolean);
+    return this.rookie ? both.reverse() : both;
+  }
+  /** The target as the prompts and the button name it: whoever has found nothing yet is sent to the furniture, and not told what else his hands could do. */
+  offered(target) { return this.rookie && target?.hold?.kind === 'board' && !target.hold.pry ? (target.tap ? { ...target, hold: null } : null) : target; }
+  /** What holding E does here. */
+  slowHint(me, { hold, box }) {
+    const { touch } = this.input, what = hold.kind === 'search' ? `${touch ? 'search' : 'Search'} the ${BOX_NAMES[box.type] ?? 'furniture'}` : hold.pry ? (touch ? 'pull the boards off' : 'Pull the boards off') : `${touch ? 'nail' : 'Nail'} it shut (${me.planks} left)`;
+    return { key: touch ? null : 'Hold E', text: touch ? `Hold: ${what}` : what, hold: 'interact', press: touch ? null : 'interact' };
   }
   /** Sahur in front of a boarded door or window. */
   smackHint(S) {
@@ -1063,14 +1083,17 @@ export class Game {
     return left ? { key: this.input.touch ? null : 'Click', text: left > 1 ? `Smack the boards (${left} hits)` : 'Smack the boards once more', press: 'primary' } : this.surface ? { key: this.input.touch ? null : 'Click', text: `Smack the ${this.surface}`, press: 'primary' } : null;
   }
   hint(me, spot, tip, sincePhase) {
-    const { input, target } = this, key = k => (input.touch ? null : k);
+    const { input, offer: target } = this, key = k => (input.touch ? null : k);
     if (input.wantsClick) return { key: 'Click', text: 'to look around', press: null };
-    if (input.touch && me.role === 'hider' && (spot || target)) return null;           // the big button says it
-    if (spot) return { key: key('E'), text: 'Climb out', press: 'interact' };
-    if (target?.kind === 'spot') return { key: key('E'), text: `Hide ${SPOT_NAMES[this.level.spots[target.id].type]}`, press: 'interact' };
-    if (target?.kind === 'door') return { key: key('E'), text: this.world.doors[target.id] ? 'Close the door' : 'Open the door', press: 'interact' };
+    const tap = target?.tap;
+    if (input.touch && me.role === 'hider' && (spot || target)) return null;           // the button says it
+    if (spot) return { key: key('E'), text: 'Get out', press: 'interact' };
+    if (tap?.kind === 'spot') return { key: key('E'), text: `Hide ${SPOT_NAMES[this.level.spots[tap.id].type]}`, press: 'interact' };
+    if (tap?.kind === 'door') return { key: key('E'), text: this.world.doors[tap.id] ? 'Close the door' : 'Open the door', press: 'interact' };
+    if (tap?.kind === 'take') return { key: key('E'), text: `Take the ${ITEM_TEXT[target.thing.item][0]}`, press: 'interact' };
     if (tip?.id === 'look') return { key: null, text: tip.text, press: null };
-    if (!this.hasMoved && sincePhase > 4000 && !this.opening && !this.hud.cardOpen) return { key: key('W A S D'), text: input.touch ? `${this.settings.lefty ? 'Right' : 'Left'} thumb moves you` : 'Move', press: null };
+    if (!this.hasMoved && sincePhase > 4000 && !target && !this.hud.cardOpen) return { key: key('W A S D'), text: input.touch ? `${this.settings.lefty ? 'Right' : 'Left'} thumb moves you` : 'Move', press: null };
+    if (this.rookie && this.guides[0]?.first && !target && !this.hud.cardOpen) return { key: null, text: 'Go to the magnifying glass', press: null };
     if (this.rail) return { key: key('Space'), text: 'Over the railing', press: 'jump' };
     if (me.role !== 'hider') return null;
     const a = this.actor, [fx, fz] = fwd(input.yaw);
@@ -1080,20 +1103,46 @@ export class Game {
 
   /** What could be explained right now, most important first. dist = metres to Sahur. */
   tips(S, me, t, seeking, dist) {
-    const list = [], add = (id, when) => { if (when) list.push({ id, text: TIPS[id] }); };
-    add('look', this.input.lockRefused && !this.input.touch && !this.input.dragged);
+    const { touch } = this.input, list = [], add = (id, when, on = id) => { if (when) list.push({ id, on, text: tipText(id, touch) }); }, { hand } = this.arsenal, hold = this.target?.hold;
+    add('look', this.input.lockRefused && !touch && !this.input.dragged);
     if (me.role === 'seeker') {
       add('swing', true);
-      add('floor', storeyAt(this.actor.y) > 0 && !this.surface);
+      add('floor', storeyAt(this.actor.y) > 0 && !this.surface, 'swing');
       add('call', t - S.phaseStart > 9000 && t >= me.callReadyAt);
-    } else if (me.spot < 0 && !seeking) {
-      add('board', this.opening && !this.opening.pry && !this.opening.blocked && me.planks > 0 && this.hasMoved);
-    } else if (me.spot < 0) {
-      add('taunt', dist > 5 && dist < TAUNT.radius && t >= me.tauntReadyAt);
-      add('crouch', dist < 16 && !this.actor.crouch);
-      add('decoy', me.decoys > 0);
+    } else if (me.spot < 0 && !this.hands.job) {
+      add('search', touch && !me.found && this.nearBox(S, BOX_TIP).length && hold?.kind === 'search', 'use-hand');
+      add('trap', isTrap(hand), 'use');
+      add('shoot', seeking && isGun(hand), 'use');
+      add('swap', this.arsenal.bagNow[1][0] > 0);
+      add('board', touch && hold?.kind === 'board' && !hold.pry && me.planks > 0 && me.found > 0, 'use-hand');
+      add('taunt', !hand && seeking && !this.fight.isLying(S, t) && dist > 5 && dist < TAUNT.radius && t >= me.tauntReadyAt, touch ? 'use' : 'taunt');
+      add('crouch', seeking && !hand && dist < 16 && !this.actor.crouch);
     }
     return list;
+  }
+
+  /** The next piece of furniture nobody has opened, for the mark over it. */
+  nearBox(S, reach = BOX_GUIDE) {
+    const a = this.actor, near = getBoxes(this.level).filter(b => !S.opened[b.index] && sameFloor(a, b) && !(b.piece >= 0 && this.isBroken(b.piece))).map(b => ({ b, d: boxDistance(b, a) })).filter(q => q.d < reach).sort((p, q) => p.d - q.d).slice(0, 12).map(q => ({ ...q, far: q.d + (this.isClear(a, q.b) ? 0 : 7) })).sort((p, q) => p.far - q.far)[0];
+    return near ? [{ s: { x: near.b.x, z: near.b.z, type: 'search', box: { y1: near.b.y + Math.min(1.5, near.b.h) } }, d: near.d, reach: reach * 3, first: true }] : [];
+  }
+
+  /** Neither wall nor window in the way to that piece of furniture? */
+  isClear(a, b) {
+    const d = Math.hypot(b.x - a.x, b.z - a.z), far = d - Math.max(b.x1 - b.x0, b.z1 - b.z0) / 2 - 0.1, x = (b.x - a.x) / d, z = (b.z - a.z) / d;
+    return far < 0.2 || !(raycast(this.world, a.x, a.y + 1, a.z, x, 0, z, far) || panesBetween(this.world, { x: a.x, y: a.y + 1, z: a.z }, [x, 0, z], far).length);
+  }
+  /** Which way a kid looks when the round begins: at the first piece of furniture to search that he can see, and not with the back right against a wall. null = there is none. */
+  firstLook(S, me) {
+    let best = null, most = -Infinity;
+    for (const b of getBoxes(this.level)) {
+      const d = Math.hypot(b.x - me.x, b.z - me.z), [x, z] = [(b.x - me.x) / d, (b.z - me.z) / d];
+      if (!sameFloor(me, b) || S.opened[b.index] || d > BOX_GUIDE || d < 0.5) continue;
+      if (!this.isClear(me, b)) continue;                                       // behind a wall: then the way the house has chosen, which has room in front
+      const score = -d + 2 * (raycast(this.world, me.x, me.y + 1.2, me.z, -x, 0, -z, 1.8)?.dist ?? 1.8);
+      if (score > most) { most = score; best = Math.atan2(-x, -z); }
+    }
+    return best;
   }
 
   freeSpots(S, me, t) {
@@ -1113,18 +1162,35 @@ export class Game {
       v.set(px, py, pz).project(this.camera);
       if (v.z > 1 || Math.abs(v.x) > wide || Math.abs(v.y) > 0.9) return null;
       const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
-      return y < 170 && Math.abs(x - w / 2) < 140 ? null : { x, y };                 // that is where the clock is
+      return y < 170 && Math.abs(x - w / 2) < 140 || this.hud.covers(x, y) ? null : { x, y };                 // that is where the clock is, or a button
     };
+    let lost = null;                                                                    // the furniture that is pointed out is not in the picture
     this.hud.updateStairs(this.signs.flatMap(p => { const at = onScreen(p.x, p.y + 1.5, p.z, 0.86); return at ? { ...at, dl: p.dl, n: p.n } : []; }));
-    this.hud.updateMarkers(this.guides.flatMap(({ s, d, reach }) => {
-      const at = onScreen(s.x, s.box.y1 + 0.35, s.z, 0.96);
-      return !at ? [] : { ...at, icon: s.type, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
+    this.followFight(t, onScreen);
+    this.hud.updateMarkers(this.guides.flatMap(({ s, d, reach, first }) => {
+      const at = onScreen(s.x, s.box.y1 + 0.35, s.z, 0.96); if (!at && first) lost = s;
+      return !at ? [] : { ...at, icon: s.type, first, size: clamp(1.15 - d / 20, 0.5, 1), alpha: clamp(1.5 - d / reach, 0.6, 1) };
     }));
     if (this.pings.some(p => p.until <= t)) this.pings = this.pings.filter(p => p.until > t);
     const here = this.focus ?? eye, place = (p, id, kind, color, alpha) => { const dl = floorDiff(here, p); return { id, kind, color, alpha, angle: bearing(p), dl, over: dl !== 0 && Math.hypot(p.x - here.x, p.z - here.z) < 2.5 }; };
     const pointers = this.pings.map(p => place(p, p.id, p.kind, p.color, clamp((p.until - t) / 500, 0, 1)));
     if (this.waveFrom) pointers.push(place(this.waveFrom, 'slam', 'slam', CORAL, 1));
-    this.hud.updatePointers(pointers.filter(p => p.dl || Math.abs(p.angle) > 0.5));   // what is ahead on this floor already has its ring in the world
+    if (lost && Math.abs(bearing(lost)) > 0.5) pointers.push({ id: 'box', kind: 'box', color: TEAL, alpha: 1, angle: bearing(lost), dl: 0 });
+    this.hud.updatePointers(pointers.filter(p => p.dl || Math.abs(p.angle) > 0.5 || this.blind), this.blind);   // what is ahead on this floor already has its ring in the world
+  }
+
+  /** The ring over what he is searching or nailing up, and the cross of a gun. */
+  followFight(t) {
+    const { w, h, point: v, me } = this, S = this.session.snapshot, { job } = this.hands, on = this.alive && me?.role === 'hider' && S.phase !== PHASE.RESULTS;
+    const project = p => { v.set(p.x, p.y, p.z).project(this.camera); return v.z > 1 ? null : { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h }; };
+    let ring = null;
+    if (on && job) {
+      const box = job.kind === 'search' ? getBoxes(this.level)[job.id] : null, o = box ? null : this.openings[job.id];
+      ring = { ...(project(box ? { x: box.x, y: box.y + clamp(box.h * 0.8, 0.4, 1.1), z: box.z } : { x: o.x, y: o.y + 1.2, z: o.z }) ?? { x: w / 2, y: h * 0.45 }), k: jobProgress(job, t), icon: box ? 'search' : 'hammer', text: box ? 'Searching' : job.pry ? 'Pulling off' : 'Nailing shut' };
+    }
+    this.hud.updateRing(ring);
+    const cross = on && !job ? this.fight.cross(S, me, t) : null;
+    this.hud.updateCross(cross && { ...cross, blocked: cross.blocked ? project(cross.blocked) : null });
   }
 
   /** jump = now is the moment to do so. */
@@ -1136,14 +1202,20 @@ export class Game {
       { id: 'slam', slot: 's5', icon: 'slam', label: 'Slam', press: 'slam', touchOnly: true, ready: me.ult, left: 0, charged: me.ult >= 1 && !me.slamAt },
       { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', press: 'jump', touchOnly: true, charged: this.rail, ...always },
     ];
-    const { job } = this.boarding, door = this.target?.kind === 'door', use = spot ? ['exit', 'Get out'] : door ? ['door', this.world.doors[this.target.id] ? 'Close' : 'Open'] : ['hide', 'Hide'];
+    const { offer: target, arsenal } = this, { job } = this.hands, [[item, n], [other, m]] = arsenal.bagNow, tap = target?.tap, hold = this.panicking && tap ? null : target?.hold;
+    const grab = spot ? ['exit', 'Get out'] : job ? [job.kind === 'search' ? 'search' : 'hammer', 'Hold'] : tap?.kind === 'door' ? ['door', this.world.doors[tap.id] ? 'Close' : 'Open'] : tap?.kind === 'spot' ? (!me.found && hold?.kind === 'search' ? ['search', 'Search'] : ['hide', 'Hide']) : tap?.kind === 'take' ? [iconOf(target.thing.item), 'Take']
+      : hold ? (hold.kind === 'search' ? ['search', 'Search'] : ['planks', hold.pry ? 'Pull off' : 'Nail']) : ['hand', 'Hand'], early = !seeking && item > 0 && !isTrap(item);
+    const taunt = { ...cool(me.tauntReadyAt, TAUNT.cooldownMs), used: !seeking };
     return [
-      { id: 'use', slot: 'primary', icon: use[0], label: use[1], press: 'interact', touchOnly: true, idle: !spot && !this.target, ...always },
-      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', key: 'Space', press: 'jump', used: !!spot, charged: jump || this.rail, ...always },
+      { id: 'taunt', slot: 's1', icon: 'taunt', label: 'Taunt', key: 'Q', press: 'ability', deskOnly: true, ...taunt },
       { id: 'crouch', slot: 's4', icon: 'crouch', label: 'Sneak', key: 'C', press: 'crouch', used: !!spot, on: !spot && this.actor.crouch, ...always },
-      { id: 'board', slot: 's5', icon: 'planks', label: touch ? 'Planks' : 'Board up', key: 'B', hold: 'board', count: me.planks, used: !!spot || !(me.planks || this.opening?.pry), on: !!job, idle: !this.opening || !!this.opening.blocked, ready: job ? boardProgress(job, t) : 1, left: 0 },
-      { id: 'taunt', slot: 's1', icon: 'taunt', label: 'Taunt', key: 'Q', press: 'ability', used: !seeking, ...cool(me.tauntReadyAt, TAUNT.cooldownMs) },
-      { id: 'decoy', slot: 's2', icon: 'clock', label: 'Alarm', key: 'F', press: 'decoy', used: !seeking || me.decoys < 1 || !!spot, ...always },
+      { id: 'jump', slot: 's3', icon: 'jump', label: 'Jump', key: 'Space', press: 'jump', used: !!spot, charged: jump || this.rail, ...always },
+      { id: 'board', slot: 's5', icon: 'planks', label: 'Board up', key: 'B', hold: 'board', count: me.planks, deskOnly: true, used: !!spot || !(me.planks || this.opening?.pry), on: job?.kind === 'board', idle: !this.opening || !!this.opening.blocked, ready: job?.kind === 'board' ? jobProgress(job, t) : 1, left: 0 },
+      { id: 'use-hand', slot: 'grab', icon: grab[0], label: grab[1], press: 'interact', hold: 'interact', touchOnly: true, big: !!(spot || target || job), idle: !spot && !target && !job, slow: !!hold && !job, count: hold?.kind === 'board' && !hold.pry && !tap ? me.planks : 0, ...always, ready: job ? jobProgress(job, t) : 1, on: !!job },
+      { id: 'swap', slot: 'chip', icon: other ? iconOf(other) : 'swap', label: other ? ITEM_TEXT[other][0] : 'Empty', key: 'X', press: 'swap', count: m, used: !other || !!spot, item: true, ...always },
+      item ? { id: 'use', slot: 'primary', icon: iconOf(item), label: !touch ? ITEM_TEXT[item][0] : isGun(item) ? 'Shoot' : item === ITEM.FLASH ? 'Throw' : 'Set', key: 'Click', press: 'primary', hold: 'use', count: n, item: true, used: !!spot, idle: early, ready: arsenal.ready(t), left: 0 }
+        : touch ? { id: 'use', slot: 'primary', icon: 'taunt', label: 'Taunt', press: 'primary', hold: 'use', count: 0, item: false, ...taunt }
+          : { id: 'use', slot: 'primary', icon: 'hand', label: 'Empty', key: 'Click', press: 'primary', hold: 'use', count: 0, item: true, idle: true, ...always },
     ];
   }
 }

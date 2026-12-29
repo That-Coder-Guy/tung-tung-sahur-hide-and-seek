@@ -2,7 +2,7 @@
 
 /** Short buzzes, see BUZZ. The browser ignores them until the page was touched once. */
 export const canBuzz = typeof navigator.vibrate === 'function' && matchMedia('(any-pointer: coarse)').matches;
-const BUZZ = { tap: 8, swing: 12, smash: 28, catch: [30, 40, 60], caught: [90, 50, 140], knock: 22, wave: [40, 30, 40], down: 160, ready: [15, 60, 15] };
+const BUZZ = { tap: 8, swing: 12, smash: 28, catch: [30, 40, 60], caught: [90, 50, 140], knock: 22, wave: [40, 30, 40], down: 160, ready: [15, 60, 15], shot: 18, hit: 14, blast: [60, 30, 90] };
 export function buzz(name, settings) {
   if (canBuzz && settings.buzz) try { navigator.vibrate(BUZZ[name]); } catch { /* not allowed here */ }
 }

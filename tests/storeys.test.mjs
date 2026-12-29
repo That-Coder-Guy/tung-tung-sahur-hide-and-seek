@@ -109,7 +109,7 @@ test('hands stay on their own floor: doors, spots and boards above or below are 
       const there = y => y + dy >= 0 && y + dy < level.storeys * STOREY_H;
       for (const d of level.doors) if (there(d.y)) { doors++; g.put('a', d.x, d.y + dy, d.z); g.act('a', 'door', d.id); assert.equal(sim.world.doors[d.id], false); }
       for (const s of level.spots) if (there(s.y)) { spots++; g.put('a', s.exit.x, s.y + dy, s.exit.z); g.act('a', 'enter', s.id); assert.equal(g.p('a').spot, -1); }
-      for (const o of openings) if (there(o.y)) { boards++; g.put('a', o.x + 0.7, o.y + dy, o.z + 0.7); g.act('a', 'board', o.index); assert.equal(g.p('a').boardOp, -1); }
+      for (const o of openings) if (there(o.y)) { boards++; g.put('a', o.x + 0.7, o.y + dy, o.z + 0.7); g.act('a', 'board', o.index); assert.equal(g.p('a').job, 0); }
     }
   }
   assert.ok(doors > 50 && spots > 50 && boards > 100, `${doors} doors, ${spots} spots, ${boards} openings`);
@@ -165,12 +165,13 @@ test('a clock goes down with the floor under it and rings where it lies', () => 
   for (let seed = 1; seed <= 12; seed++) for (const at of stacked(hunt(seed).sim, 1, 1)) {
     const g = hunt(seed);
     g.put('a', at.x, 3, at.z);
-    g.act('a', 'decoy');
-    assert.ok(Math.abs(g.sim.decoys[0].y - 3) < 0.05 && Math.abs(g.events('decoy')[0].y - 3) < 0.05);
+    g.p('a').bag = [[8, 1], [0, 0]];
+    g.act('a', 'use', 8, 0, 0, g.sim.t);
+    assert.ok(Math.abs(g.sim.things[0].y - 3) < 0.05 && g.events('set')[0].thing === g.sim.things[0].id);
     g.put('a', 3, 0, 38);
     openFloor(g.sim, at);
     g.run(100);
-    assert.ok(g.sim.decoys[0].y < 1, `lies at ${g.sim.decoys[0].y}`);
+    assert.ok(g.sim.things[0].y < 1, `lies at ${g.sim.things[0].y}`);
     while (!g.events('noise').some(e => e.kind === 'decoy')) g.sim.step(DT);
     assert.ok(g.events('noise').find(e => e.kind === 'decoy').y < 1);
     falls++;

@@ -1,12 +1,25 @@
 # Tung Tung Tung Sahur: Hide & Seek
 
-A 3D party game for 2 to 10 players in the browser, on computers and phones. One player is Tung Tung Tung Sahur with his bat. Everybody
-else is a kid in patterned nightwear and a nightcap who should be asleep, and hides instead.
+A 3D party game for 2 to 10 players in the browser, on computers and phones. One player is Tung Tung Tung Sahur, a walking log with a
+bat. Everybody else is a kid in patterned nightwear and a nightcap who should be asleep, and defends the house instead. It is slapstick:
+nobody gets hurt, weapons only work on the log, and whoever is *bonked* is sent to bed.
 
-- Tung Tung knocks three times. Kids nearby have to answer after the third knock, or he sees where they are.
-- His bat breaks doors, walls, floors and furniture. A kid it hits is *bonked* and sent to bed.
-- Kids who are still awake when the time is up win the round.
+- **Get ready.** The kids search furniture: every drawer, wardrobe, washing machine and bathtub may hold something. Each kid carries two things.
+- **Defend.** Glock, shotgun and bazooka knock wood off Tung Tung; flashbangs blind him; claymores, bear traps, toy bricks and alarm clocks wait
+  for him. Out of wood he falls over (TIMBER!), and the clock jumps ahead. The third time he stays down.
+- **He fights back.** His bat breaks doors, walls, floors and furniture and sends bullets home. He knocks three times: kids nearby have to
+  answer after the third knock, or he sees where they are. Whoever he is looking at is not asked, and he forgets it when he falls.
+- Kids can also nail doors and windows shut, hide under beds and in bins, and taunt him.
+- They win if he stays down or if enough of them are awake in the morning.
 - Every round has a new house of two or three storeys and a garden, generated with MarkovJunior.
+
+| | Computer | Phone |
+|---|---|---|
+| Use what is in the hand | left mouse button | yellow button, it comes with the first find |
+| Search, nail up (hold); open, hide, pick up (tap) | E | hand button, it shows what it does |
+| Put down a trap | the same button; the ring on the floor shows where, green = there is room | the same |
+| The other thing | X or the wheel | small button with its picture |
+| Move, look | W A S D, mouse | one thumb each |
 
 ## Run it
 

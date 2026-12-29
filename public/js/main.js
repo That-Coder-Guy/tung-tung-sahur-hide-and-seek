@@ -3,7 +3,7 @@ import { PLAYER_COLORS, SETTING_LIMITS, MAX_PLAYERS, PHASE } from './shared/cons
 import { h, ICONS } from './ui/icons.js';
 import { TUNG_FACE } from './ui/portraits.js';
 import { kidFace, kidName, shortName } from './ui/faces.js';
-import { ROLE_TEXT, lobbyHint, roundsText, thumbs } from './ui/copy.js';
+import { goalText, lobbyHint, roundsText, thumbs } from './ui/copy.js';
 import { Hud, keyList } from './hud.js';
 import { Input } from './input.js';
 import { AudioEngine } from './audio.js';
@@ -204,8 +204,8 @@ function renderRooms(list) {
 // ---- lobby -------------------------------------------------------------------------------------
 
 const RULES = [
-  { key: 'hideSec', label: 'Time to hide', unit: 's', step: 5 },
-  { key: 'seekSec', label: 'Time to seek', unit: 's', step: 15 },
+  { key: 'hideSec', label: 'Time to get ready', unit: 's', step: 5 },
+  { key: 'seekSec', label: 'Time until morning', unit: 's', step: 15 },
   { key: 'rounds', label: 'Rounds', step: 1 },
   { key: 'bots', label: 'Bots', step: 1, zero: 'None' },
 ];
@@ -357,7 +357,7 @@ function buildFull() {
 }
 
 function buildHow() {
-  const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? TUNG_FACE : kidFace(2) }, h('span', {}, role === 'seeker' ? 'As Tung Tung' : 'As a kid')), h('p', {}, ROLE_TEXT[role].goal.replaceAll('*', '')), keyList(role, touch));
+  const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? TUNG_FACE : kidFace(2) }, h('span', {}, role === 'seeker' ? 'As Tung Tung' : 'As a kid')), h('p', {}, goalText(role, 0, 0).replaceAll('*', '')), keyList(role, touch));
   $('how-body').replaceChildren(h('div.roles', {}, column('hider'), column('seeker')),
     h('p.how-foot', {}, touch ? `${hand.move} walks: put it down anywhere on that side, and push all the way to run. ${hand.look} looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores, G fills the screen.'));
 }

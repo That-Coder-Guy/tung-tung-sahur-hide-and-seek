@@ -8,6 +8,7 @@ import { CHROME, roomStyle, around } from './props-kit.js';
 import { HOME_MODELS } from './props-home.js';
 import { YARD_MODELS, lampHue } from './props-yard.js';
 import { SPOT_MODELS, SPOT_MOVERS } from './props-spots.js';
+import { closedKit } from './open-boxes.js';
 import { LAYER as L } from './world-textures.js';
 import { railTop } from './world-structure.js';
 import { splinters, TRIM, TORN } from './wound.js';
@@ -161,7 +162,7 @@ export function furniture(level, p, g, whole = true) {
   const q = level.props[p.prop], storey = q.storey ?? 0, model = MODELS[q.type]; if (!model) return false;
   const rnd = rng(level.seed * 31 + q.id * 977 + 5), space = level.roomId[Math.floor(q.x / CELL) + Math.floor(q.z / CELL) * N + storey * N * N] ?? -1, room = level.rooms[space]?.kind, style = roomStyle(level, space), rest = [], none = () => {};
   const base = new THREE.Matrix4().makeRotationY(q.rot * Math.PI / 2).setPosition(q.x, q.y ?? storey * STOREY_H, q.z), was = g.m, put = (m, fn) => { g.m = base.clone().multiply(m); fn(); g.m = was; };
-  put(quarter, () => model(g, { rnd, room, style, glow: g, halo: none, outdoor: !room, hue: lampHue(q.id), ...around(level, q) }));
+  put(quarter, () => model(g, { rnd, room, style, glow: g, halo: none, outdoor: !room, hue: lampHue(q.id), ...around(level, q), ...closedKit(g) }));
   (SPOT_MOVERS[q.type] ?? []).forEach((part, i) => {
     dummy.position.set(...part.at); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); part.pose(dummy, 0, 0); dummy.scale.x *= part.wide?.(style) ?? 1; dummy.updateMatrix(); rest[i] = dummy.matrix.clone();
     const c = rgb(part.tint(rnd, style)), from = g.n; put(rest[i], () => part.build(g)); for (let k = from; k < g.n; k++) for (let j = 0; j < 3; j++) g.v[k * STRIDE + 6 + j] *= c[j];

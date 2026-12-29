@@ -13,6 +13,7 @@ const COYOTE = 0.1, JUMP_BUFFER = 0.12;
 const MAX_PUSH = 0.06;              // depenetration per substep: more than any walking speed, but a closing door shoves instead of teleporting
 const WEDGED_AFTER = 0.3;           // seconds overlapping geometry before the actor is moved to the nearest free point
 const SNAP = STEP_UP + 0.02;             // walking off anything lower than this keeps the feet on the ground
+const SLIP = 1.2;                   // m/s, sideways off a beam
 const BUCKET = 1, BUCKETS = Math.ceil(WORLD / BUCKET);
 export const JUMP_REACH = ROLE.hider.jump ** 2 / (2 * GRAVITY) + AIR_STEP;    // highest ledge reachable from standing
 
@@ -118,13 +119,14 @@ export function createActor(role, x, z, yaw = 0) {
     role, x, y: 0, z, vx: 0, vy: 0, vz: 0, yaw, pitch: 0, crouch: false, grounded: true, height: ROLE[role].height,
     stamina: 1, sprinting: false, moving: false,
     jumped: false, landed: 0,           // set for the step in which it happened; landed = impact speed in m/s
-    exhausted: false, restT: 0, coyoteT: 0, bufferT: 0, jumpHeld: false, wedgedT: 0,
+    exhausted: false, restT: 0, coyoteT: 0, bufferT: 0, jumpHeld: false, wedgedT: 0, landT: 9,
   };
 }
 
 /**
  * Advances an actor by dt seconds. input = { mx (right), mz (forward), yaw, pitch, jump, crouch, sprint }, held state, not edges.
- * mods.speed scales walking speed (swing slow-down, final speed-up), mods.frozen ignores movement but keeps look + gravity.
+ * mods.speed scales walking speed (swing slow-down, final speed-up), mods.frozen ignores movement but keeps look + gravity,
+ * mods.jumpRest = ms after a landing before the next jump.
  */
 export function stepActor(world, a, input, dt, mods) {
   dt = clamp(dt || 0, 0, 0.5);
@@ -135,11 +137,11 @@ export function stepActor(world, a, input, dt, mods) {
   const jump = !!input.jump && !mods?.frozen;
   if (jump && !a.jumpHeld) a.bufferT = JUMP_BUFFER;
   a.jumpHeld = jump;
-  for (let i = 0; i < n; i++) substep(world, a, input, h, mods?.speed ?? 1, !!mods?.frozen);
+  for (let i = 0; i < n; i++) substep(world, a, input, h, mods?.speed ?? 1, !!mods?.frozen, (mods?.jumpRest ?? 0) / 1000);
   return a;
 }
 
-function substep(world, a, input, dt, speedMod, frozen) {
+function substep(world, a, input, dt, speedMod, frozen, rest) {
   const R = ROLE[a.role];
 
   // Stance: ducking is instant, standing up needs headroom.
@@ -170,16 +172,35 @@ function substep(world, a, input, dt, speedMod, frozen) {
 
   // Jump: buffered presses fire on touchdown, and shortly after walking off a ledge.
   a.coyoteT = a.grounded ? COYOTE : a.coyoteT - dt;
-  if (a.bufferT > 0 && a.coyoteT > 0) {
+  a.landT = (a.landT ?? 9) + dt;
+  if (a.bufferT > 0 && a.coyoteT > 0 && a.landT >= rest) {
     a.vy = R.jump; a.grounded = false; a.jumped = true;
     a.bufferT = a.coyoteT = 0;
   } else a.bufferT = Math.max(0, a.bufferT - dt);
 
+  if (a.grounded && a.y > 1 && !a.moving && !frozen && a.vx * a.vx + a.vz * a.vz < 0.01) slipOff(world, a, R.radius, dt);
   moveHorizontal(world, a, R.radius, dt);
   moveVertical(world, a, R.radius, dt);
 
   a.wedgedT = overlaps(world, a.x, a.y, a.z, R.radius - 0.02, a.height) ? a.wedgedT + dt : 0;
   if (a.wedgedT > WEDGED_AFTER) unwedge(world, a, R);
+}
+
+/**
+ * Beams never break. Who stands still at a hole and hangs on with nothing but the rim of his body on a beam slides off it,
+ * otherwise a floor beaten to pieces would not let him fall. Walking along a beam, or standing with the centre over it, is safe.
+ */
+function slipOff(world, a, r, dt) {
+  let nx = 0, nz = 0;
+  for (const s of gather(world, a.x, a.z, r - EPS)) {
+    if (s.top > a.y + EPS || s.top < a.y - (s.kind === 'stair' ? SNAP : EPS)) continue;            // beside him, or below
+    if (s.kind !== 'slab' || s.brk >= 0) return;
+    const dx = a.x - clamp(a.x, s.x0, s.x1), dz = a.z - clamp(a.z, s.z0, s.z1), d = Math.hypot(dx, dz);
+    if (d < 1e-6) return;
+    nx += dx / d; nz += dz / d;
+  }
+  const d = Math.hypot(nx, nz);
+  if (d > 0.1) { a.x += nx / d * SLIP * dt; a.z += nz / d * SLIP * dt; }
 }
 
 function moveHorizontal(world, a, r, dt) {
@@ -239,7 +260,7 @@ function moveVertical(world, a, r, dt) {
 }
 
 function land(a, y) {
-  if (!a.grounded) a.landed = Math.max(a.landed, -a.vy, 0.01);
+  if (!a.grounded) { a.landed = Math.max(a.landed, -a.vy, 0.01); a.landT = 0; }
   a.y = y; a.vy = 0; a.grounded = true;
 }
 
@@ -325,12 +346,12 @@ export const DETOUR_MS = 500;       // it costs up to a hundred times as much as
 /**
  * Would a legitimate client have been able to move from -> to ({x, y, z}) in dtMs (host time since the last call for this player)?
  * `credit` is the distance budget in metres: pass back what the previous call returned, undefined for a fresh player/epoch.
- * On { ok: false } keep the player at `from`. opts.doors === false ignores door leaves.
+ * On { ok: false } keep the player at `from`. opts.doors === false ignores door leaves. opts.speed: the slow-down he is under, 1 = none.
  * The host passes opts.guard, an object it keeps per player, and opts.now, its time in ms: then ways round corners are searched for at most
  * once per DETOUR_MS (several calls at the same `now` count as one), and moves that would need another search are refused.
  */
 export function checkMove(world, role, from, to, dtMs, credit, opts) {
-  const R = ROLE[role], top = R.sprint * (role === 'seeker' ? FINAL_SPEEDUP : 1) * TOLERANCE, cap = top * BURST;
+  const R = ROLE[role], top = R.sprint * (role === 'seeker' ? FINAL_SPEEDUP : 1) * TOLERANCE * (opts?.speed ?? 1), cap = top * BURST;
   const budget = (Number.isFinite(credit) ? clamp(credit, 0, cap) : cap) + top * clamp(dtMs || 0, 0, 3000) / 1000;
   const fail = { ok: false, credit: Math.min(cap, budget) };
   if (![to.x, to.y, to.z].every(Number.isFinite) || !inMap(to.x, to.z, R.radius - 0.02) || to.y < -0.05) return fail;

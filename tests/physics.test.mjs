@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ROLE, STAMINA, WALL_H, WORLD, WATER_SLOW, FINAL_SPEEDUP, SILL_H, STOREY_H, CELL, GRID, RAIL_H, HEDGE_H, fwd, rng } from '../public/js/shared/constants.js';
+import { PHASE, ROLE, STAMINA, WALL_H, WORLD, WATER_SLOW, FINAL_SPEEDUP, SILL_H, STOREY_H, CELL, GRID, RAIL_H, HEDGE_H, fwd, rng } from '../public/js/shared/constants.js';
 import {
-  makeWorld, createActor, stepActor, overlaps, raycast, lineOfSight, checkMove, floorAt, floorUnder, applyChange, JUMP_REACH, DETOUR_MS,
+  makeWorld, setBoxes, createActor, stepActor, overlaps, raycast, lineOfSight, checkMove, floorAt, floorUnder, applyChange, JUMP_REACH, DETOUR_MS,
 } from '../public/js/shared/physics.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { getBreakables, getOpenings } from '../public/js/shared/breakables.js';
 import { hitCode, slamCode } from '../public/js/shared/fracture.js';
 import { findPath, randomReachable } from '../public/js/shared/nav.js';
+import { Sim } from '../public/js/shared/sim.js';
 import { miniLevel } from './fixtures/mini-level.mjs';
 
 const level = miniLevel();
@@ -477,4 +478,46 @@ test('checkMove rejects teleports, wall crossing, flying, garbage and speed hack
     assert.ok(rejected > 5 && gained < v * 10 * 1.08 + v * 0.8, `${role} x${factor}: ${rejected} rejected, ${gained.toFixed(1)} m`);
   }
   assert.ok(JUMP_REACH > SILL_H && JUMP_REACH < 1.1);
+});
+
+test('a floor beaten to pieces always lets him fall: nobody hangs on by the rim of his body on a beam', () => {
+  let falls = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const level = generateLevel(seed), N = 80, r = rng(seed * 7 + 1), places = [];
+    const world = makeWorld(level), { ruin } = world, inside = (x, z, k) => level.roomId[Math.floor(x * 2) + Math.floor(z * 2) * N + k * N * N] >= 0;
+    for (let x = 2.25; x < 38; x += 0.5) for (let z = 2.25; z < 38; z += 0.5) if (level.walkable[Math.floor(x * 2) + Math.floor(z * 2) * N + N * N] && inside(x, z, 0)
+      && ruin.floor[Math.floor(x * 4) + Math.floor(z * 4) * 160 + 25600] === 1) places.push([x, z]);
+    for (let i = 0; i < 2; i++) {
+      const [x, z] = places[Math.floor(r() * places.length)], sim = new Sim({ seed, getLevel: () => level });
+      sim.addPlayer('h', { name: 'h' }); sim.addPlayer('s', { name: 's' });
+      sim.startMatch();
+      while (sim.phase !== PHASE.SEEKING) sim.step(100);
+      const p = sim.players.find(q => q.role === 'seeker'), yaw = r() * 6.28, body = Object.assign(createActor('seeker', x, z, yaw), { y: 3 });
+      let blows = 0;
+      for (; blows < 25 && body.y > 2.6; blows++) {
+        sim.place(p, body.x, body.y, body.z);
+        sim.startSwing(p, yaw, -1.1);
+        for (let k = 0; k < 22; k++) { sim.step(50); stepActor(sim.world, body, { mx: 0, mz: 0, yaw }, 0.05); }
+      }
+      assert.ok(body.y <= 2.6, `house ${seed}: still up at ${body.x.toFixed(2)}, ${body.z.toFixed(2)} after ${blows} blows`);
+      falls++;
+    }
+  }
+  assert.equal(falls, 24);
+});
+
+test('beams: whoever stands over one or walks along it stays up, whoever only touches it with his side does not', () => {
+  const level = generateLevel(1), world = makeWorld(level), { ruin } = world, { pieces } = ruin;
+  // a beam in x direction with nothing left beside it
+  for (const b of pieces) if (b.kind === 'slab' && b.storey === 1) for (let x = b.box.x0 + 0.1; x < b.box.x1; x += 0.2) for (let z = b.box.z0 + 0.1; z < b.box.z1; z += 0.2) applyChange(world, ruin.hit(hitCode(b, x, 3, z, x, 4, z)));
+  for (const b of pieces) if (b.kind === 'wall' || b.kind === 'prop' || b.kind === 'rail') setBoxes(world, b.id, []);
+  const N = 80, at = (x, z) => pieces.beam[x + z * N + N * N], on = [];
+  for (let z = 4; z < 76; z++) for (let x = 6; x < 70; x++) if ([0, 1, 2, 3, 4, 5].every(i => at(x + i, z) && !at(x + i, z - 1) && !at(x + i, z + 1) && !ruin.floor[2 * (x + i) + (2 * z + 3) * 160 + 25600])) on.push([(x + 1) / 2, z / 2 + 0.25]);
+  assert.ok(on.length);
+  for (const [x, z] of on.slice(0, 5)) for (const role of ['hider', 'seeker']) {
+    const put = dz => Object.assign(createActor(role, x, z + dz, -Math.PI / 2), { y: 3 }), run = (a, sec, input = {}) => { for (let t = 0; t < sec; t += 1 / 60) stepActor(world, a, { mx: 0, mz: 0, yaw: -Math.PI / 2, ...input }, 1 / 60); return a.y; };
+    assert.equal(run(put(0), 2), 3, 'over it');
+    assert.equal(run(put(0.3), 0.3, { mz: 1 }), 3, 'walking along its edge');
+    assert.ok(run(put(0.4), 2) < 2.5, 'only the side of the body on it');
+  }
 });

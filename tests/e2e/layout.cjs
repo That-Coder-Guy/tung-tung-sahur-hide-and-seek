@@ -68,6 +68,7 @@ async function layout(kind) {
       return el.contains(document.elementFromPoint(x + width / 2, y + height / 2)) ? [] : ['"A bot" cannot be tapped'];
     });
     await page.click('#btn-rules');
+    sim.chooseSeeker = () => sim.humans[0];                       // Ann counts first
     await page.click('#btn-start');
     await see(page, v => v.phase === 'hiding' && v.level === v.seed && v.screen === 'game', 15000, 'the round to start');
     const me = sim.players.find(p => !p.bot), step = async phase => { sim.phaseEnd = sim.t + 60; await see(page, v => v.phase === phase && v.level === v.seed, 15000, phase); await sleep(600); };
@@ -96,6 +97,25 @@ async function layout(kind) {
     await page.evaluate(() => window.__tung.hud.roleCard('hider', 0));
     await sleep(300);
     await check('kid');
+    // both pockets full and something to search: nothing a thumb may hit lies on something else, with either hand
+    Object.assign(me, { bag: [[1, 12], [5, 2]], useReadyAt: 0 });
+    for (const lefty of touch ? [false, true] : [false]) {
+      await page.evaluate(on => { document.body.classList.toggle('lefty', on); const { game } = window.__tung; game.hud.hideCard(); }, lefty);
+      await page.waitForFunction(() => document.querySelectorAll('.ability:not(.used)').length > 3);
+      await check(lefty ? 'armed left' : 'armed right', phone => {
+        const all = [...document.querySelectorAll('.ability:not(.used) .disc')].filter(el => el.checkVisibility({ visibilityProperty: true })).map(el => ({ id: el.parentElement.className, r: el.getBoundingClientRect() })), bad = [];
+        const gap = (p, q) => Math.hypot(p.x + p.width / 2 - q.x - q.width / 2, p.y + p.height / 2 - q.y - q.height / 2) - (p.width + q.width) / 2;
+        all.forEach(({ id, r }, i) => {
+          if (r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) bad.push(`${id} is outside`);
+          if (phone && r.width < 44) bad.push(`${id} is too small`);
+          for (const q of all.slice(i + 1)) if (gap(r, q.r) < 0) bad.push(`${id} lies on ${q.id}`);
+          for (const el of document.querySelectorAll('.hint, .round-btn, .log, .kids')) { const b = el.getBoundingClientRect(); if (b.width && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top) bad.push(`${id} lies on ${el.className}`); }
+        });
+        if (all.length < 5) bad.push(`only ${all.length} buttons`);
+        return bad;
+      }, touch);
+    }
+    await page.evaluate(() => document.body.classList.remove('lefty'));
     // the name of the floor, while it is shown, lies on nothing else
     const up = sim.level.hiderSpawns.find(s => s.storey) ?? sim.level.spots.find(s => s.storey).exit;
     sim.place(me, up.x, up.y, up.z);

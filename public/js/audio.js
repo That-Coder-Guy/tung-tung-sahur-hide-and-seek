@@ -37,7 +37,7 @@ export class AudioEngine {
     const squash = new DynamicsCompressorNode(ctx, { threshold: -14, ratio: 5, attack: 0.003, release: 0.18 });
     this.master = new GainNode(ctx, { gain: this.settings.volume });
     this.master.connect(squash).connect(ctx.destination);
-    this.sfx = new GainNode(ctx, { gain: 1 }); this.sfx.connect(this.master);
+    this.sfx = new GainNode(ctx, { gain: 1 }); this.dullness = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 20000, Q: 0.3 }); this.sfx.connect(this.dullness).connect(this.master);
     this.bed = new GainNode(ctx, { gain: 0 }); this.bed.connect(this.master);
     this.music = new GainNode(ctx, { gain: 0 }); this.music.connect(this.master);
     this.beat = new Beat();
@@ -63,6 +63,15 @@ export class AudioEngine {
 
   setVolume(v) { this.settings.volume = v; if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
   duck(on) { this.ducked = on; }
+  /** After a flashbang: everything sounds far away and the ears ring, for that many ms. */
+  deafen(ms) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime, end = t + ms / 1000, { frequency } = this.dullness;
+    frequency.cancelScheduledValues(t); frequency.setValueAtTime(320, t); frequency.setValueAtTime(420, end - 0.4); frequency.exponentialRampToValueAtTime(20000, end + 0.6);
+    const out = new GainNode(this.ctx, { gain: 0.09 });
+    out.connect(this.master);                                 // beside the filter: it is in his own ears
+    for (const f of [3150, 3178]) this.tone(out, t + 0.05, { f, dur: ms / 1000 + 0.5, attack: 0.15 });
+  }
   /** The page went out of sight, or came back. */
   suspend(yes) {
     const { ctx } = this;
@@ -293,6 +302,99 @@ const RECIPES = {
   click(a, out, t) { a.tone(out, t, { f: 720, f2: 540, dur: 0.06, gain: 0.5 }); a.hiss(out, t, { f: 2400, q: 2, dur: 0.02, gain: 0.7 }); },
   alert(a, out, t) { for (const [at, f] of [[0, 311], [0.13, 293], [0.26, 220]]) a.tone(out, t + at, { type: 'triangle', f, dur: 0.3, gain: 0.4, attack: 0.01 }); },
   bell(a, out, t, { f, level = 1 }) { for (const [r, g, d] of [[1, 1, 1.1], [2.76, 0.35, 0.5], [5.4, 0.12, 0.2]]) a.tone(out, t, { f: f * r, dur: d, gain: 0.32 * g * level }); },
+  // ---- the arsenal: louder than it needs to be, and about as dangerous as a door that slams ----
+  /** A dry double snap over a small thump, and the slide of the pistol. */
+  glock(a, out, t) {
+    const k = 0.95 + Math.random() * 0.1;
+    a.hiss(out, t, { type: 'highpass', f: 1500, dur: 0.05, gain: 1.5 });
+    a.hiss(out, t, { f: 950 * k, f2: 380, q: 1.1, dur: 0.13, gain: 1.5 });
+    a.tone(out, t, { f: 210 * k, f2: 62, dur: 0.12, gain: 1.1 });
+    a.hiss(out, t + 0.075, { f: 3600, q: 5, dur: 0.02, gain: 0.7 }); a.hiss(out, t + 0.115, { f: 2700, q: 5, dur: 0.02, gain: 0.6 });
+  },
+  /** A door being kicked in by a giant, then the pump: clack-clack. */
+  shotgun(a, out, t) {
+    a.hiss(out, t, { type: 'highpass', f: 900, dur: 0.07, gain: 1.6 });
+    a.hiss(out, t, { type: 'lowpass', f: 2600, f2: 200, dur: 0.42, gain: 1.8 });
+    a.tone(out, t, { f: 128, f2: 34, dur: 0.36, gain: 1.4 });
+    RECIPES.pump(a, out, t + 0.46);
+  },
+  pump(a, out, t) { for (const [at, f] of [[0, 1500], [0.15, 1150]]) { a.hiss(out, t + at, { f, q: 3, dur: 0.05, gain: 1.6 }); a.tone(out, t + at, { type: 'triangle', f: f / 5, f2: f / 8, dur: 0.06, gain: 0.7 }); a.hiss(out, t + at + 0.02, { f: f * 2.4, q: 6, dur: 0.02, gain: 0.8 }); } },
+  /** The tube coughs, and something large leaves in a hurry. */
+  bazooka(a, out, t) {
+    a.tone(out, t, { f: 92, f2: 30, dur: 0.5, gain: 1.5 });
+    a.hiss(out, t, { type: 'lowpass', f: 1800, f2: 160, dur: 0.6, gain: 1.7 });
+    a.hiss(out, t + 0.04, { f: 700, f2: 3400, q: 1.6, dur: 0.75, gain: 1, attack: 0.05 });
+  },
+  /** The rocket passes by. */
+  whizz(a, out, t) {
+    a.hiss(out, t, { f: 2900, f2: 900, q: 2.4, dur: 0.6, gain: 0.8, attack: 0.05 });
+    a.tone(out, t, { type: 'sawtooth', f: 760, f2: 290, dur: 0.6, gain: 0.12, attack: 0.05 });
+  },
+  /** Claymore and rocket: a thump, a cloud, and somebody's crockery. Shorter and lighter than the slam ('boom'). */
+  blast(a, out, t) {
+    a.hiss(out, t, { type: 'highpass', f: 1100, dur: 0.06, gain: 1.4 });
+    a.tone(out, t, { f: 112, f2: 27, dur: 0.95, gain: 1.6 });
+    a.hiss(out, t, { type: 'lowpass', f: 1500, f2: 90, dur: 1.2, gain: 2.1, attack: 0.01 });
+    for (let i = 0; i < 9; i++) a.hiss(out, t + 0.16 + i * 0.06 + Math.random() * 0.05, { f: 800 + Math.random() * 1800, q: 5, dur: 0.06, gain: 1 - i * 0.09 });
+    a.tone(out, t + 0.5, { f: 1480, dur: 0.5, gain: 0.07 });
+  },
+  flashpop(a, out, t) {
+    a.hiss(out, t, { type: 'highpass', f: 2400, dur: 0.09, gain: 1.8 });
+    a.tone(out, t, { f: 320, f2: 70, dur: 0.16, gain: 1.2 });
+    for (const f of [2637, 3951]) a.tone(out, t + 0.02, { f, dur: 0.9, gain: 0.12 });
+  },
+  /** The jaws of the bear trap. */
+  snap(a, out, t) {
+    a.hiss(out, t, { f: 2600, q: 1.4, dur: 0.05, gain: 1.8 });
+    for (const [f, g, d] of [[1180, 0.5, 0.5], [1730, 0.32, 0.36], [2890, 0.2, 0.22]]) a.tone(out, t, { f: f * 1.03, f2: f, glide: 0.03, dur: d, gain: g });
+    a.tone(out, t, { f: 170, f2: 80, dur: 0.12, gain: 1 });
+    for (let i = 0; i < 4; i++) a.hiss(out, t + 0.12 + i * 0.05, { f: 3300 - i * 200, q: 7, dur: 0.02, gain: 0.7 - i * 0.12 });       // the chain
+  },
+  /** A bare wooden foot, and forty small corners. */
+  bricks(a, out, t) {
+    for (let i = 0; i < 11; i++) { const at = t + i * 0.032 + Math.random() * 0.03, f = 1500 + Math.random() * 1500; a.tone(out, at, { type: 'triangle', f, f2: f * 0.92, dur: 0.035, gain: 0.55 - i * 0.03 }); a.hiss(out, at, { f: f * 2, q: 5, dur: 0.018, gain: 0.8 }); }
+    a.voice(out, t + 0.06, [[0, 150, 620, 1050, 0], [0.04, 260, 780, 1250, 1], [0.2, 330, 820, 1300, 1], [0.42, 170, 480, 900, 0]], { gain: 1.5, vibrato: 12 });
+  },
+  /** The bat sends a bullet home. */
+  clang(a, out, t) {
+    a.hiss(out, t, { f: 4200, q: 1.2, dur: 0.03, gain: 1.4 });
+    for (const [f, g, d] of [[932, 0.55, 0.8], [1490, 0.35, 0.6], [2510, 0.22, 0.4]]) a.tone(out, t, { f, dur: d, gain: g });
+    RECIPES.tung(a, out, t, { pitch: 1.35, level: 0.7 });
+    a.tone(out, t + 0.05, { f: 2900, f2: 700, dur: 0.4, gain: 0.12 });
+  },
+  /** One step with the bear trap still on the foot. */
+  clank(a, out, t) { const k = 0.93 + Math.random() * 0.14; for (const [f, g] of [[640, 0.5], [1540, 0.3]]) a.tone(out, t, { f: f * k, dur: 0.16, gain: g }); a.hiss(out, t, { f: 2700, q: 4, dur: 0.03, gain: 0.8 }); },
+  /** A bullet, or worse, in dry wood. */
+  woodhit(a, out, t, { heavy = false }) {
+    const k = 0.9 + Math.random() * 0.2;
+    RECIPES.tung(a, out, t, { pitch: (heavy ? 0.9 : 1.25) * k, level: heavy ? 1.2 : 0.8 });
+    a.hiss(out, t, { f: 1700 * k, q: 2, dur: 0.05, gain: 1.1 });
+    for (let i = 0; i < (heavy ? 5 : 2); i++) a.hiss(out, t + 0.05 + i * 0.04, { f: 2200 + Math.random() * 1500, q: 5, dur: 0.03, gain: 0.5 });
+  },
+  /** A long creak, a moment of silence, and then all of him. last = he stays there. */
+  timber(a, out, t, { last = false }) {
+    const long = last ? 1.35 : 0.72;
+    a.voice(out, t, [[0, 96, 520, 1500, 0], [0.08, 104, 640, 1700, 0.8], [long * 0.55, 168, 900, 2100, 0.7], [long * 0.9, 262, 1300, 2700, 0.9], [long, 240, 1200, 2500, 0]], { gain: 1.4, vibrato: 14 });
+    for (let i = 0; i < 6; i++) a.hiss(out, t + long * (0.25 + i * 0.12), { f: 1100 + i * 180, q: 7, dur: 0.03, gain: 0.5 + i * 0.1 });
+    const at = t + long + 0.3;
+    a.tone(out, at, { f: 84, f2: 25, dur: 1.1, gain: 1.7 });
+    RECIPES.tung(a, out, at, { pitch: 0.5, level: 1.8 });
+    a.hiss(out, at, { type: 'lowpass', f: 900, f2: 90, dur: 0.9, gain: 1.8 });
+    RECIPES.tung(a, out, at + 0.24, { pitch: 0.62, level: 0.8 });
+    RECIPES.clatter(a, out, at + 0.12, { pieces: last ? 9 : 5 });
+  },
+  /** Head first in a drawer. */
+  rummage(a, out, t) {
+    for (let i = 0; i < 9; i++) { const at = t + i * 0.12 + Math.random() * 0.05; a.hiss(out, at, { f: 1300 + Math.random() * 2200, q: 1.3, dur: 0.07, gain: 0.5 + Math.random() * 0.4, attack: 0.012 }); if (i % 3 === 1) RECIPES.clatter(a, out, at, { pieces: 1 }); }
+  },
+  /** Ta-daa. */
+  found(a, out, t) { [[0, 523], [0.08, 659], [0.16, 784], [0.26, 1047]].forEach(([at, f], i) => { a.tone(out, t + at, { type: 'triangle', f, dur: i === 3 ? 0.5 : 0.14, gain: 0.45 }); a.tone(out, t + at, { type: 'square', f: f * 2, dur: 0.07, gain: 0.05 }); }); },
+  /** And nothing. */
+  junk(a, out, t) { for (const [at, f, f2] of [[0, 392, 370], [0.2, 330, 233]]) a.tone(out, t + at, { type: 'triangle', f, f2, dur: 0.24, gain: 0.45, attack: 0.01 }); RECIPES.rustle(a, out, t + 0.05); },
+  dry(a, out, t) { a.hiss(out, t, { f: 2300, q: 6, dur: 0.02, gain: 1.6 }); a.tone(out, t, { type: 'triangle', f: 420, f2: 300, dur: 0.05, gain: 0.35 }); },
+  swap(a, out, t) { a.hiss(out, t, { f: 900, f2: 2600, q: 1.6, dur: 0.12, gain: 0.7, attack: 0.03 }); a.hiss(out, t + 0.12, { f: 2100, q: 5, dur: 0.02, gain: 1.2 }); },
+  /** Something is put down with great care. */
+  set(a, out, t) { a.tone(out, t, { f: 190, f2: 95, dur: 0.1, gain: 0.8 }); a.hiss(out, t, { f: 700, q: 1.5, dur: 0.07, gain: 0.8 }); for (const at of [0.14, 0.24]) a.hiss(out, t + at, { f: 3100, q: 7, dur: 0.018, gain: 1.3 }); a.tone(out, t + 0.3, { f: 1320, dur: 0.09, gain: 0.16 }); },
   bass: bassHit,
   win(a, out, t) {
     [[0, 392], [0.12, 392], [0.24, 392], [0.36, 523], [0.62, 494], [0.78, 523]].forEach(([at, f], i) => { for (const k of [1, 1.26, 1.5]) a.tone(out, t + at, { type: 'sawtooth', f: f * k * 0.97, f2: f * k, glide: 0.03, dur: i === 5 ? 0.9 : 0.16, gain: 0.13, attack: 0.012 }); });

@@ -23,6 +23,7 @@ import { leanMaterial } from './lean.js';
 import { createSeeker } from './characters.js';
 import { createHider } from './kids.js';
 import { createWreck } from './wreck.js';
+import { createOpenBoxes } from './open-boxes.js';
 import { doorKind } from './things.js';
 import { createBoards } from './world-boards.js';
 import { SHED, INNER_DOOR, METAL, CEILING, SOFFIT, FLOOR_PAINT } from './world-look.js';
@@ -82,8 +83,11 @@ function* build(level, quality) {
   let water = null; still(() => { water = buildPond(solid, slices[0], rnd); });
   still(() => buildLamps(solid, glow, halo, slices[0], survey.storeys[0], tags, lamps));
   yield;
-  const props = buildProps(level, { g: solid, glow, halo, tags, material: mats.moving, leafy: mats.leaves, shadows: high, lightGrid, time });
-  group.add(props.group);
+  const boxes = createOpenBoxes(level, { tags, simple: !high, material: mats.surface });
+  const props = buildProps(level, { g: solid, glow, halo, tags, material: mats.moving, leafy: mats.leaves, shadows: high, lightGrid, time, boxes });
+  group.add(props.group, boxes.seal(b => b.piece >= 0 && wreck.isDrawn(b.piece)));
+  boxes.onMove = (b, open, dig) => props.search(b.prop, open, dig);
+  boxes.onSwap = b => { for (const c of chunks) if ((c.space === b.space || c.space === null) && c.box.containsPoint(ball.center.set(b.x, b.y + 0.3, b.z))) if (b.state) { if (!untrimmed.includes(c)) untrimmed.push(c); } else if (shutting) shutting.add(c); else trim(c, true); };
   yield;
   const chunks = solid.chunks(TILE).map(c => { const m = mesh(c.space === null ? 'cloth' : c.space < 0 ? `garden${c.twoSided ? ' leaves' : ''}` : `room ${c.space}`, c.geometry, c.twoSided ? mats.leafy : mats.surface); return { ...c, mesh: m, all: c.geometry.index.array.slice(), alive: Infinity, near: true }; });
   if (high) {                                      // one mesh throws the shadows of all of it, seen or not
@@ -133,12 +137,14 @@ function* build(level, quality) {
       k.mesh.visible = on; if (!on || k.space === null || k.space < 0) continue;
       const far = out && k.box.distanceToPoint(c) > FAR[k.box.min.y > c.y ? 1 : 0] + (k.near ? BACK : 0); if (far === k.near) { k.near = !far; range(k); } if (far) bare[k.space] = 1;
     }
-    frustum.setFromProjectionMatrix(matrix); props.cull(s => rooms.visible(s) && !bare[s], near); doors.cull(visible, near, eyeAt, focus); sky.cull?.(camera);
+    frustum.setFromProjectionMatrix(matrix); props.cull(s => rooms.visible(s) && !bare[s], near); boxes.cull(s => rooms.visible(s) && !bare[s], near); doors.cull(visible, near, eyeAt, focus); sky.cull?.(camera);
   }
   const frustum = new THREE.Frustum(), ball = new THREE.Sphere(), near = (x, y, z, r) => { ball.center.set(x, y, z); ball.radius = r; return frustum.intersectsSphere(ball); };
   const eyeAt = new THREE.Vector3(), visible = space => !looked || rooms.visible(space), range = k => k.geometry.setDrawRange(0, k.near ? k.alive : Math.min(k.shell, k.alive));
 
   // ---- what breaks ----
+  let shutting = null;                             // chunks of the static house that get furniture back: each one only once, however much of it shuts
+  const together = fn => { shutting = new Set(); fn(); const all = shutting; shutting = null; for (const c of all) trim(c, true); };
   let ruin = new Ruin(level), started = false, relight = 0, untrimmed = [], odd = false;
   const paintOf = (p, cell) => {
     if (p.kind === 'slab') { const c = cell ?? p.cells[0], up = c + p.storey * A, [layer, color] = p.storey < K && level.floor[up] !== undefined ? survey.floorPaint(FLOOR_PAINT[level.floor[up]] ? level.floor[up] : FLOOR.GRAVEL, level.roomId[up]) : FLOOR_PAINT[FLOOR.GRAVEL]; 
@@ -153,7 +159,7 @@ function* build(level, quality) {
   yield;
   wreck.onSwap = (_space, ids) => {                // its picture of these is there: the static one goes in the same frame
     const changed = tags.update(ids, ruin, wreck.isDrawn);
-    for (const id of ids) { const p = pieces[id]; if (p?.kind === 'prop') props.setBroken(p.prop, wreck.isDrawn(id)); if (p?.kind === 'door') doors.setBroken(p.door, wreck.isDrawn(id)); }
+    for (const id of ids) { const p = pieces[id]; if (p?.kind === 'prop') { props.setBroken(p.prop, wreck.isDrawn(id)); boxes.broken(p.prop); } if (p?.kind === 'door') doors.setBroken(p.door, wreck.isDrawn(id)); }
     if (changed.length) relight = Math.max(relight, 0.01);
   };
   const boards = createBoards(level, mats.moving, { ruin, wreck, high });
@@ -163,14 +169,14 @@ function* build(level, quality) {
   const burning = () => { const lit = new Set(lamps.filter(l => l.kind === 'pendant' && !tags.isOut(l.tag)).map(l => l.space)), out = []; for (const l of lamps) if (!tags.isOut(l.tag)) out.push(l); else if (l.kind === 'pendant' && !lit.has(l.space)) { lit.add(l.space); out.push({ ...l, power: l.power * 0.38 }); } return out; };
   const rebake = now => { lightGrid.rebake(burning(), holes, now, dark.size ? [...dark] : null); dark.clear(); };
   /** Broken pieces are collapsed by the vertex shader at once; later this also takes their triangles out of the index buffer. */
-  function trim(c) {
+  function trim(c, always = false) {
     const { index } = c.geometry, own = c.geometry.attributes.aTag.data.array, out = index.array;
     let n = 0, shell = 0;
     for (let t = 0; t < c.all.length; t += 3) {
       if (tags.isOut(own[c.all[t] * STRIDE + STRIDE - 1] % TAGS)) continue;
       out[n++] = c.all[t]; out[n++] = c.all[t + 1]; out[n++] = c.all[t + 2]; if (t < c.full) shell = n;
     }
-    if (n === c.alive) return; c.alive = n; c.shell = shell; range(c); index.needsUpdate = true;
+    if (n === c.alive && !always) return; c.alive = n; c.shell = shell; range(c); index.needsUpdate = true;
   }
   for (const c of chunks) c.full = c.shell;
   function setRuin(next, change) {
@@ -179,7 +185,7 @@ function* build(level, quality) {
     if (fresh) for (const id of [...rooms.keyed.keys()]) rooms.set(id, null);
     for (const id of change.touched) { if (ruin.ver[id] || !fresh) house.pierce(id, ruin); const p = pieces[id]; dark.add(Math.min(K - 1, p.storey)); if (p.kind === 'slab' && p.storey) dark.add(p.storey - 1); }
     wreck.change(ruin, fresh ? { ...change, fresh: true } : change); boards.settle(ruin, fresh);
-    if (fresh) { wreck.flush(null); wreck.update(0, {}); chunks.forEach(trim); untrimmed = []; dark.clear(); relight = 0; if (ruin.log.length || lightGrid.changed) rebake(true); lightGrid.changed = ruin.log.length > 0; } else { relight = 0.5; lightGrid.changed = true; }
+    if (fresh) { wreck.flush(null); wreck.update(0, {}); for (const c of chunks) trim(c); untrimmed = []; dark.clear(); relight = 0; if (ruin.log.length || lightGrid.changed) rebake(true); lightGrid.changed = ruin.log.length > 0; } else { relight = 0.5; lightGrid.changed = true; }
   }
 
   // ---- shaders and buffers before they are needed ----
@@ -226,11 +232,11 @@ function* build(level, quality) {
     /**
      * Works out which rooms can be seen, then animates; the camera must be where the picture will be taken from. dt in seconds. doors = open or not by
      * door id. focus = the player, his room is always drawn. building = [[opening index, share of its planks that is up, 0..1], ...] while someone
-     * nails (0 to 1) or pries (1 to 0).
+     * nails (0 to 1) or pries (1 to 0). searching = [[index of a box, 0..1], ...] while somebody digs in it.
      */
-    update(dt, _t, { doors: opened = [], camera, focus, building } = {}) {
+    update(dt, _t, { doors: opened = [], camera, focus, building, searching } = {}) {
       time.value += dt;
-      doors.update(dt, opened, boards.holds);
+      doors.update(dt, opened, boards.holds); together(() => { boxes.searching(searching); boxes.update(dt); });
       if (camera) look(camera, focus);
       const cam = camera ? eyeAt : null;
       wreck.update(dt, { eye: cam ?? undefined, visible });
@@ -247,6 +253,12 @@ function* build(level, quality) {
     setRuin,
     /** boards = hits left per opening (shared/breakables.js getOpenings), origin = { x, y, z } of the blow, or null when planks are pulled off by hand. Call it after setRuin when both change. */
     setBoards(next, origin = null) { if (next) boards.set(next, origin); },
+    /** list = Snapshot.opened, one boolean per box of shared/arms.js getBoxes(). animate = false: that is how it is (joining, a new round). Call it whenever the list may have changed. */
+    setOpened(list, animate = true) { together(() => { for (const b of boxes.boxes) boxes.set(b.index, !!list?.[b.index], animate); }); },
+    /** This piece of furniture has just been smashed: nothing hangs out of it any more. setRuin says so by itself a moment later. */
+    boxBroken: boxes.broken,
+    /** Where fx.found() should show what was in box i: { x, y, z, yaw }. */
+    boxMouth: boxes.mouth, boxes,
     /** Can someone at this place be seen from where the camera was at the last update()? Rooms and doors only: what stands in a room does not count. */
     sees(x, y, z) {
       if (!looked) return true; const s = spaceAt(level, x, y, z); if (s === null) return spacesAt({ x, y, z }).size === 0 || [...spacesAt({ x, y, z })].some(visible);
@@ -284,7 +296,7 @@ function* build(level, quality) {
       group.removeFromParent();
       extras?.cast.forEach(c => c.dispose());
       for (const o of owned) o.dispose();
-      props.dispose(); doors.dispose(); boards.dispose(); wreck.dispose(); tags.dispose(); sky.dispose(); lights.dispose(); mats.dispose(); lightGrid.dispose();
+      props.dispose(); boxes.dispose(); doors.dispose(); boards.dispose(); wreck.dispose(); tags.dispose(); sky.dispose(); lights.dispose(); mats.dispose(); lightGrid.dispose();
     },
   };
 }

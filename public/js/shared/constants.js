@@ -25,17 +25,16 @@ export const WATER_SLOW = 0.55, SWING_SLOW = 0.6, FINAL_SPEEDUP = 1.12;
 export const SWING = { windupMs: 220, activeMs: 120, cooldownMs: 950, whiffExtraMs: 350, range: 1.75, arcDeg: 105, vertical: 2.7, maxRewindMs: 350 };
 export const SPOT = { reach: 1.7, stuffyMs: 40000, coughEveryMs: 9000, rustleMinMs: 8000, rustleMaxMs: 14000, reenterMs: 1500 };
 export const DOOR = { reach: 1.8, toggleCooldownMs: 350 };
-export const CALL = { cooldownMs: 28000, beatMs: 520, beats: 3, radius: 16, answerFromMs: 0, answerWindowMs: 1300, revealMs: 4500 };
+export const CALL = { cooldownMs: 28000, beatMs: 520, beats: 3, radius: 16, answerFromMs: 0, answerWindowMs: 1300, revealMs: 4500, sight: 1 };       // sight = radians to either side: whom he looks at is not asked
 export const TAUNT = { cooldownMs: 9000, points: 15, radius: 14 };
-export const DECOY = { perRound: 1, fuseMs: 3000, ringMs: 9000 };
 export const NOISE = { sprintEveryMs: 420, sprintRadius: 11, landRadius: 9, crashRadius: 15, doorRadius: 12 };
 export const FINAL = { lastMs: 30000, pingEveryMs: 10000 };     // "Sahur is near": seeker speeds up, hiders get pinged
 
-export const SCORE = { survivePerSec: 1, surviveBonus: 100, catch: 60, allCaught: 100 };
+export const SCORE = { survivePerSec: 1, surviveBonus: 50, timberBonus: 100, catch: 60, allCaught: 100, wood: 1, trap: 20, fall: 50, fallShare: 25, smashTrap: 10, returnRocket: 15 };
 
 export const PHASE = { LOBBY: 'lobby', HIDING: 'hiding', SEEKING: 'seeking', RESULTS: 'results' };
 export const RESULTS_MS = 12000;
-export const DEFAULT_SETTINGS = { hideSec: 25, seekSec: 180, rounds: 0, bots: 3, seekerMode: 'rotate' };
+export const DEFAULT_SETTINGS = { hideSec: 25, seekSec: 225, rounds: 0, bots: 3, seekerMode: 'rotate' };
 export const SETTING_LIMITS = { hideSec: [10, 60], seekSec: [60, 420], rounds: [0, 10], bots: [0, 9] };  // rounds 0 = everyone seeks once
 export const SEEKER_MODES = ['rotate', 'bot'];
 

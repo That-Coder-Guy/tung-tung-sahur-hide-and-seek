@@ -11,7 +11,7 @@ export const WALL_ROWS = 16, U = CELL / 3, V = WALL_H / WALL_ROWS;           // 
 export const F = CELL / 2;                                                    // floor unit
 export const SILL_ROW = 5, TOP_ROW = 13;                                      // openings start and end on unit rows: sill 0.84 m, door and window head 2.19 m
 // KEPT impacts at the end of the log are for doors, windows and furniture: no hiding place may ever become unbreakable.
-export const FULL = 100, CODES = 1 << 18, REACH_STEP = 0.25, MAX_LOG = 400, KEPT = 60, MAX_BOXES = 12;
+export const FULL = 100, CODES = 1 << 18, REACH_STEP = 0.25, MAX_LOG = 300, KEPT = 60, MAX_BOXES = 12;
 const TILE = 4, BUSHES = 4;             // cells per floor piece, longest run of hedge that goes at once
 const QU = 100, QV = 150, QF = 200, QS = 250;     // mm: grid of hit points on walls (along, up), floors, and of slam centres
 const U_MM = 1000 / 6, V_MM = 2700 / 16, F_MM = 250;
@@ -128,7 +128,8 @@ export function hitCode(piece, x, y, z, fx, fy, fz) {
   const dx = piece.x - fx, dz = piece.z - fz;                      // octant of the direction of the blow
   return piece.code0 + (dx > 0 ? 1 : 0) + (dz > 0 ? 2 : 0) + (Math.abs(dx) > Math.abs(dz) ? 4 : 0);
 }
-export const slamCode = (pieces, x, z, storey, reach = 0) => pieces.slamBase + Math.min(159, Math.floor(mm(x) / QS)) + 160 * Math.min(159, Math.floor(mm(z) / QS)) + 25600 * storey + CODES * Math.floor(reach / REACH_STEP);
+const slamCell = v => Math.max(0, Math.min(159, Math.floor(mm(v) / QS)));
+export const slamCode = (pieces, x, z, storey, reach = 0) => pieces.slamBase + slamCell(x) + 160 * slamCell(z) + 25600 * storey + CODES * Math.floor(reach / REACH_STEP);
 /** Inverse, in mm: { slam, x, z, storey, reach (steps) } or { piece, side, u, v } or { piece, dir }. */
 export function decodeImpact(pieces, n) {
   const code = n % CODES;
@@ -194,7 +195,8 @@ export class Ruin {
     const d = this.dead[p.id], way = 0x1ffe; for (let c = 0; c + 5 <= p.cols; c++) if (Math.abs((c + 2.5) * U_MM - best.u) < 500) { let all = way; for (let i = 0; i < 5; i++) all &= d[c + i]; if (all === way) return code; }
     const u = best.u + Math.max(-150, Math.min(150, h.u - best.u)); return code + Math.max(0, Math.min(p.nu - 1, Math.floor(u / QU))) - Math.floor(h.u / QU);
   }
-  slamTo(code, reach) { const k = this.log.findIndex(n => n % CODES === code % CODES && n % CODES >= this.pieces.slamBase), log = this.log.slice(), n = code % CODES + CODES * Math.floor(reach / REACH_STEP); if (k < 0) log.push(n); else log[k] = Math.max(n, log[k]); return this.sync(log); }
+  /** The wave of a slam has come `reach` metres far, or a blast reaches that far at once. A new place needs room in the log: `room` = entries it may hold. */
+  slamTo(code, reach, room = MAX_LOG) { const k = this.log.findIndex(n => n % CODES === code % CODES && n % CODES >= this.pieces.slamBase), log = this.log.slice(), n = code % CODES + CODES * Math.floor(reach / REACH_STEP); if (k >= 0) log[k] = Math.max(n, log[k]); else if (log.length < room) log.push(n); return this.sync(log); }
 
   apply(n, was, c) {
     const h = decodeImpact(this.pieces, n);

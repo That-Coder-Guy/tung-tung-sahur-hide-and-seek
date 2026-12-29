@@ -6,6 +6,7 @@
 //   body      parts that lean and squash with the torso;  head: { pivot, parts }  parts that turn with the head
 //   limbs     [upper arm, forearm, thigh, shin]: parts of a limb of length 1 along +Y from joint to joint and radius 1
 //   eyes      { at: [x, y, z], r: [x, y, z], yaw, iris, lid, open }       in the pose of the head
+//   cap       parts of the cap that sit on the head (it can fly off), bedHead = the hair one sees then;  stern: the brows of a kid with a weapon, instead of those in x
 //   mouth     { at, w, h, pitch, tilt, parts }
 //   x         four movable things: { on: 'body' | 'head' | 'hand' (the left one) | number of an earlier one that carries it, pivot, parts }.
 //             Always: 0 the tail of the cap, 1 its tip with the pompom, 2 the brows. 3 = skirt, cuddly toy or dinosaur tail
@@ -104,11 +105,19 @@ const brows = (k, head, color, w = 1) => ({ on: 'head', pivot: [0, 0.962, -0.2],
   g: k.sweep([[0.31, 0.22], [0.335, 0.45], [0.26, 0.68]].map(([t, a]) => spot(head, t, FRONT + side * a, 0.022)), t => 0.0135 * w * (0.45 + 0.55 * sin(PI * min(1, t + 0.18))), { steps: 4, sides: 4, up: [0, 0, 1], flat: 0.8 }), color, gloss: 0.1,
 })) });
 
+/** The other pair: down towards the nose, for a kid with a weapon. */
+const sternBrows = (k, head, color, w = 1) => pair(side => ({
+  g: k.sweep([[0.2, 0.15], [0.3, 0.42], [0.42, 0.7]].map(([t, a]) => spot(head, t, FRONT + side * a, 0.024)), t => 0.0165 * w * (0.62 + 0.38 * sin(PI * min(1, t + 0.1))), { steps: 2, sides: 3, up: [0, 0, 1], flat: 0.8 }), color, gloss: 0.1,
+}));
+
 // ---- hair: whatever peeps out under a cap ------------------------------------------------------------------------------
 
 const zig = (k, n, depth) => depth * abs(2 * ((k * n) % 1) - 1);
 /** The back of the head from ear to ear, thin where the cap sits; low(k) = where it ends (angle on the head). */
 const mane = (k, head, color, low, thick = 0.022, wide = 1.15, cols = 15, rows = 3) => ({ g: k.pelt(head, [BACK - PI * 0.5 * wide, BACK + PI * 0.5 * wide], low, q => 0.58 - 0.36 * sin(PI * q) ** 0.7, (q, h) => 0.003 + thick * min(1, 6 * min(q, 1 - q) + 0.1, h * 3 + 0.4, 4 - 3.8 * h), cols, rows), color, gloss: 0.18 });
+/** What the cap hides until a blast takes it off him: flat hair with a tuft that stands up. */
+const bedHead = (k, color) => [{ g: new k.THREE.SphereGeometry(1, 7, 2, 0, TAU, 0, PI * 0.56), scale: [0.236, 0.09, 0.226], at: [0, 1.0, 0.012], color, gloss: 0.18 },
+  ...[[-0.05, 0.4, 0.02], [0.02, -0.15, -0.03], [0.07, -0.5, 0.04]].map(([x, lean, z]) => ({ g: new k.THREE.ConeGeometry(0.03, 0.13, 3, 1, true), at: [x - lean * 0.06, 1.12, z], rot: [0.25, 0, lean], color, gloss: 0.18 }))];
 /** Hair over the forehead between the angles -w and w around the front, with n points. */
 const fringe = (k, head, color, w, low, thick = 0.016, cols = 18) => ({ g: k.pelt(head, [FRONT - w, FRONT + w], low, () => 0.8, (q, h) => 0.003 + thick * sin(PI * min(1, h * 0.7 + 0.12)), cols, 3), color, gloss: 0.18 });
 const lock = (k, color, pts, r, flat = 0.6, steps = 6) => ({ g: k.sweep(pts, r, { steps, sides: 5, flat, up: [0, 0, 1] }), color, gloss: 0.18 });
@@ -130,7 +139,7 @@ function nightcap(k, { main, cuff, hang, long = 1, prints }) {
   const tip = k.cloth([step(q, -0.012, 0.045, 0.035), step(q, 0.002, 0.01, 0.059), ...[0.25, 0.5, 0.75].map(k => step(q, 0.002 + 0.043 * k, 0.01 - (0.2 * long + 0.01) * k, 0.059 - 0.036 * k)), end], { sides: 12, sub: 1 });
   return {
     crown: [
-      { g: crown.g, color: main }, k.print(crown, scatter(prints, [[1.0, 6, 0.053, 1 / 12]], 0.4, hang * BACK + BACK).concat(scatter(prints, [[2.1, 5, 0.045, 0]], 1, hang * BACK + BACK))),
+      { g: crown.g, color: main }, { g: new k.THREE.CircleGeometry(0.238, 7), at: [CUFF[0], CUFF[1] - 0.02, CUFF[2]], rot: [BACK, 0, 0], color: shade(k, main, 0.35) }, k.print(crown, scatter(prints, [[1.0, 6, 0.053, 1 / 12]], 0.4, hang * BACK + BACK).concat(scatter(prints, [[2.1, 5, 0.045, 0]], 1, hang * BACK + BACK))),
       { g: k.cloth([up(-0.036, 0.252, 0.246), up(-0.03, 0.264, 0.258), up(0.034, 0.26, 0.252), up(0.04, 0.228, 0.22)], { sides: 20, sub: 1 }).g, color: cuff },
     ],
     tails: [
@@ -255,7 +264,7 @@ function kid(k, look) {
   const head = headOf(k), { skin, hairColor, cap, main, cuff, prints } = look, hat = nightcap(k, { main, cuff, prints, ...cap }), worn = look.wear(k, look);
   return {
     hip: 0.3, shoulder: [0.136, 0.588], arm: ARM, limb: worn.limb ?? PYJAMAS, limbs: worn.limbs, main, duck: 0.055, stride: worn.stride ?? 1, hang: cap.hang, jokes: habits(...look.habits), body: worn.body,
-    head: { pivot: NECK, parts: [...face(k, head, look), ...look.hair(k, head, hairColor), ...hat.crown] },
+    head: { pivot: NECK, parts: [...face(k, head, look), ...look.hair(k, head, hairColor)] }, bedHead: bedHead(k, hairColor), cap: hat.crown, stern: sternBrows(k, head, look.browColor ?? hairColor, look.brow),
     eyes: { ...EYE, iris: look.iris, lid: blend(k, shade(k, skin, 0.86), '#c8505a', 0.14), open: look.open ?? 0.86 },
     mouth: { at: [0, 0.803, -0.2065], w: 0.066, h: 0.05, pitch: -0.5, ...look.mouth, parts: k.mouth(0.2, { gap: look.gap }) },
     x: [...hat.tails, brows(k, head, look.browColor ?? hairColor, look.brow), worn.thing ?? { on: 'body', pivot: [0, 0, 0], parts: [] }],

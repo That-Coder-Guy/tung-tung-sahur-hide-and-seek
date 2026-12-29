@@ -13,6 +13,21 @@ export function getOpenings(level) {
 }
 export const breakDistance = (b, x, z) => Math.hypot(x - clamp(x, b.box.x0, b.box.x1), z - clamp(z, b.box.z0, b.box.z1));
 
+const glass = new WeakMap();
+const windowsOf = level => glass.get(level) ?? glass.set(level, getPieces(level).filter(b => b.kind === 'window')).get(level);
+/** Does the segment cross the box? */
+function crosses(b, o, d, len) {
+  let t0 = 0, t1 = len;
+  for (const [p, v, lo, hi] of [[o.x, d[0], b.x0, b.x1], [o.y, d[1], b.y0, b.y1], [o.z, d[2], b.z0, b.z1]]) {
+    if (Math.abs(v) < 1e-9) { if (p < lo || p > hi) return false; continue; }
+    const a = (lo - p) / v, c = (hi - p) / v;
+    t0 = Math.max(t0, Math.min(a, c)); t1 = Math.min(t1, Math.max(a, c));
+  }
+  return t0 <= t1;
+}
+/** Ids of the whole windows on the way from `o` in direction `d` (three numbers, length 1), `len` metres far. raycast() goes through them. */
+export const panesBetween = (world, o, d, len) => windowsOf(world.level).filter(b => !world.ruin.isGone(b.id) && crosses(b.box, o, d, len)).map(b => b.id);
+
 /** Is there enough frame left around an opening to nail boards to? At least half of the wall units left and right of it. */
 export function holdsBoards(o, ruin) {
   const q = ruin.pieces[o.piece], wall = ruin.pieces[q.host], dead = ruin.dead[q.host];

@@ -96,6 +96,8 @@ function installDrawSwitch() {
 function installPilot() {
   const pilot = window.pilot = { mode: 'idle', goal: null, walked: 0, hosting: '' };
   const near = p => Math.hypot(p.x - last.x, p.z - last.z) + 3 * Math.abs(p.y - last.y);          // another floor is far away
+  let tappedAt = -1e9;
+  const tapE = () => { const { input } = window.__tung, now = performance.now(); if (now < tappedAt + 500) return; tappedAt = now; input.hold('interact', true); input.press('interact'); setTimeout(() => input.hold('interact', false), 90); };
   let nav, planks, path = null, plannedAt = 0, last = null, still = 0;
   setInterval(async () => {
     const { input, game: g, session } = window.__tung ?? {};
@@ -103,7 +105,7 @@ function installPilot() {
     if (pilot.mode === 'hands') return;                                               // the test plays
     if (!!session?.isHost !== pilot.hosting.endsWith('+')) pilot.hosting += ` ${(performance.now() / 1000).toFixed(1)}s/${session?.snapshot?.term ?? 0}${session?.isHost ? '+' : '-'}`;
     nav ??= await import(new URL('js/shared/nav.js', document.baseURI).href);
-    planks ??= await import(new URL('js/ui/boarding.js', document.baseURI).href);
+    planks ??= await import(new URL('js/ui/target.js', document.baseURI).href);
     const me = g?.me, a = g?.actor, S = session?.snapshot;
     if (!me || !a || !S || !g.alive || g.busy || !input.enabled || pilot.mode === 'idle') { input.setMove(0, 0); input.hold('sprint', false); return; }
     const moved = last ? Math.hypot(a.x - last.x, a.z - last.z, a.y - last.y) : 0, now = performance.now();
@@ -125,7 +127,7 @@ function installPilot() {
       plannedAt = now;
     }
     if (me.role === 'seeker' && planks.boardsAhead(g.world, a, input.yaw) >= 0) input.press('primary');
-    if (g.target?.kind === 'door' && !g.world.doors[g.target.id]) input.press('interact');
+    if (g.target?.tap?.kind === 'door' && !g.world.doors[g.target.tap.id]) tapE();
     while (path?.length && Math.hypot(path[0].x - a.x, path[0].z - a.z) < 0.35 && Math.abs(path[0].y - a.y) < 1) path.shift();
     if (!path?.length) { input.setMove(0, 0); return; }
     input.yaw = Math.atan2(-(path[0].x - a.x), -(path[0].z - a.z));
@@ -159,7 +161,7 @@ async function runCrowd({ code, names }) {
       stepActor(world, a, { mx: 0, mz: goal ? 1 : 0, yaw, pitch: 0, sprint: true, jump: c.still > 10 || !!(goal?.vault || goal?.hop), crouch: false }, 0.05, moveMods(S, me, c.session.now()));
       c.still = Math.hypot(a.x - x, a.z - z) < 0.02 ? c.still + 1 : 0;
       if (c.still > 20) c.path = null;
-      if (Math.random() < 0.02) c.session.action(['taunt', 'decoy', 'slam', 'call'][Math.floor(Math.random() * 4)]);
+      if (Math.random() < 0.02) c.session.action(['taunt', 'use', 'slam', 'call'][Math.floor(Math.random() * 4)]);
       const door = world.level.doors.find(d => !world.doors[d.id] && Math.abs(d.y - a.y) < 1.6 && Math.hypot(d.x - a.x, d.z - a.z) < 1.5);
       if (door && Math.random() < 0.2) c.session.action('door', door.id);
       c.session.send({ ep: c.ep, x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: 0, crouch: false, sprint: a.sprinting, air: !a.grounded, moving: true });
@@ -218,7 +220,7 @@ const look = page => page.game.evaluate(() => {
     left: S.phaseEnd - S.t, results: S.results, seeker: S.seekerId, me: me && { role: me.role, status: me.status, x: me.x, y: me.y, z: me.z, score: me.score, ult: me.ult, spot: me.spot, ep: me.ep },
     players: S.players.map(p => ({ id: p.id, name: p.name, bot: p.bot, role: p.role, status: p.status, score: p.score, seeks: p.seeks, catches: p.catches, ult: p.ult, x: p.x, y: p.y, z: p.z })),
     log: S.log.join(), world: g.world?.ruin.log.join() ?? '', ruin: g.world?.ruin.checksum() ?? 0, damage: g.world?.ruin.pieces.map(p => (g.world.ruin.isGone(p.id) ? 2 : g.world.ruin.ver[p.id] ? 1 : 0)).join('') ?? '', doors: g.world?.doors.map(Number).join(''), snapDoors: S.doors.map(Number).join(''),
-    boards: S.boards.join(''), worldBoards: g.world?.boards ? Array.from(g.world.boards).join('') : '', building: S.players.filter(p => p.boardOp >= 0).map(p => [p.id, p.boardOp]), planks: me?.planks,
+    boards: S.boards.join(''), worldBoards: g.world?.boards ? Array.from(g.world.boards).join('') : '', building: S.players.filter(p => p.job === 2).map(p => [p.id, p.jobId]), planks: me?.planks,
     level: g.loadedSeed, walked: window.pilot.walked,
   };
 });

@@ -1,0 +1,56 @@
+<!doctype html><meta charset="utf-8"><title>The arsenal</title>
+<style>html,body{margin:0;height:100%;background:#000;font-family:system-ui}canvas{display:block;width:100%;height:100%}#bar{position:fixed;left:8px;top:8px;display:flex;flex-wrap:wrap;gap:4px;max-width:96vw}button{font:600 13px system-ui;padding:6px 9px;border:0;border-radius:6px;background:#fff;cursor:pointer}</style>
+<canvas id="c"></canvas><div id="bar"></div>
+<!-- Looks at every item, every pose of the kids with it and what it does to Tung Tung. Open /tests/e2e/arms-look.html?live (&q=low &seed=7) from any
+     static server at the root of the checkout, for example node tests/wreck/server.mjs 4102. window.T is for scripts that take pictures. -->
+<script type="module">
+import * as THREE from '../../public/vendor/three.module.min.js';
+import { generateLevel } from '../../public/js/shared/level.js';
+import { buildWorldAsync } from '../../public/js/render/world.js';
+import { setupRenderer, applyLightGrid } from '../../public/js/render/lighting.js';
+import { createFx } from '../../public/js/render/fx.js';
+import { createKid } from '../../public/js/render/kids.js';
+import { createSeeker, FALL_MS, LAST_FALL_MS, RISE_MS } from '../../public/js/render/characters.js';
+import { createArms } from '../../public/js/render/arms.js';
+import * as K from '../../public/js/render/kids.js';
+import { STOREY_H } from '../../public/js/shared/constants.js';
+
+const Q = new URLSearchParams(location.search), quality = Q.get('q') ?? 'high', seed = +(Q.get('seed') ?? 7), low = quality === 'low';
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias: !low, preserveDrawingBuffer: true }), scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(66, innerWidth / innerHeight, 0.05, 200);
+const resize = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }; resize(); addEventListener('resize', resize);
+setupRenderer(THREE, renderer, scene, quality);
+const level = generateLevel(seed), world = await buildWorldAsync(THREE, level, quality); scene.add(world.group);
+const fx = createFx(THREE, scene, { lightGrid: world.lightGrid, quality }), arms = createArms(THREE, scene, { simple: low, lightGrid: world.lightGrid, fx });
+// a plain stage in the light of the brightest room
+const room = level.rooms.map(r => { let n = 0, x = 0, z = 0; for (let i = 0; i < 6400; i++) if (level.roomId[i] === r.id) { n++; x += i % 80 + 0.5; z += ((i / 80) | 0) + 0.5; } return { r, n, x: x / n / 2, z: z / n / 2 }; }).filter(r => r.n > 30).sort((a, b) => b.n - a.n)[+(Q.get('room') ?? 0)];
+const stage = new THREE.Group(), cloth = new THREE.MeshStandardMaterial({ color: '#a9b4d8', roughness: 1 }); applyLightGrid(cloth, world.lightGrid);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(30, 40).rotateX(-Math.PI / 2), cloth); floor.receiveShadow = true; stage.add(floor); stage.visible = false; scene.add(stage);
+let t = 100000; const cast = [], tick = [];
+const T = window.T = {
+  THREE, K, level, world, scene, cast, camera, renderer, fx, arms, room, low, things: [], time: () => t,
+  studio(on) { stage.visible = on; world.group.visible = !on; world.moon && scene[on ? 'add' : 'remove'](world.moon); stage.position.set(room.x, 0.001, room.z); },
+  kid(id, color, pose) { const c = createKid(THREE, { lightGrid: world.lightGrid, quality, color, fx }); scene.add(c.group); const o = { id, char: c, pose: { yaw: 0, pitch: 0, speed: 0, y: 0, ...pose } }; cast.push(o); return o; },
+  sahur(pose) { const c = createSeeker(THREE, { lightGrid: world.lightGrid, quality, floors: fx.floors, fx }); scene.add(c.group); const o = { id: 'tung', char: c, pose: { yaw: 0, pitch: 0, speed: 0, y: 0, ...pose } }; cast.push(o); return o; },
+  clear() { for (const o of cast.splice(0)) { scene.remove(o.char.group); o.char.dispose(); arms.drop(o.id); } tick.length = 0; T.things = []; arms.ring(null); },
+  each(fn) { tick.push(fn); },
+  step(n = 1, dt = 1 / 30) { for (let i = 0; i < n; i++) { t += dt * 1000; for (const fn of tick) fn(dt, t); for (const o of cast) { o.char.update(dt, o.pose); if (o.char.item !== undefined) arms.carry(o.id, o.char); } arms.things(T.things, t); arms.update(dt, t, camera); fx.update(dt, t, camera); world.update(dt, t, { doors: T.doors ?? [], camera, focus: null }); } },
+  look(x, y, z, tx, ty, tz, fov = 40) { camera.position.set(x, y, z); camera.fov = fov; camera.updateProjectionMatrix(); camera.lookAt(tx, ty, tz); camera.updateMatrixWorld(); },
+  /** As over the shoulder of a kid at o. */
+  follow(p, pitch = -0.08, upright = false) { const c = Math.cos(p.yaw), s = Math.sin(p.yaw), side = upright ? 0.31 : 0.42, back = (upright ? 1.6 : 1.35), cp = Math.cos(pitch); camera.position.set(p.x + c * side + s * back * cp, p.y + 1.25 - Math.sin(pitch) * back, p.z - s * side + c * back * cp); camera.fov = upright ? 74 : 66; camera.updateProjectionMatrix(); camera.rotation.set(pitch, p.yaw, 0, 'YXZ'); camera.updateMatrixWorld(); },
+  render() { renderer.info.reset(); renderer.render(scene, camera); const i = renderer.info.render; return { calls: i.calls, tris: i.triangles, arms: arms.stats }; },
+};
+T.studio(true); T.step(2); T.render(); T.done = true;
+if (Q.has('live')) {                                                  // look around by hand: drag to turn, wheel to come closer
+  const { x, z } = room, bar = document.getElementById('bar'), kid = T.kid('k', 1, { x: x - 0.9, z, held: 1 }), tung = T.sahur({ x: x + 1.1, z }); let item = 1, wear = 0, turn = 0.4, up = 0.2, far = 4.5, last = 0;
+  const button = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; bar.append(b); };
+  const play = (o, key, ms, more = {}, after = -1) => { const from = t; Object.assign(o.pose, more); T.each((_, now) => { const k = (now - from) / ms; if (k < 1.05) o.pose[key] = k < 1 ? k : after; }); };
+  ['Glock', 'Shotgun', 'Bazooka', 'Flash', 'Claymore', 'Bear trap', 'Bricks', 'Clock'].forEach((name, i) => button(name, () => { kid.pose.held = item = i + 1; }));
+  button('use it', () => { if (item < 4) fx.muzzle(kid.char.muzzle(new THREE.Vector3()), 0, 0, item); play(kid, 'kick', K.KICK_MS[item], { shot: item }); T.things = item > 4 ? [{ id: Math.ceil(t) % 250 + 1, item, mode: 1, x: x - 0.9, y: 0, z: z - 0.8, yaw: 0, pitch: 0, by: 'k', n: 1, at: t + 1000 }] : []; });
+  button('search', () => play(kid, 'search', 1200)); button('blown over', () => play(kid, 'tumble', 1000)); button('found', () => fx.found({ x: x - 0.9, y: 0.6, z: z - 0.6 }, 1 + Math.floor(Math.random() * 9), Math.floor(Math.random() * 8)));
+  button('hit him', () => { fx.chips({ x: x + 1.1, y: 1.2, z: z - 0.25 }, { x: 0, z: 1 }, 2); tung.char.hit(Math.PI, 2); tung.char.wear(wear = Math.min(1, wear + 0.08)); });
+  for (const key of ['trap', 'hold', 'hop', 'blind', 'limp']) button(key, () => { tung.pose[key] = !tung.pose[key]; });
+  button('launch', () => play(tung, 'jolt', 700, { launched: true })); button('fall', () => { play(tung, 'fall', FALL_MS, { last: false, rise: 0 }, 1); setTimeout(() => play(tung, 'rise', RISE_MS, {}, 0), 3000); setTimeout(() => { tung.pose.fall = 0; }, 3000 + RISE_MS); }); button('last fall', () => play(tung, 'fall', LAST_FALL_MS, { last: true, rise: 0 }, 1)); button('up', () => { tung.pose.fall = 0; });
+  addEventListener('pointermove', e => { if (e.buttons) { turn -= e.movementX * 0.008; up = Math.min(1.4, Math.max(0.02, up + e.movementY * 0.006)); } }); addEventListener('wheel', e => { far = Math.min(12, Math.max(1.2, far * (1 + e.deltaY * 0.001))); });
+  const frame = now => { T.look(x + Math.sin(turn) * Math.cos(up) * far, 0.8 + Math.sin(up) * far, z - Math.cos(turn) * Math.cos(up) * far, x, 0.8, z, 45); T.step(1, Math.min(0.05, (now - last) / 1000)); last = now; T.render(); requestAnimationFrame(frame); }; requestAnimationFrame(frame);
+}
+</script>

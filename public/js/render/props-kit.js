@@ -107,3 +107,49 @@ export function tableLamp(g, glow, halo, x, y, z, foot, s = 1) {
   glow.paint([1.0, 0.72, 0.42]); glow.thin(() => glow.lathe(x, y + 0.25 * s, z, [[0.135 * s, 0], [0.085 * s, 0.19 * s]], 12, { capEnd: true }));
   halo?.(x, y + 0.34 * s, z, 0.8 * s, [0.2, 0.13, 0.065]);
 }
+
+// ---- what is seen once somebody has searched a thing, see open-boxes.js ---------------------------------------------------------------
+/** Inside of a cupboard, open towards -Z: five faces. (x, y) = middle of its lower edge, z = the front, d = how deep. Dark at the back. */
+export function hollow(g, x, y, z, w, h, d, color, layer = L.FLAT, lit = 1) {
+  const a = x - w / 2, b = x + w / 2, c = y + h, e = z + d, k = v => DEEP(color, v * lit);
+  g.paint(k(0.3), layer); g.quad([b, y, e], [a, y, e], [a, c, e], [b, c, e]); g.paint(k(0.42), layer); g.quad([a, y, e], [a, y, z], [a, c, z], [a, c, e]); g.quad([b, y, z], [b, y, e], [b, c, e], [b, c, z]);
+  g.paint(k(0.55), layer); g.quad([a, y, z], [a, y, e], [b, y, e], [b, y, z]); g.paint(k(0.25), layer); g.quad([b, c, z], [b, c, e], [a, c, e], [a, c, z]);
+}
+/** The hole a drawer came out of. */
+export const hole = (g, x, y, z, w, h) => { g.paint('#15100d'); g.quad([x + w / 2, y, z], [x - w / 2, y, z], [x - w / 2, y + h, z], [x + w / 2, y + h, z]); };
+/** The same from above: what one sees through an open lid. */
+export const well = (g, x, y, z, w, d, color = '#15100d') => { g.paint(color); g.quad([x - w / 2, y, z - d / 2], [x - w / 2, y, z + d / 2], [x + w / 2, y, z + d / 2], [x + w / 2, y, z - d / 2]); };
+/** Back of a door or a drawer front, facing +Z. */
+export const rear = (g, x, y, z, w, h, color, layer = L.FLAT) => { g.paint(DEEP(color, 0.8), layer); g.quad([x - w / 2, y, z], [x + w / 2, y, z], [x + w / 2, y + h, z], [x - w / 2, y + h, z]); };
+/** Box of a drawer behind its front: z = its front, d = how far it goes back. */
+export function tray(g, x, y, z, w, h, d, color = '#c9a878') {
+  g.paint(color, L.GRAIN); for (const s of [-1, 1]) g.box(x + s * (w / 2 - 0.008), y + 0.012, z + 0.02 + d / 2, 0.016, h * 0.78, d, 0, 'bfk');
+  g.paint(DEEP(color, 0.62), L.GRAIN); g.quad([x - w / 2, y + 0.02, z + 0.02], [x - w / 2, y + 0.02, z + d], [x + w / 2, y + 0.02, z + d], [x + w / 2, y + 0.02, z + 0.02]); rear(g, x, y, z + 0.021, w, h, color, L.GRAIN);
+}
+/** Something soft and crumpled that lies in a drawer or on a heap. */
+export function lump(g, x, y, z, w, h, d, color, ry = 0, layer = L.FABRIC) {
+  const n = g.simple ? 6 : 11, k = Math.sin(x * 37 + z * 53 + w * 91) * 3, rows = g.simple ? [-0.7, 0.25, 0.95, 1.57] : [-0.9, -0.25, 0.35, 0.85, 1.25, 1.57];
+  g.at(x, y, z, { ry }, () => { g.paint(color, layer); g.skin(rows.map((v, j) => Array.from({ length: n }, (_, i) => {
+    const a = i / n * Math.PI * 2, fold = 1 + 0.13 * Math.sin(a * 3 + j * 1.1 + k) + 0.09 * Math.sin(a * 2 - j * 1.7 + k * 2), r = Math.max(0.004, Math.cos(v)) * fold; return [Math.cos(a) * r * w / 2, Math.sin(v) * h / 2 * (j === rows.length - 1 ? 0.9 : 0.86 + 0.14 * fold), Math.sin(a) * r * d / 2];
+  })), {}); });
+}
+/** Cloth that hangs over an edge towards -Z: (x, y, z) = the edge, w = width, drop = how far down in front, back = how far it lies inside. */
+export function hang(g, x, y, z, w, drop, back, color, lean = 0, layer = L.FABRIC) {
+  const rows = [[-0.02, -back, 0.8], [0.022, -0.03, 0.9], [0.016, 0.028, 1], [-drop * 0.45, 0.042, 1.06], [-drop, 0.03, 0.92]], n = 4;
+  g.paint(color, layer); g.skin(rows.map(([v, u, k], j) => Array.from({ length: n + 1 }, (_, i) => { const t = i / n - 0.5; return [x + t * w * k + lean * -v, y + v + (j === 4 ? (i & 1 ? 0.03 : -0.02) : 0), z - u - (i & 1) * 0.012 * (j > 1 ? 1 : 0)]; })), { closed: false, flip: true });
+}
+const TEE = [[0, 0.22], [-0.12, 0.26], [-0.33, 0.13], [-0.27, 0.0], [-0.16, 0.08], [-0.17, -0.25], [0.17, -0.25], [0.16, 0.08], [0.27, 0.0], [0.33, 0.13], [0.12, 0.26]];          // both begin where all of it can be seen from
+const PANTS = [[0.0, 0.02], [0.09, -0.35], [0.23, -0.31], [0.15, 0.3], [-0.15, 0.3], [-0.21, -0.34], [-0.07, -0.36]];
+/** A shirt or trousers dropped on the floor, around the origin. */
+export function garment(g, color, { size = 1, pants = false, layer = L.FABRIC, r = 0.5 } = {}) {
+  const shape = pants ? PANTS : TEE, ring = (k, y, bump) => shape.map(([x, z], i) => [x * k * size + bump * Math.sin(i * 2.3 + r * 9) * 0.014, y + bump * 0.009 * Math.sin(i * 3.1 + r * 5), z * k * size + bump * Math.cos(i * 1.7 + r * 7) * 0.014]);
+  g.paint(DEEP(color, 0.8), layer); g.skin([ring(1.0, 0.024, 0.3), ring(0.84, 0.056, 1)], {}); g.paint(color, layer); g.cap(ring(0.84, 0.056, 1), false);
+}
+/** One sock. */
+export function sock(g, color, stripe = null) { g.paint(color, L.FABRIC); g.tube([[0, 0.045, 0.1], [0, 0.045, 0.0], [0.02, 0.043, -0.03], [0.09, 0.04, -0.045]], [0.032, 0.03, 0.034, 0.024], 5); if (stripe) { g.paint(stripe, L.FABRIC); g.tube([[0, 0.046, 0.11], [0, 0.046, 0.08]], [0.036, 0.036], 5); } }
+/** A sheet of paper that lies on the floor. */
+export const sheet = (g, color = PAPER, w = 0.21, d = 0.28) => { g.paint(color); g.quad([-w / 2, 0.026, -d / 2], [-w / 2, 0.034, d / 2], [w / 2, 0.026, d / 2], [w / 2, 0.04, -d / 2]); if (!g.simple) { g.paint('#a8b4c4'); for (let i = 0; i < 4; i++) g.quad([-w * 0.36, 0.036, -d * 0.3 + i * 0.05], [-w * 0.36, 0.037, -d * 0.3 + i * 0.05 + 0.012], [w * (0.36 - (i & 1) * 0.2), 0.041, -d * 0.3 + i * 0.05 + 0.012], [w * (0.36 - (i & 1) * 0.2), 0.041, -d * 0.3 + i * 0.05]); } };
+/** An open book, face up. */
+export function openBook(g, color, s = 1) { for (const k of [-1, 1]) g.at(0, 0.024, 0, { rz: k * 0.12 }, () => { g.paint(color); g.box(k * 0.09 * s, 0, 0, 0.18 * s, 0.012, 0.25 * s, 0, 'b'); g.paint(PAPER); g.box(k * 0.085 * s, 0.012, 0, 0.165 * s, 0.022, 0.23 * s, 0, 'b'); }); }
+/** Bottle or jar with a cap. */
+export const bottle = (g, x, y, z, r, h, color, cap = PAPER) => { g.paint(color); g.cyl(x, y, z, r, r * 0.9, h, 7); g.paint(cap); g.cyl(x, y + h, z, r * 0.45, r * 0.45, h * 0.18, 5); };

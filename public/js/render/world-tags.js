@@ -8,6 +8,7 @@ import { getPieces } from '../shared/fracture.js';
 
 export const TAGS = 4096;                         // aTag = tag + TAGS * storey
 export const BY_HEIGHT = TAGS * 15;               // as the storey: light it by where it is (rubble, wounds: one mesh over several floors)
+const ROCK_0 = 64, SWAY = 0.045;                  // 1..200 in the texture: the thing is there and leans over by (value - ROCK_0) / 60 * SWAY metres per metre of height
 const WIDTH = 64, N = GRID, A = N * N;
 
 export function createTags(level) {
@@ -26,7 +27,7 @@ export function createTags(level) {
   }
   const data = new Uint8Array(WIDTH * WIDTH), uniforms = { uDamage: { value: null } }, texture = new THREE.DataTexture(data, WIDTH, WIDTH, THREE.RedFormat);
   texture.needsUpdate = true; uniforms.uDamage.value = texture;
-  const byPiece = new Map();
+  const byPiece = new Map(), forced = new Set(), out = (tag, on) => { const v = on ? 254 : 0; if (data[tag] === v) return false; data[tag] = v; texture.needsUpdate = true; return true; };
   const self = {
     pieces, posts, at, over, prop, door, rail, uniforms,
     track(...geos) { builders.push(...geos); },
@@ -49,13 +50,18 @@ export function createTags(level) {
     /** A point of the wall at (x, y, z), taken to the middle of the wall. */
     wallPoint(x, y, z, k) { const i = Math.floor(x / CELL) + Math.floor(z / CELL) * N + k * A, id = pieces.at[i] ?? -1; return { piece: id, x, y: Math.min(k * STOREY_H + WALL_H - 0.01, k * STOREY_H + y), z }; },
     slabPoint: (x, z, k) => ({ piece: over[Math.floor(x / CELL) + Math.floor(z / CELL) * N + k * A] ?? -1, x, y: k * STOREY_H - 0.15, z }),
+    /** A tag for what is only there while a piece of furniture is shut, see open-boxes.js: gone with the piece, and whenever force() says so. */
+    shut(id) { const tag = NP + posts.length + groups.push(id >= 0 ? [{ piece: id }] : []); if (id >= 0) { let l = byPiece.get(id); if (!l) byPiece.set(id, l = []); l.push(tag); } return tag; },
+    force(tag, on) { if (!tag) return; if (on) forced.add(tag); else forced.delete(tag); const all = groups[tag - NP - posts.length - 1]; out(tag, on || all.some(o => data[o.piece + 1] > 200)); },
+    /** A piece of furniture sways on its feet, by = -1..1; 0 = it stands still again. */
+    rock(id, by) { if (id < 0 || data[id + 1] > 200) return; const v = by ? Math.round(ROCK_0 + 60 * by) : 0; if (data[id + 1] !== v) { data[id + 1] = v; texture.needsUpdate = true; } },
     isOut: tag => tag > 0 && data[tag] > 200,
     /** Pieces have changed, or their remains have been drawn: look again. drawn(id) = the static copy has to go. Returns the tags that changed. */
     update(ids, ruin, drawn) {
       const out = [], check = new Set();
       const set = (tag, on) => { const v = on ? 254 : 0; if (data[tag] !== v) { data[tag] = v; out.push(tag); } };
       for (const id of ids) { set(id + 1, drawn(id)); for (const t of byPiece.get(id) ?? []) check.add(t); }
-      for (const t of check) set(t, groups[t - NP - posts.length - 1].some(o => (o.x === undefined ? ruin.isGone(o.piece) : ruin.ver[o.piece] > 0 && !ruin.holdsAt(pieces[o.piece], o.x, o.y, o.z))));
+      for (const t of check) set(t, forced.has(t) || groups[t - NP - posts.length - 1].some(o => (o.x === undefined ? ruin.isGone(o.piece) : ruin.ver[o.piece] > 0 && !ruin.holdsAt(pieces[o.piece], o.x, o.y, o.z))));
       if (out.length) texture.needsUpdate = true;
       return out;
     },
@@ -71,11 +77,13 @@ export function createTags(level) {
   return self;
 }
 
-const HEAD = 'attribute float aTag;\nuniform sampler2D uDamage;\n';
+/** GLSL: vec3 rocked(vec3 p, float texel, float aTag), for a piece of furniture that is being searched. */
+export const ROCKED = `vec3 rocked(vec3 p, float r, float tag) { float up = p.y - floor((tag + 0.5) / ${TAGS}.0) * ${STOREY_H.toFixed(1)}, a = (r * 255.0 - ${ROCK_0}.0) * ${(SWAY / 60).toFixed(6)} * up; return p + vec3(a, abs(a) * 0.4, a * 0.7); }\n`;
+const HEAD = `attribute float aTag;\nuniform sampler2D uDamage;\n${ROCKED}`;
 const COLLAPSE = `
 {
   int dT = int(mod(aTag + 0.5, ${TAGS}.0));
-  if (dT > 0 && texelFetch(uDamage, ivec2(dT % ${WIDTH}, dT / ${WIDTH}), 0).r > 0.75) transformed = vec3(0.0, -60.0, 0.0);
+  if (dT > 0) { float dR = texelFetch(uDamage, ivec2(dT % ${WIDTH}, dT / ${WIDTH}), 0).r; if (dR > 0.75) transformed = vec3(0.0, -60.0, 0.0); else if (dR > 0.0) transformed = rocked(transformed, dR, aTag); }
 }
 #include <project_vertex>`;
 /** Make a built-in material respect the tags. Apply before applyLightGrid. */

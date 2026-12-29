@@ -6,6 +6,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { History } from '../public/js/ui/history.js';
+import { Hands } from '../public/js/ui/hands.js';
+import { Arsenal } from '../public/js/ui/arsenal.js';
 import { findStage, lineUp, beside } from '../public/js/ui/stage.js';
 import { pieces } from '../public/js/ui/captions.js';
 import { KIDS } from '../public/js/shared/kids-data.js';
@@ -22,10 +24,12 @@ import { getOpenings } from '../public/js/shared/breakables.js';
 import { BOARD, CALL, PHASE, SLAM, STOREY_H } from '../public/js/shared/constants.js';
 import { Sim } from '../public/js/shared/sim.js';
 import { FloorSign } from '../public/js/ui/floors.js';
-import { Boarding, boardProgress, boardsAhead, findOpening } from '../public/js/ui/boarding.js';
+import { boardsAhead, findOpening, findTarget } from '../public/js/ui/target.js';
+import { JOB, boxDistance, emptyBag, getBoxes } from '../public/js/shared/arms.js';
+import { fakeArms } from './helpers/fake-arms.mjs';
 
 globalThis.navigator ??= {};
-const { Game } = await import('../public/js/game.js');
+const { Game } = await import('../public/js/game.js'), { Fight } = await import('../public/js/ui/fight.js');
 
 const snap = (t, p) => ({ t, players: [{ id: 'a', ep: 1, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, moving: true, ...p }] });
 
@@ -247,9 +251,9 @@ test('boarding: every opening the client offers is accepted by the host, and not
     const target = findOpening(sim.world, openings, kid, 0, []);
     if (!target) continue;
     assert.equal(target.o.storey, o.storey, 'never one on another floor');
-    kid.boardOp = -1;
+    kid.job = 0;
     sim.act(kid, [0, 'board', target.o.index]);
-    assert.equal(kid.boardOp, target.blocked ? -1 : target.o.index, `${o.kind} ${o.index} from ${along}, ${off}`);
+    assert.equal(kid.job === JOB.BOARD ? kid.jobId : -1, target.blocked ? -1 : target.o.index, `${o.kind} ${o.index} from ${along}, ${off}`);
     target.blocked ? blocked++ : offered++; upstairs += o.storey > 0;
   }
   assert.ok(upstairs > 20, 'upstairs, too');
@@ -264,51 +268,6 @@ test('boarding: not where the wall around the hole is gone', () => {
   assert.ok(findOpening(world, [o], spot, 0, []));
   take(c1);
   assert.equal(findOpening(world, [o], spot, 0, []), null);
-});
-
-/** Plays the local side of nailing up against a host that hears and answers `lag` ms late. frame(t) -> { held, move }. */
-function nailing(frame, { lag = 120, ms = 4000, boards = 0, deaf = false } = {}) {
-  const host = { boards: [boards], boardOp: -1, boardAt: 0, planks: 3 }, mail = [], seen = [], sent = [], out = [];
-  let me = { ...host }, view = [...host.boards];
-  const work = new Boarding((...action) => { sent.push(action[0]); mail.push([t + lag, action]); });
-  let t = 1000;
-  for (; t < 1000 + ms; t += 16) {
-    while (mail[0]?.[0] <= t) {
-      const [type, op] = mail.shift()[1];
-      if (type === 'board' && !deaf && host.boardOp < 0) Object.assign(host, { boardOp: op, boardAt: t }); else if (type === 'boardStop') host.boardOp = -1;
-    }
-    if (host.boardOp === 0 && t - host.boardAt >= (host.boards[0] ? BOARD.pryMs : BOARD.buildMs)) { if (!host.boards[0]) host.planks--; host.boards = [host.boards[0] ? 0 : BOARD.hp]; host.boardOp = -1; }
-    seen.push([t + lag, { ...host, boards: [...host.boards] }]);
-    while (seen[0][0] <= t) { me = seen.shift()[1]; view = me.boards; }
-    const what = work.step({ t, me, boards: view, rest: 0.3, able: true, target: { o: { index: 0 }, pry: view[0] > 0, blocked: null }, held: false, move: 0, ...frame(t - 1000) });
-    if (what) out.push(what);
-  }
-  return { out, sent, host, work };
-}
-
-test('boarding: hold the key until it is done; the key must be pressed again for the next job', () => {
-  const { out, sent, host } = nailing(() => ({ held: true }));
-  assert.deepEqual(out, ['start', 'knock', 'knock', 'knock', 'done']);
-  assert.deepEqual(sent, ['board']);
-  assert.deepEqual([host.boards[0], host.planks], [BOARD.hp, 2]);
-  const again = nailing(t => ({ held: t < 2500 || t > 2700 }));
-  assert.deepEqual([again.sent, again.host.boards[0]], [['board', 'board'], 0], 'pressed again: pulled off');
-});
-
-test('boarding: letting go or walking stops it, a resting thumb or running up to the door does not', () => {
-  for (const frame of [t => ({ held: t < 900 }), t => ({ held: true, move: t > 900 ? 1 : 0 })]) {
-    const { sent, host } = nailing(frame);
-    assert.deepEqual([sent, host.boards[0], host.planks, host.boardOp], [['board', 'boardStop'], 0, 3, -1]);
-  }
-  for (const frame of [() => ({ held: true, move: 0.2 }), t => ({ held: true, move: t < 400 ? 1 : 0 }), () => ({ held: true, move: 1 })]) assert.equal(nailing(frame).host.boards[0], BOARD.hp);
-});
-
-test('boarding: pressed twice in a hurry it still finishes, and a refusal ends the pose', () => {
-  const twice = nailing(t => ({ held: t < 100 || t > 140 }));
-  assert.equal(twice.host.boards[0], BOARD.hp);
-  const refused = nailing(() => ({ held: true }), { deaf: true });
-  assert.deepEqual([refused.sent, refused.work.job, refused.out.at(-1)], [['board', 'boardStop'], null, 'lost']);
-  assert.equal(boardProgress({ at: 0, pry: true }, BOARD.pryMs / 2), 0.5);
 });
 
 test('boarding: when Sahur is told to smack the boards, that is what his bat hits', () => {
@@ -338,15 +297,18 @@ test('boarding: when Sahur is told to smack the boards, that is what his bat hit
 const silent = () => new Proxy({}, { get: (o, k) => (o[k] ??= () => {}) });
 /** A Game on this map with one player. calls collects what it did: ['action', ...], ['wave'], ['ping', kind], ['banner', title]. */
 function clientGame(role, S, seed = 3) {
-  const calls = [], level = getLevel(seed), me = { id: 'me', role, status: 'alive', ep: 1, spot: -1, x: 20, y: 0, z: 20, yaw: 0, stunUntil: 0, noSpotUntil: 0, callReadyAt: 0, tauntReadyAt: 0, swingAt: 0, slamAt: 0, ult: 0, planks: 0, boardOp: -1, air: false };
-  Object.assign(S, { phase: PHASE.SEEKING, phaseStart: 0, phaseEnd: 1e6, seed, players: [me], events: [], boards: new Uint8Array(0), log: [], leaderId: 'me', ...S });
+  const calls = [], level = getLevel(seed), me = { id: 'me', role, status: 'alive', ep: 1, spot: -1, x: 20, y: 0, z: 20, yaw: 0, stunUntil: 0, noSpotUntil: 0, callReadyAt: 0, tauntReadyAt: 0, swingAt: 0, slamAt: 0, ult: 0, planks: 0, job: 0, jobId: -1, jobAt: 0, bag: emptyBag(), ack: 0, useReadyAt: 0, shotAt: 0, found: 1, stunKind: 0, stunDir: 0, air: false };
+  const arms = fakeArms(level, { t: 1000 });
+  Object.assign(S, { things: [], opened: arms.opened.map(() => false), wood: { ...arms.wood, hp: 44, falls: 0, guardUntil: 0, joltUntil: 0, holdUntil: 0, blindUntil: 0, dragUntil: 0, foot: false }, phase: PHASE.SEEKING, phaseStart: 0, phaseEnd: 1e6, seed, players: [me], events: [], boards: new Uint8Array(0), log: [], leaderId: 'me', ...S });
   const game = Object.assign(Object.create(Game.prototype), {
     level, world: makeWorld(level), me, alive: true, now: 1000, clock: 1e5, resultsAt: 0, session: { selfId: 'me', snapshot: S, mode: 'solo', action: (...a) => calls.push(['action', ...a]), send() {} },
-    input: { yaw: 0, pitch: 0, touch: false, enabled: true, read: () => ({ mx: 0, mz: 1, yaw: 0, pitch: 0 }) }, audio: silent(), rig: silent(), settings: {}, coach: silent(), boarding: silent(),
+    input: { yaw: 0, pitch: 0, touch: false, enabled: true, read: () => ({ mx: 0, mz: 1, yaw: 0, pitch: 0 }) }, audio: silent(), rig: silent(), settings: {}, coach: silent(),
     fx: Object.assign(silent(), { callWave: () => calls.push(['wave']) }), hud: Object.assign(silent(), { banner: title => calls.push(['banner', title]), feed: text => calls.push(['feed', text]) }),
   });
   game.sign = new FloorSign();
+  game.hands = new Hands((...a) => game.session.action(...a)); game.arsenal = new Arsenal((...a) => game.session.action(...a)); game.fight = Object.assign(Object.create(Fight.prototype), { game });
   game.resetPlay();
+  game.arsenal.sync(me, 1000);
   return { game, me, S, calls, did: type => calls.filter(c => c[0] === type) };
 }
 
@@ -437,7 +399,7 @@ test('walking keeps its speed down to three frames a second', () => {
 
 test('the lobby says who will be Tung Tung, and whether anybody else is there', () => {
   assert.match(lobbyHint({ solo: true, bot: false }), /take turns/);
-  assert.match(lobbyHint({ solo: true, bot: true }), /hide in every round/);
+  assert.match(lobbyHint({ solo: true, bot: true }), /You defend/);
   assert.notEqual(roundsText({ solo: true, bot: true }), roundsText({ solo: true, bot: false }));
   assert.match(lobbyHint({ alone: true, link: true }), /Nobody is here/);
   assert.match(lobbyHint({ link: true }), /Copy the link/);
@@ -471,8 +433,8 @@ test('nothing on another floor is a target, a prompt or a pin', () => {
       game.actor = { ...p };
       for (const yaw of [0, 2, 4]) {
         game.input.yaw = yaw;
-        const t = game.findTarget(S, me, 1000);
-        if (t) { targets++; assert.equal((t.kind === 'spot' ? level.spots : level.doors)[t.id].storey, k, `seed ${seed}: ${t.kind} ${t.id} from storey ${k}`); }
+        const t = findTarget(game.world, S, p, yaw, [], { me, t: 1000 }), lists = { spot: level.spots, door: level.doors, search: getBoxes(level), board: game.openings };
+        for (const what of [t?.tap, t?.hold]) if (what) { targets++; assert.equal(lists[what.kind][what.id].storey, k, `seed ${seed}: ${what.kind} ${what.id} from storey ${k}`); }
       }
       for (const { s } of game.nearSpots(S, me, 1000)) { pins++; assert.equal(s.storey, k); }
     }
@@ -492,8 +454,8 @@ test('what the client offers as a hiding place upstairs, the host accepts', () =
   for (const spot of sim.level.spots.filter(s => s.storey > 0)) {
     sim.place(kid, spot.exit.x, spot.y, spot.exit.z);
     game.actor = { x: kid.x, y: kid.y, z: kid.z }; game.input.yaw = Math.atan2(-(spot.x - kid.x), -(spot.z - kid.z));
-    const t = game.findTarget(S, me, 1000);
-    assert.ok(t, `nothing at ${spot.type} ${spot.id}`);
+    const t = findTarget(game.world, { ...S, boards: sim.world.boards }, game.actor, game.input.yaw, [], { me, t: 1000 })?.tap;
+    assert.equal(t?.kind, 'spot', `nothing at ${spot.type} ${spot.id}`);
     sim.act(kid, [0, 'enter', t.id]);
     assert.equal(kid.spot, t.id); n++;
     sim.act(kid, [0, 'leave']); kid.spot = -1; kid.noSpotUntil = 0;
@@ -505,7 +467,7 @@ test('pointers: the same floor ahead needs none, another floor always has one, s
   const { game } = clientGame('seeker', {}), out = [];
   const camera = { position: { x: 20, y: 1.7, z: 20 } };
   Object.assign(game, { camera, w: 800, h: 600, focus: { x: 20, y: 0, z: 20 }, point: {}, guides: [], signs: [] });
-  game.rig = { yaw: 0 }; game.hud = { updateStairs() {}, updateMarkers() {}, updatePointers: list => out.push(list) };
+  game.rig = { yaw: 0 }; game.hud = { updateRing() {}, updateCross() {}, updateStairs() {}, updateMarkers() {}, updatePointers: list => out.push(list) };
   const at = (x, y, z) => { game.pings = []; game.ping({ x, y, z, kind: 'step', color: '#fff', ms: 900 }); game.follow(1000); return out.at(-1)[0]; };
   assert.equal(at(20, 0, 12), undefined, 'ahead');
   assert.ok(Math.abs(at(28, 0, 20).angle) > 1, 'to the side');
@@ -595,4 +557,36 @@ test('whoever keeps smacking the floor in front of him falls through it when he 
     }
     assert.ok(tried >= 5 && fell / tried > 0.9, `${pitch}: ${fell} of ${tried}`);
   }
+});
+
+test('a round begins with a view of furniture or of the room, hardly ever with the nose at a wall', () => {
+  let n = 0, wall = 0, seen = 0;
+  for (let seed = 1; seed <= 16; seed++) {
+    const { game, S } = clientGame('hider', { phase: PHASE.HIDING }, seed);
+    for (const at of game.level.hiderSpawns) {
+      const yaw = game.firstLook(S, at), hit = raycast(game.world, at.x, at.y + 1.1, at.z, -Math.sin(yaw ?? at.yaw), 0, -Math.cos(yaw ?? at.yaw), 8);
+      n++; seen += yaw !== null;
+      if (hit?.dist < 1.2 && !(hit.solid.prop >= 0)) wall++;
+    }
+  }
+  assert.ok(wall <= n * 0.03, `${wall} of ${n} before a wall`);
+  assert.ok(seen > n * 0.3, `${seen} of ${n} at furniture`);
+});
+
+test('until the first find he is sent to the furniture: no word of nailing, searching comes first', () => {
+  const { game, me, S } = clientGame('hider', { phase: PHASE.HIDING }), nail = { tap: null, hold: { kind: 'board', id: 0, pry: false }, x: 0, y: 0, z: 0 }, door = { ...nail, tap: { kind: 'door', id: 0 } };
+  const texts = (target, touch = false) => { Object.assign(game, { target, rookie: !me.found, hasMoved: true, rail: null }); game.input.touch = touch; game.offer = game.offered(target); game.hud.cardOpen = false; return game.hints(S, me, null, null, 9000).map(q => q.text); };
+  Object.assign(me, { found: false, planks: 3 }); game.actor = createActor('hider', 20, 20); game.guides = [{ first: true }];
+  for (const touch of [false, true]) assert.deepEqual(texts(nail, touch), ['Go to the magnifying glass']);
+  assert.deepEqual(texts(door), ['Open the door']);
+  const bed = getBoxes(game.level).find(b => b.spot >= 0), both = { tap: { kind: 'spot', id: bed.spot }, hold: { kind: 'search', id: bed.index }, box: bed };
+  assert.ok(/^Search/.test(texts(both)[0]) && /^Hide/.test(texts(both)[1]), texts(both).join(', '));
+  me.found = true;
+  assert.ok(/^Nail/.test(texts(nail)[0])); assert.ok(/^Hide/.test(texts(both)[0]));
+});
+
+test('signs in the world are placed by `translate`, and what makes them pulse does not touch that or their tilt', () => {
+  const css = readFileSync(new URL('../public/css/style.css', import.meta.url), 'utf8'), name = /\.marker\.first \{[^}]*animation: (\w+)/.exec(css)[1], frames = new RegExp(`@keyframes ${name} \\{([^}]*)\\}`).exec(css)[1];
+  assert.ok(!/trans(form|late)/.test(frames), frames);
+  assert.match(readFileSync(new URL('../public/js/hud.js', import.meta.url), 'utf8'), /style\.translate = `\$\{m\.x/);
 });

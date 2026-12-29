@@ -60,6 +60,23 @@ export function stairEnds(s) {
   return [{ x: s.x - fx * 0.5, y: s.y, z: s.z - fz * 0.5 }, { x: s.x + fx * (s.run + 0.8), y: s.y + STOREY_H, z: s.z + fz * (s.run + 0.8) }];
 }
 
+const RAILS = new WeakMap(), solidWall = s => s === STRUCT.WALL || s === STRUCT.WINDOW || s === STRUCT.DOOR;
+/** Handrails and newel posts the way render/world-structure.js draws them, as lines { a: [x, y, z], b: [x, y, z] }: a railing stops no camera, but right in front of it a handrail covers the whole picture. */
+export function handrails(level) {
+  let lines = RAILS.get(level);
+  if (lines) return lines;
+  RAILS.set(level, lines = level.rails.map(r => ({ a: [r.x0, r.y + 0.87, r.z0], b: [r.x1, r.y + 0.87, r.z1] })));
+  for (const s of level.stairs) for (const q of [-1, 1]) {
+    const [fx, fz] = climbs(s), at = (out, on) => [s.x - fz * q * out + fx * on, s.z + fx * q * out + fz * on], treads = Math.round(s.run / CELL);
+    let open = 0;
+    for (let i = 0; i < treads; i++) { const [x, z] = at(s.w / 2 + 0.25, (i + 0.5) * CELL); if (!solidWall(level.struct[Math.floor(x / CELL) + Math.floor(z / CELL) * GRID + s.storey * N2])) open++; }
+    if (open < 5) continue;
+    const [x0, z0] = at(s.w / 2 - 0.05, 0), [x1, z1] = at(s.w / 2 - 0.05, s.run - 0.3), y = s.y + 1.08;
+    lines.push({ a: [x0, y, z0], b: [x1, y + (s.run - 0.3) / CELL * STAIR_RISE, z1] }, { a: [x0, s.y, z0], b: [x0, s.y + 1.25, z0] });
+  }
+  return lines;
+}
+
 /**
  * Hiding places on other floors have no pins of their own; one sign at the nearest stairs leads there.
  * free = [spot, ...] that nobody has taken. Returns at most one { x, y, z, dl: 1 | -1, n } up and one down.

@@ -1,13 +1,15 @@
 // Host-authoritative game rules. The host feeds decoded uplinks in (clientState), advances time (step) and sends
 // snapshot() out. Clients simulate their own movement; everything they claim is checked here.
 import {
-  PHASE, ROLE, SWING, SPOT, DOOR, CALL, TAUNT, DECOY, NOISE, FINAL, SCORE, SWING_SLOW, FINAL_SPEEDUP, RESULTS_MS, TICK_MS,
+  PHASE, ROLE, SWING, SPOT, DOOR, CALL, TAUNT, NOISE, FINAL, SCORE, SWING_SLOW, FINAL_SPEEDUP, RESULTS_MS, TICK_MS,
   MAX_PLAYERS, MIN_PLAYERS, PLAYER_COLORS, DEFAULT_SETTINGS, SLAM, BOARD, SEND_MS, angDiff, clamp, rng, STOREY_H, STEP_UP, storeyAt, ears,
 } from './constants.js';
 import { hitCode, slamCode } from './fracture.js';
-import { makeWorld, applyChange, createActor, stepActor, raycast, checkMove, overlaps, floorUnder, JUMP_REACH } from './physics.js';
-import { getBreakables, getOpenings, holdsBoards, breakDistance } from './breakables.js';
+import { makeWorld, applyChange, createActor, stepActor, raycast, lineOfSight, checkMove, overlaps, floorUnder, JUMP_REACH } from './physics.js';
+import { getBreakables, getOpenings, holdsBoards, breakDistance, panesBetween } from './breakables.js';
 import { BotBrain } from './bots.js';
+import { Defence } from './defence.js';
+import { ARMS, ITEM, WOOD, SEARCH, PICKED_UP, JOB, THING, DRAG_SPEED, JUMP_REST_MS, PANIC_R, emptyBag, getBoxes, goalFor, isDown, newWood, dirOf, yawOf } from './arms.js';
 import { cleanName, cleanColor, cleanSettings, MAX_EVENTS, VERSION } from './protocol.js';
 
 const REACH_SLACK = 0.8;               // metres of latency forgiveness on doors and spots
@@ -20,13 +22,11 @@ const HOUSES = 3, HOUSE_EVERY_MS = 3000;     // building a house stops the game 
 const CALL_LINGER_MS = 1000;           // a finished call stays in the snapshot this long
 const DOOR_GRACE_MS = 400;             // after a door shuts or is boarded up, players who still saw it open may finish walking through
 const BOARD_SETTLE_MS = 700;           // boards that just went up or came down: a late "board" was meant for the opposite
-const BOARD_DRIFT = 0.6;               // metres; whoever walks further while hammering drops the planks
+const JOB_DRIFT = 0.6;                 // metres; whoever walks further while hammering or searching has given up
 const IN_OPENING = 0.05;               // a body whose centre is this close to the hole in the wall stands in it
-const HISTORY_MS = 700, EVENT_MS = 2000;
+const HISTORY_MS = 900, EVENT_MS = 2000;
 const LAND_AIR_MS = 300;               // shorter hops are silent (stepping off a kerb)
 const CRASH_FALL = 2;                  // whoever falls further than this many metres is heard a long way
-const DECOY_RING_EVERY_MS = 2250;
-const DECOY_FOOT = 0.1;                // metres of floor a clock needs under it
 const BREATH_RECOVER_MS = SPOT.stuffyMs / 2;
 const CHARGE_SHARE = 0.42;             // in short rounds the slam is ready after this share of the time to seek
 const SLAM_SETTLE_MS = 400;            // the slam roots Sahur; positions already on their way still count this long
@@ -35,10 +35,14 @@ const WAVE_GRACE_MS = 150;             // a jump over the shock wave may start t
 const WAVE_EARLY_MS = 100;             // and he may have landed this long before: positions come one by one and some get lost
 const WAVE_LINGER_MS = 1500;           // the wave stays in the snapshot this long after it has died down
 const AIRTIME_MS = 3500;               // nobody stays off the ground this long, not even hopping over a bad connection
-const KNOCK_MAX = 3.5;                 // metres a knocked-down hider may move before getting up
+const KNOCK_MAX = 3.5;                 // metres a thrown body flies and slides at most
+const KNOCK_NEWS_MS = 300;             // before that he runs on until he hears of it: the way there and back, and this long for messages that come one by one or get lost
+const HOP_REST_MS = 400, HOP_MS = 900; // a hop saves him from a trap only after this long on the ground, and only this long: JUMP_REST_MS and a jump, less what a bad line hides
 const RESTORE_CREDIT_MS = 3000;        // everyone kept walking while the old host was gone
 const EVENT_ID_GAP = 1000;             // clients may have seen events the restored snapshot does not know about
-export const NOISE_RADIUS = { step: NOISE.sprintRadius, land: NOISE.landRadius, crash: NOISE.crashRadius, taunt: TAUNT.radius, cough: 13, decoy: 18, rustle: 4, ping: 60, hammer: BOARD.noiseRadius };
+export const NOISE_RADIUS = { step: NOISE.sprintRadius, land: NOISE.landRadius, crash: NOISE.crashRadius, taunt: TAUNT.radius, cough: 13, decoy: 18, rustle: 4, ping: 60, hammer: BOARD.noiseRadius,
+  loot: SEARCH.noise, shot: ARMS[ITEM.GLOCK].noise, boom: ARMS[ITEM.CLAYMORE].noise, snap: ARMS[ITEM.BEARTRAP].noise, yell: 14 };
+const QUIET = new Set(['step', 'hammer', 'loot', 'shot']);       // noises that give way when the list of events is full
 
 const BOT_NAMES = ['Trambusto', 'Patapum', 'Birillo', 'Zucchino', 'Bombolo', 'Pasticcio', 'Fischietto', 'Mozzarello', 'Sgabuzzino', 'Boh'];
 const body = p => ROLE[p.role === 'seeker' ? 'seeker' : 'hider'];
@@ -52,11 +56,12 @@ const isSlamming = (p, t) => p.slamAt > 0 && t - p.slamAt < SLAM.windupMs + SLAM
 
 /** Movement modifiers for stepActor. `s` is a Sim or a Snapshot, `p` one of its players; the same rules apply on client and host. */
 export function moveMods(s, p, t = s.t) {
-  const swinging = p.swingAt > 0 && t - p.swingAt < SWING.windupMs + SWING.activeMs;
+  const swinging = p.swingAt > 0 && t - p.swingAt < SWING.windupMs + SWING.activeMs, wood = p.role === 'seeker' ? s.wood : null;
   const final = s.phase === PHASE.SEEKING && s.phaseEnd - t <= FINAL.lastMs;
   return {
-    speed: p.role === 'seeker' ? (final ? FINAL_SPEEDUP : 1) * (swinging ? SWING_SLOW : 1) : 1,
-    frozen: p.status !== 'alive' || p.spot >= 0 || t < p.stunUntil || p.boardOp >= 0 || isSlamming(p, t) || (p.role === 'seeker' && s.phase === PHASE.HIDING),
+    speed: p.role === 'seeker' ? (final ? FINAL_SPEEDUP : 1) * (swinging ? SWING_SLOW : 1) * (wood && t < wood.dragUntil ? DRAG_SPEED[wood.drag] : 1) : 1,
+    frozen: p.status !== 'alive' || p.spot >= 0 || t < p.stunUntil || p.job > 0 || isSlamming(p, t) || (p.role === 'seeker' && s.phase === PHASE.HIDING) || (!!wood && (t < wood.joltUntil || t < wood.holdUntil || isDown(wood, t))),
+    jumpRest: p.role === 'seeker' ? JUMP_REST_MS : 0,
   };
 }
 
@@ -68,7 +73,8 @@ const UNDERFOOT = [[0, 0], ...Array.from({ length: 12 }, (_, i) => [Math.cos(i *
 const STEEP_FAN = [[0, 0], [0, 0.2], [0, 0.4], [0, 0.55], [0, 0.7], [0, -0.2], [0.35, 0], [-0.35, 0], [0.7, 0], [-0.7, 0], [0, -0.4], [0.7, 0.3], [-0.7, 0.3]];        // the second number: closer to his own feet, or over his head
 
 export class Sim {
-  constructor({ seed, term = 1, getLevel }) {
+  /** secret: a random number only the host knows; what is in the furniture comes from it. */
+  constructor({ seed, term = 1, getLevel, secret = 0 }) {
     this.getLevel = getLevel;
     this.term = term;
     this.seq = 0;
@@ -82,18 +88,23 @@ export class Sim {
     this.settings = { ...DEFAULT_SETTINGS };
     this.players = [];                 // in join order, exactly the fields of a snapshot player
     this.aux = new Map();              // id -> host-only state (position history, budgets, bot brain, timers)
-    this.decoys = [];
+    this.things = [];                  // lying about, set up or flying: see defence.js
+    this.opened = [];
+    this.drawn = [0, 0];
+    this.wood = newWood(0);
     this.call = this.slam = this.results = null;
     this.log = [];                     // recent events
     this.nextLevelReady = false;
     this.houses = HOUSES;
-    this.eventId = this.botCount = this.decoyCount = 0;
+    this.eventId = this.botCount = 0;
     this.rand = rng(seed * 31 + term);
     this.loadLevel(seed);
+    this.defence = new Defence(this, secret);
+    this.defence.reset(0);
   }
 
-  static restore(S, { term, getLevel, peers }) {
-    const sim = new Sim({ seed: S.seed, term, getLevel });
+  static restore(S, { term, getLevel, peers, secret = 0 }) {
+    const sim = new Sim({ seed: S.seed, term, getLevel, secret });
     for (const key of ['t', 'seq', 'phase', 'phaseStart', 'phaseEnd', 'round', 'rounds', 'seekerId']) sim[key] = S[key];
     sim.settings = { ...S.settings };
     sim.results = S.results && { ...S.results };
@@ -101,15 +112,17 @@ export class Sim {
     sim.slam = S.slam && { ...S.slam };
     sim.wreck(sim.world.ruin.sync(S.log));
     sim.world.boards.set(S.boards.subarray(0, sim.openings.length));
-    sim.decoys = S.decoys.map(d => ({ ...d, nextRing: d.ringAt }));
-    for (const d of sim.decoys) while (d.nextRing <= S.t) d.nextRing += DECOY_RING_EVERY_MS;
-    sim.decoyCount = S.decoys.reduce((m, d) => Math.max(m, d.id), 0);
+    sim.things = S.things.map(d => ({ ...d }));
+    sim.opened = getBoxes(sim.level).map((_, i) => S.opened[i] === true);
+    sim.drawn = [...S.drawn];
+    sim.wood = { ...S.wood, jolt: { ...S.wood.jolt } };
+    sim.defence = new Defence(sim, secret);
     sim.log = S.events.map(e => ({ ...e }));
     sim.eventId = Math.max(S.eid, S.events.at(-1)?.id ?? 0) + EVENT_ID_GAP;
     sim.world.doors = sim.level.doors.map((_, i) => S.doors[i] === true);
     for (const p of S.players) {
-      const q = { ...p, spot: p.spot < sim.level.spots.length ? p.spot : -1 };
-      if (q.boardOp >= sim.openings.length) sim.dropPlanks(q);
+      const q = { ...p, spot: p.spot < sim.level.spots.length ? p.spot : -1, bag: p.bag.map(slot => [...slot]) };
+      if (q.job && q.jobId >= (q.job === JOB.BOARD ? sim.openings : sim.opened).length) sim.dropJob(q);
       sim.players.push(q);
       const aux = sim.addAux(q);
       aux.moveT = S.t - RESTORE_CREDIT_MS;
@@ -150,6 +163,7 @@ export class Sim {
   removePlayer(id) {
     const i = this.players.findIndex(p => p.id === id);
     if (i < 0) return;
+    if (isActive(this.phase) && this.players[i].role === 'hider' && this.players[i].status === 'alive') this.defence.bonked(this.players[i]);      // he counts as that, and what he carried stays
     const [p] = this.players.splice(i, 1);
     this.aux.delete(id);
     this.electLeader();
@@ -173,7 +187,7 @@ export class Sim {
     for (const key of ['seekerId', 'leaderId']) if (this[key] === id) this[key] = next;
     const swap = list => { for (let i = 0; i < list.length; i++) if (list[i] === id) list[i] = next; };
     if (this.call) { swap(this.call.targets); swap(this.call.answered); swap(this.call.failed); }
-    for (const o of [this.call, this.slam, ...this.decoys, ...this.log]) if (o) for (const key of ['by', 'target']) if (o[key] === id) o[key] = next;
+    for (const o of [this.call, this.slam, ...this.things, ...this.log]) if (o) for (const key of ['by', 'target']) if (o[key] === id) o[key] = next;
     return true;
   }
 
@@ -182,9 +196,9 @@ export class Sim {
     const p = {
       id, name, color: 0, bot, role: 'none', status: 'alive',
       ep: 1, x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: 0, crouch: false, sprint: false, air: false, moving: false,
-      spot: -1, breath: 1, swingAt: 0, swingReadyAt: 0, callReadyAt: 0, tauntReadyAt: 0, decoys: 0, revealUntil: 0,
-      ult: 0, slamAt: 0, stunUntil: 0, score: 0, roundScore: 0, seeks: 0, catches: 0, caughtAt: 0, ack: 0, noSpotUntil: 0,
-      planks: 0, boardOp: -1, boardAt: 0,
+      spot: -1, breath: 1, swingAt: 0, swingReadyAt: 0, callReadyAt: 0, tauntReadyAt: 0, revealUntil: 0,
+      ult: 0, slamAt: 0, stunUntil: 0, stunDir: 0, stunKind: 0, score: 0, roundScore: 0, seeks: 0, catches: 0, caughtAt: 0, ack: 0, noSpotUntil: 0,
+      planks: 0, bag: emptyBag(), found: false, job: JOB.NONE, jobId: 0, jobAt: 0, useReadyAt: 0, shotAt: 0, shotItem: 0,
     };
     this.players.push(p);
     this.addAux(p);
@@ -197,9 +211,9 @@ export class Sim {
       strideT: this.t, strideX: p.x, strideZ: p.z, stride: 0, airSince: 0, peak: 0,       // footstep and landing noise
       coughAt: 0, rustleAt: 0, survivedMs: 0, lastSeekT: 0, swing: null, slamAsked: -Infinity, wantColor: p.color,
       seenT: this.t, lag: 0, awayT: 0,                                          // his screen: when it was last heard of, how far it is behind; gone quiet since
-      waveDone: false, waveT: 0, knockX: 0, knockZ: 0, boardX: p.x, boardZ: p.z,
+      waveDone: false, waveT: 0, knockX: p.x, knockZ: p.z, jobX: p.x, jobZ: p.z,
       guard: {},                                                               // checkMove counts his searches here
-      footY: p.air ? 0 : p.y, ledge: p.y, airMs: 0,                             // where the last jump started, what can be reached from there
+      footY: p.air ? 0 : p.y, ledge: p.y, airMs: 0, groundMs: Infinity, hovers: false,                             // where the last jump started, what can be reached from there
     };
     if (p.bot) {
       const n = Number(p.id.slice(4)) || 0;
@@ -313,7 +327,6 @@ export class Sim {
     this.syncBots();
     this.round++;
     this.log = [];
-    this.decoys = [];
     this.call = this.slam = this.results = null;
     const seeker = this.chooseSeeker();
     this.seekerId = seeker.id;
@@ -324,14 +337,15 @@ export class Sim {
     for (const p of this.players) {
       p.role = p === seeker ? 'seeker' : 'hider';
       this.resetPlayer(p, p === seeker ? this.level.seekerSpawn : spawns.pop());
-      p.decoys = p === seeker ? 0 : DECOY.perRound;
       p.planks = p === seeker ? 0 : BOARD.perRound;
     }
+    this.defence.reset(this.players.filter(p => p.role === 'hider').length);
     this.setPhase(PHASE.HIDING, this.settings.hideSec * 1000);
   }
 
   startSeeking() {
     this.setPhase(PHASE.SEEKING, this.settings.seekSec * 1000);
+    this.defence.wake();
     this.schedulePings();
     for (const p of this.players) {
       const aux = this.aux.get(p.id);
@@ -342,9 +356,9 @@ export class Sim {
 
   endRound(winner, reason) {
     this.call = null;
-    this.decoys = [];
-    for (const p of this.players) { p.revealUntil = 0; this.dropPlanks(p); }
-    if (winner === 'hiders') for (const p of this.freeHiders) this.award(p, SCORE.surviveBonus);
+    this.things = this.things.filter(d => d.mode === THING.LYING);             // no clock rings on, no rocket hangs in the air
+    for (const p of this.players) { p.revealUntil = 0; this.dropJob(p); }
+    if (winner === 'hiders') for (const p of this.freeHiders) this.award(p, reason === 'timber' ? SCORE.timberBonus : SCORE.surviveBonus);
     if (reason === 'all_caught') this.award(this.seeker, SCORE.allCaught);
     this.rounds = this.plannedRounds();
     this.results = { winner, reason, final: this.round >= this.rounds };
@@ -352,12 +366,12 @@ export class Sim {
     this.setPhase(PHASE.RESULTS, RESULTS_MS);
   }
 
-  /** Runs whenever the cast changes; ends the round if it cannot go on. */
+  /** Runs whenever the cast changes; ends the round if it cannot go on, or if enough kids are in bed. Whoever leaves counts as bonked. */
   checkEnd() {
     if (!isActive(this.phase)) return;
-    if (!this.seeker) this.endRound('hiders', 'seeker_left');
+    if (!this.seeker) this.endRound('hiders', this.wood.falls >= WOOD.falls ? 'timber' : 'seeker_left');
     else if (!this.players.some(p => p.role === 'hider')) this.endRound('seeker', 'no_hiders');
-    else if (!this.freeHiders.length) this.endRound('seeker', 'all_caught');
+    else if (this.freeHiders.length <= (this.wood.falls >= WOOD.falls ? 0 : this.wood.kids - goalFor(this.wood.kids))) this.endRound('seeker', 'all_caught');
   }
 
   leaveResults() {
@@ -369,13 +383,13 @@ export class Sim {
     this.round = 0;
     this.seekerId = null;
     this.call = this.slam = this.results = null;
-    this.decoys = [];
+    this.defence.reset(0);
     this.log = [];
     const spawns = this.shuffledSpawns();
     for (const p of this.players) {
       p.role = 'none';
       this.resetPlayer(p, spawns.pop());
-      p.decoys = p.planks = p.seeks = 0;
+      p.planks = p.seeks = 0;
     }
     this.setPhase(PHASE.LOBBY, 0);
     this.syncBots();
@@ -395,7 +409,7 @@ export class Sim {
   resetPlayer(p, spawn) {
     Object.assign(p, {
       status: 'alive', yaw: spawn.yaw, pitch: 0, spot: -1, breath: 1, swingAt: 0, swingReadyAt: 0, callReadyAt: 0, tauntReadyAt: 0,
-      revealUntil: 0, roundScore: 0, caughtAt: 0, noSpotUntil: 0, ult: 0, slamAt: 0, stunUntil: 0,
+      revealUntil: 0, roundScore: 0, caughtAt: 0, noSpotUntil: 0, ult: 0, slamAt: 0, stunUntil: 0, stunDir: 0, stunKind: 0,
     });
     Object.assign(this.aux.get(p.id), { history: [], swing: null, slamAsked: -Infinity, coughAt: 0, rustleAt: 0, survivedMs: 0, waveDone: false, waveT: 0 });
     this.place(p, spawn.x, spawn.y, spawn.z);
@@ -405,9 +419,9 @@ export class Sim {
   place(p, x, y, z) {
     const aux = this.aux.get(p.id);
     p.ep++;
-    this.dropPlanks(p);
+    this.dropJob(p);
     Object.assign(p, { x, y, z, crouch: false, sprint: false, air: false, moving: false });
-    Object.assign(aux, { credit: undefined, moveT: this.t, strideT: this.t, strideX: x, strideZ: z, stride: 0, airSince: 0, footY: y, ledge: y, airMs: 0 });
+    Object.assign(aux, { credit: undefined, moveT: this.t, strideT: this.t, strideX: x, strideZ: z, stride: 0, airSince: 0, footY: y, ledge: y, airMs: 0, groundMs: Infinity, hovers: false });
     if (p.bot) this.syncActor(p, aux);
   }
 
@@ -420,7 +434,7 @@ export class Sim {
   award(p, points) { p.score += points; p.roundScore += points; }
 
   emit(type, data) { this.log.push({ id: ++this.eventId, t: this.t, type, ...data }); }
-  noise(kind, p, x = p.x, z = p.z, y = p.y) { this.emit('noise', { x, y, z, r: NOISE_RADIUS[kind], kind, by: p.id }); }
+  noise(kind, p, x = p.x, z = p.z, y = p.y, r = NOISE_RADIUS[kind]) { this.emit('noise', { x, y, z, r, kind, by: p.id }); }
 
   // ---- uplink ---------------------------------------------------------------------------
 
@@ -454,19 +468,20 @@ export class Sim {
     if (p.status !== 'alive') return;
     p.yaw = cs.yaw;
     p.pitch = cs.pitch;
-    const settling = isSlamming(p, this.t) && this.t - p.slamAt < SLAM_SETTLE_MS, stunned = this.t < p.stunUntil;
-    if (moveMods(this, p).frozen && !settling && !stunned && p.boardOp < 0) { aux.moveT = this.t; return; }
-    const role = p.role === 'seeker' ? 'seeker' : 'hider', dt = this.t - aux.moveT;
-    const check = () => checkMove(this.world, role, p, cs, dt, aux.credit, { guard: aux.guard, now: this.t });
+    const settling = isSlamming(p, this.t) && this.t - p.slamAt < SLAM_SETTLE_MS, stunned = this.t < p.stunUntil || (p.role === 'seeker' && this.t < this.wood.joltUntil);
+    if (moveMods(this, p).frozen && !settling && !stunned && !p.job) { aux.moveT = this.t; return; }
+    const role = p.role === 'seeker' ? 'seeker' : 'hider', dt = this.t - aux.moveT, slow = p.role === 'seeker' ? this.defence.speedLimit(aux.lag) : 1;
+    const speed = slow < 1 && this.phaseEnd - this.t > FINAL.lastMs ? slow / FINAL_SPEEDUP : slow;       // checkMove allows for the haste of the last seconds, all the time
+    const check = () => checkMove(this.world, role, p, cs, dt, aux.credit, { guard: aux.guard, now: this.t, speed });
     let move = check();
     if (!move.ok) move = this.asBeforeShut(p, check) ?? move;
-    if (stunned && Math.hypot(cs.x - aux.knockX, cs.z - aux.knockZ) > KNOCK_MAX) move = { ...move, ok: false };      // knocked down, not running
+    if (stunned && Math.hypot(cs.x - aux.knockX, cs.z - aux.knockZ) > KNOCK_MAX + body(p).sprint * (aux.lag + KNOCK_NEWS_MS) / 1000) move = { ...move, ok: false };      // knocked down, not running
     if (!move.ok) this.place(p, p.x, p.y, p.z);
     else if (this.isFlying(p, aux, cs, dt)) { this.place(p, p.x, floorUnder(this.world, p.x, p.y, p.z, body(p).radius), p.z); move = { ...move, ok: false }; }
     aux.credit = move.credit;                                     // a refused move does not refill the budget
     aux.moveT = this.t;
     if (move.ok) Object.assign(p, { x: cs.x, y: cs.y, z: cs.z, crouch: cs.crouch && body(p).canCrouch, sprint: cs.sprint, air: cs.air, moving: cs.moving });
-    if (p.boardOp >= 0 && (p.air || Math.hypot(p.x - aux.boardX, p.z - aux.boardZ) > BOARD_DRIFT)) this.dropPlanks(p);
+    if (p.job && (p.air || Math.hypot(p.x - aux.jobX, p.z - aux.jobZ) > JOB_DRIFT)) this.dropJob(p);
   }
 
   /** checkMove judges single moves; this adds them up. Jumps start from something and end soon. Remembers ledges that have just been smashed. */
@@ -476,8 +491,11 @@ export class Sim {
     let ledge = grounded ? near : Math.max(aux.ledge, near);
     for (let last = -1; ledge > last;) { last = ledge; ledge = Math.max(ledge, this.ledgeUnder(x, Math.min(y, ledge) + JUMP_REACH, z)); }
     aux.ledge = ledge;
-    if (grounded) { aux.airMs = 0; return false; }
-    aux.airMs += Math.min(dt, 3 * SEND_MS);
+    const ms = Math.min(dt, 3 * SEND_MS);
+    if (grounded) { aux.groundMs = (aux.airMs ? 0 : aux.groundMs) + ms; aux.airMs = 0; aux.hovers = false; return false; }
+    if (!aux.airMs) aux.hovers = aux.groundMs < HOP_REST_MS;
+    aux.airMs += ms;
+    if (aux.airMs > HOP_MS) aux.hovers = true;                                 // no jump lasts that long: for traps his feet are on the floor
     return y > ledge + JUMP_REACH + 0.1 || aux.airMs > AIRTIME_MS;
   }
 
@@ -508,7 +526,7 @@ export class Sim {
   /** Runs one action of a human or bot. Everything is re-checked; whatever is not allowed is silently dropped. */
   act(p, [, type, ...args]) {
     const leads = p.id === this.leaderId, able = p.status === 'alive' && this.t >= p.stunUntil, free = able && p.spot < 0;
-    const hides = p.role === 'hider' && able, seeks = p.role === 'seeker' && this.phase === PHASE.SEEKING && !isSlamming(p, this.t);
+    const hides = p.role === 'hider' && able, seeks = p.role === 'seeker' && this.phase === PHASE.SEEKING && !isSlamming(p, this.t) && this.t >= this.wood.joltUntil && !isDown(this.wood, this.t);
     const hunted = hides && this.phase === PHASE.SEEKING;
     switch (type) {
       case 'start': if (leads && this.phase === PHASE.LOBBY) this.startMatch(); break;
@@ -526,13 +544,13 @@ export class Sim {
       case 'enter': if (hides && free && isActive(this.phase)) this.enterSpot(p, args[0]); break;
       case 'leave': if (hides && !free && isActive(this.phase)) this.leaveSpot(p); break;
       case 'board': if (hides && free && isActive(this.phase)) this.startBoarding(p, args[0]); break;
-      case 'boardStop': this.dropPlanks(p); break;
+      case 'stop': this.dropJob(p); break;
+      case 'use': case 'swap': case 'search': case 'take': if (hides && free && isActive(this.phase)) this.defence.act(p, type, args); break;
       case 'swing': if (seeks) this.startSwing(p, ...args); break;
       case 'call': if (seeks) this.startCall(p); break;
       case 'slam': if (seeks) this.startSlam(p); break;
       case 'answer': if (p.status === 'alive') this.answerCall(p); break;         // even lying on the floor
       case 'taunt': if (hunted) this.taunt(p); break;
-      case 'decoy': if (hunted && free) this.dropDecoy(p); break;
     }
   }
 
@@ -548,6 +566,12 @@ export class Sim {
     if (d < 1e-6) return true;
     const hit = raycast(this.world, x0, y0, z0, dx / d, dy / d, dz / d, d);
     return !hit || target(hit.solid);
+  }
+
+  /** Is there a whole window in between? For touches() it is not there. */
+  throughGlass(x, y, z, x1, y1, z1) {
+    const d = Math.hypot(x1 - x, y1 - y, z1 - z) || 1;
+    return panesBetween(this.world, { x, y, z }, [(x1 - x) / d, (y1 - y) / d, (z1 - z) / d], d).length > 0;
   }
 
   useDoor(p, id) {
@@ -580,12 +604,18 @@ export class Sim {
   /** Starts nailing up an opening, or pulling the boards off if it has some. Takes a while: see stepBoarding. */
   startBoarding(p, op) {
     const o = this.openings[op], left = this.world.boards[op];
-    if (!o || p.boardOp >= 0 || p.air || this.t - this.boardT[op] < BOARD_SETTLE_MS || !(left || (p.planks > 0 && holdsBoards(o, this.world.ruin)))) return;
+    if (!o || p.job || p.air || this.t - this.boardT[op] < BOARD_SETTLE_MS || !(left || (p.planks > 0 && holdsBoards(o, this.world.ruin)))) return;
     if (Math.abs(o.y - p.y) > SAME_FLOOR || Math.hypot(o.x - p.x, o.z - p.z) > BOARD.reach + REACH_SLACK) return;
     if (!this.handsOn(p, o, s => s.board === op || s.brk === o.piece) || (!left && !this.shutOpening(o, p))) return;
-    Object.assign(p, { boardOp: op, boardAt: this.t, moving: false, sprint: false });
-    Object.assign(this.aux.get(p.id), { boardX: p.x, boardZ: p.z });
+    this.startJob(p, JOB.BOARD, op);
   }
+
+  /** Something that takes a while and both hands: he stands still. */
+  startJob(p, job, jobId) {
+    Object.assign(p, { job, jobId, jobAt: this.t, moving: false, sprint: false });
+    Object.assign(this.aux.get(p.id), { jobX: p.x, jobZ: p.z });
+  }
+  dropJob(p) { p.job = JOB.NONE; p.jobId = p.jobAt = 0; }
 
   /** Makes an opening ready for planks: nobody in it, the door shut (if there still is one). */
   shutOpening(o, by) {
@@ -597,24 +627,22 @@ export class Sim {
   }
 
   stepBoarding(p, dt) {
-    const op = p.boardOp, spent = this.t - p.boardAt, prying = this.world.boards[op] > 0, knocks = ms => Math.floor(ms / BOARD.knockEveryMs);
+    const op = p.jobId, spent = this.t - p.jobAt, prying = this.world.boards[op] > 0, knocks = ms => Math.floor(ms / BOARD.knockEveryMs);
     if (spent < (prying ? BOARD.pryMs : BOARD.buildMs)) {
       if (!prying && knocks(spent) > knocks(spent - dt)) this.noise('hammer', p);
       return;
     }
-    this.dropPlanks(p);
+    this.dropJob(p);
     if (!prying && !(holdsBoards(this.openings[op], this.world.ruin) && this.shutOpening(this.openings[op], p))) return;
     if (!prying) p.planks--;
     this.setBoards(op, prying ? 0 : BOARD.hp);
     this.emit(prying ? 'boardOff' : 'boardUp', { op, by: p.id });
   }
 
-  dropPlanks(p) { p.boardOp = -1; p.boardAt = 0; }
-
   setBoards(op, left) {
     if (!left !== !this.world.boards[op]) {
       this.boardT[op] = this.t;
-      for (const p of this.players) if (p.boardOp === op) this.dropPlanks(p);         // somebody else was quicker
+      for (const p of this.players) if (p.job === JOB.BOARD && p.jobId === op) this.dropJob(p);         // somebody else was quicker
     }
     this.world.boards[op] = left;
   }
@@ -628,7 +656,7 @@ export class Sim {
     if (Math.abs(spot.y - p.y) > SAME_FLOOR || Math.min(Math.hypot(nx - p.x, nz - p.z), Math.hypot(exit.x - p.x, exit.z - p.z)) > SPOT.reach + REACH_SLACK) return;
     const own = s => s.prop === spot.prop, y = spot.y + Math.min(0.9, (box.y1 - spot.y) * 0.7);
     const reachable = [0.6, 1].some(h => [[nx, nz], [spot.x, spot.z], [exit.x, exit.z]]
-      .some(([x, z]) => this.touches(p.x, p.y + h, p.z, x, y, z, own)));
+      .some(([x, z]) => this.touches(p.x, p.y + h, p.z, x, y, z, own) && !this.throughGlass(p.x, p.y + h, p.z, x, y, z)));
     if (!reachable) return;
     p.spot = id;
     this.place(p, spot.x, spot.y, spot.z);
@@ -654,23 +682,20 @@ export class Sim {
     this.noise('taunt', p);
   }
 
-  dropDecoy(p) {
-    if (p.decoys < 1) return;
-    p.decoys--;
-    const ringAt = this.t + DECOY.fuseMs;
-    const d = { id: ++this.decoyCount, x: p.x, y: floorUnder(this.world, p.x, p.y, p.z, DECOY_FOOT), z: p.z, ringAt, until: ringAt + DECOY.ringMs, by: p.id, nextRing: ringAt };
-    this.decoys.push(d);
-    this.emit('decoy', { by: p.id, x: d.x, y: d.y, z: d.z });
-  }
-
   // ---- the Sahur call -------------------------------------------------------------------
 
   startCall(p) {
     if (this.t < p.callReadyAt - TIMER_SLACK_MS || this.call) return;
     p.callReadyAt = this.t + CALL.cooldownMs;
-    const targets = this.freeHiders.filter(q => ears(q, p) <= CALL.radius).map(q => q.id);
+    const targets = this.freeHiders.filter(q => ears(q, p) <= CALL.radius && !this.looksAt(p, q)).map(q => q.id);
     this.call = { at: this.t, by: p.id, x: p.x, y: p.y, z: p.z, targets, answered: [], failed: [], done: false };
     this.emit('call', { by: p.id, x: p.x, y: p.y, z: p.z });
+  }
+
+  /** Does he see that one standing before him? Then there is nothing to ask, and nothing to answer. */
+  looksAt(p, q) {
+    return q.spot < 0 && Math.hypot(q.x - p.x, q.z - p.z) <= PANIC_R && Math.abs(angDiff(Math.atan2(p.x - q.x, p.z - q.z), p.yaw)) < CALL.sight
+      && lineOfSight(this.world, { x: p.x, y: p.y + ROLE.seeker.eye, z: p.z }, { x: q.x, y: q.y + 0.7, z: q.z });
   }
 
   answerCall(p) {
@@ -714,6 +739,7 @@ export class Sim {
     const aux = this.aux.get(p.id), swing = aux.swing;
     if (!swing || this.t < swing.at + SWING.windupMs) return;
     if (!swing.spent) this.strike(p, swing);
+    if (this.defence.batted(p)) swing.struck = true;
     if (this.t < swing.at + SWING.windupMs + SWING.activeMs) return;
     aux.swing = null;
     if (!swing.struck) {
@@ -751,15 +777,15 @@ export class Sim {
       const late = this.players.find(q => q.spot === piece.spot);        // slipped in just now, after the seeker had aimed
       if (late) this.throwOut(late);
     }
-    const blow = (b, { x, y, z }) => this.wreck(this.world.ruin.hit(hitCode(b, x, y, z, p.x, p.y + HAND, p.z)));
+    const blow = (b, { x, y, z }) => this.wreck(this.world.ruin.hit(hitCode(b, x, y, z, p.x, p.y + HAND, p.z)), undefined, true);
     const c = blow(piece, target.at);
     // Glass alone does not stop a bat: the same blow cracks the wall under the window, so the next one there lets him through.
     if (piece.kind === 'window') blow(this.pieces[piece.host], { ...target.at, y: piece.storey * STOREY_H + KNEE });
     this.emit(c.out.length || c.broken.length ? 'break' : 'crack', { piece: piece.id, by: p.id });
   }
 
-  /** Everything that follows from a change of the ruin: collision, doors that are gone, people whose cover is gone, boards without a frame. */
-  wreck(c, thrown) {
+  /** Everything that follows from a change of the ruin: collision, doors that are gone, people whose cover is gone, boards without a frame, loot. */
+  wreck(c, thrown, byBat = false) {
     applyChange(this.world, c);
     for (const id of c.broken) {
       const b = this.pieces[id];
@@ -768,6 +794,7 @@ export class Sim {
       if (op && this.world.boards[op.index]) this.setBoards(op.index, 0);
       const inside = b.spot >= 0 && this.players.find(q => q.spot === b.spot);
       if (inside) { this.throwOut(inside); thrown?.(inside); }
+      if (b.prop >= 0) this.defence.boxBroken(b.prop, byBat);
     }
     for (const o of this.openings) if (this.world.boards[o.index] && c.touched.has(this.pieces[o.piece].host) && !holdsBoards(o, this.world.ruin)) this.setBoards(o.index, 0);
     return c;
@@ -836,6 +863,7 @@ export class Sim {
     const spot = this.level.spots[q.spot];
     q.status = 'caught';
     q.caughtAt = this.t;
+    this.defence.bonked(q);
     q.revealUntil = q.stunUntil = 0;
     q.spot = -1;
     if (spot) this.place(q, spot.exit.x, spot.y, spot.exit.z); else this.place(q, q.x, q.y, q.z);
@@ -873,6 +901,7 @@ export class Sim {
     for (const p of this.freeHiders) if (p.spot < 0) this.meetWave(p);
     if (spent) return;
     for (const o of this.openings) if (this.world.boards[o.index] && o.storey === storeyAt(this.slam.y) && breakDistance(o, x, z) <= front) this.setBoards(o.index, 0);
+    this.defence.slammed(x, z, storeyAt(this.slam.y), front);
     this.wreck(this.world.ruin.slamTo(slamCode(this.pieces, x, z, storeyAt(this.slam.y)), front), q => this.knock(q));
   }
 
@@ -894,14 +923,28 @@ export class Sim {
     else if (now >= aux.waveT + WAVE_GRACE_MS) this.knock(p);
   }
 
-  /** Knocked down. A client launches its own actor when it sees stunUntil rise; bots are launched here. */
+  /** Knocked down by the wave. */
   knock(p) {
-    const aux = this.aux.get(p.id), dx = p.x - this.slam.x, dz = p.z - this.slam.z, d = Math.hypot(dx, dz) || 1;
-    p.stunUntil = this.t + SLAM.stunMs;
-    this.dropPlanks(p);
-    Object.assign(aux, { waveDone: true, knockX: p.x, knockZ: p.z, credit: undefined, moveT: this.t });
-    if (p.bot) Object.assign(aux.actor, { vx: dx / d * SLAM.knockOut, vz: dz / d * SLAM.knockOut, vy: SLAM.knockUp, grounded: false });
+    this.aux.get(p.id).waveDone = true;
+    this.tumble(p, { dx: p.x - this.slam.x, dz: p.z - this.slam.z, v: SLAM.knockOut, up: SLAM.knockUp, ms: SLAM.stunMs, kind: 0 });
     this.emit('knock', { target: p.id });
+  }
+
+  /**
+   * A kid off his feet for `ms`, thrown towards (dx, dz). kind: 0 slam, 1 blast, 2 his own shotgun, 3 the spin of a rocket. A client
+   * launches its own actor when it sees stunUntil rise; bots are launched here.
+   */
+  tumble(p, { dx, dz, v, up, ms, kind }) {
+    Object.assign(p, { stunUntil: Math.max(p.stunUntil, this.t + ms), stunDir: dirOf(dx, dz), stunKind: kind });
+    this.dropJob(p);
+    this.launch(p, p.stunDir, v, up);
+  }
+
+  /** Sends a body flying and lets the client's version of that pass the check of moves. */
+  launch(p, dir, v, up) {
+    const aux = this.aux.get(p.id), yaw = yawOf(dir);
+    Object.assign(aux, { knockX: p.x, knockZ: p.z, credit: undefined, moveT: this.t });
+    if (p.bot && (v || up)) Object.assign(aux.actor, { vx: -Math.sin(yaw) * v, vz: -Math.cos(yaw) * v, vy: up, grounded: false });
   }
 
   /** Out of a hiding spot, by choice or because it has just been smashed. */
@@ -918,13 +961,14 @@ export class Sim {
     const aux = this.aux.get(p.id), { history } = aux;
     if (!p.air) aux.footY = p.y;                                  // falling off broken furniture is no jump
     const h = p.crouch ? ROLE.hider.crouchHeight : ROLE.hider.height;
-    history.push({ t: this.t, x: p.x, y: p.y, z: p.z, h, lift: p.y - aux.footY, spot: p.spot, ep: p.ep, seen: p.bot ? this.t : aux.seenT });
+    history.push({ t: this.t, x: p.x, y: p.y, z: p.z, h, yaw: p.yaw, lift: p.y - aux.footY, spot: p.spot, ep: p.ep, seen: p.bot ? this.t : aux.seenT });
     while (history[0].t < this.t - HISTORY_MS) history.shift();
   }
 
   /** Where the player was at time t, as far back as the history goes. */
   sample(p, t) {
     const history = this.aux.get(p.id).history;
+    if (!history.length) return { t: this.t, x: p.x, y: p.y, z: p.z, h: body(p).height, yaw: p.yaw, lift: 0, spot: p.spot, ep: p.ep, seen: this.t };        // the first tick of a new host
     let i = history.length - 1;
     while (i > 0 && history[i].t > t) i--;
     const a = history[i], b = history[i + 1];
@@ -947,8 +991,9 @@ export class Sim {
     while (this.log.length && this.log[0].t < this.t - EVENT_MS) this.log.shift();
     if (isActive(this.phase)) {
       this.runBots(dt);
-      for (const p of this.players) if (p.status === 'alive') { this.record(p); if (p.boardOp >= 0) this.stepBoarding(p, dt); }
+      for (const p of this.players) if (p.status === 'alive') { this.record(p); if (p.job === JOB.BOARD) this.stepBoarding(p, dt); }
     }
+    if (this.phase === PHASE.HIDING) this.defence.step(dt);
     if (this.phase === PHASE.SEEKING) this.stepSeeking(dt);
     if (this.phase === PHASE.RESULTS && !this.nextLevelReady && this.t - this.phaseStart > 1500) {
       this.nextLevelReady = true;                                 // generating a map takes a moment: do it while nobody moves
@@ -958,7 +1003,9 @@ export class Sim {
       this.slam = null;
       for (const p of this.players) p.slamAt = 0;
     }
-    if (this.phaseEnd && this.t >= this.phaseEnd) {
+    if (this.phase === PHASE.SEEKING && this.wood.falls >= WOOD.falls) {            // he has fallen for good: nothing else counts any more, not even the clock
+      if (this.t >= this.wood.guardUntil - WOOD.guardMs) this.endRound('hiders', 'timber');
+    } else if (this.phaseEnd && this.t >= this.phaseEnd) {
       if (this.phase === PHASE.HIDING) this.startSeeking();
       else if (this.phase === PHASE.SEEKING) this.endRound('hiders', 'time');
       else this.leaveResults();
@@ -968,13 +1015,6 @@ export class Sim {
   stepSeeking(dt) {
     for (const p of this.players) if (p.status === 'alive') this.motionNoise(p);
     for (const p of this.freeHiders) this.stepHider(p, dt);
-    this.decoys = this.decoys.filter(d => this.t < d.until);
-    for (const d of this.decoys) {
-      d.y = floorUnder(this.world, d.x, d.y, d.z, DECOY_FOOT);         // the floor or the table under it may be gone
-      if (this.t < d.nextRing) continue;
-      d.nextRing += DECOY_RING_EVERY_MS;
-      this.noise('decoy', { id: d.by }, d.x, d.z, d.y);
-    }
     if (this.t >= this.pingAt && this.t < this.phaseEnd) {
       this.pingAt += FINAL.pingEveryMs;
       for (const p of this.freeHiders) if (p.spot < 0) this.noise('ping', p);
@@ -982,6 +1022,7 @@ export class Sim {
     this.stepCall();
     this.stepSwing(this.seeker);
     this.stepSlam(this.seeker, dt);
+    this.defence.step(dt);
     this.checkEnd();
   }
 
@@ -992,7 +1033,7 @@ export class Sim {
 
   stepHider(p, dt) {
     const aux = this.aux.get(p.id);
-    aux.survivedMs += dt;
+    if (p.spot < 0) aux.survivedMs += dt;                         // sleeping under a bed is safe, but no feat
     while (aux.survivedMs >= 1000) { aux.survivedMs -= 1000; this.award(p, SCORE.survivePerSec); }
     if (p.spot < 0) { p.breath = Math.min(1, p.breath + dt / BREATH_RECOVER_MS); return; }
     p.breath = Math.max(0, p.breath - dt / SPOT.stuffyMs);
@@ -1034,6 +1075,7 @@ export class Sim {
       const { input, actions } = aux.brain.think({
         t: this.t, world: this.world, level: this.level, self: Object.assign(aux.self, p, { actor: a }), phase: this.phase, phaseEnd: this.phaseEnd,
         players: this.players, events, spotsTaken: p.role === 'seeker' ? nobody : spotsTaken, call: this.call, slam: this.slam,
+        things: this.things, opened: this.opened, wood: this.wood, seekerId: this.seekerId,
       }, dt);
       stepActor(this.world, a, input, dt / 1000, moveMods(this, p));
       p.yaw = a.yaw; p.pitch = a.pitch;
@@ -1050,18 +1092,18 @@ export class Sim {
       phase: this.phase, phaseStart: this.phaseStart, phaseEnd: this.phaseEnd, round: this.round, rounds: this.rounds,
       seed: this.seed, seekerId: this.seekerId, leaderId: this.leaderId, eid: this.eventId,
       settings: { ...this.settings }, doors: [...this.world.doors], log: [...this.world.ruin.log], boards: this.world.boards.slice(), slam: this.slam && { ...this.slam },
-      players: this.players.map(p => ({ ...p })),
-      decoys: this.decoys.map(({ nextRing, ...d }) => d),
+      players: this.players.map(p => ({ ...p, bag: p.bag.map(slot => [...slot]) })),
+      things: this.things.map(d => ({ ...d })), opened: [...this.opened], drawn: [...this.drawn], wood: { ...this.wood, jolt: { ...this.wood.jolt } },
       call: this.call && { ...this.call, answered: [...this.call.answered], failed: [...this.call.failed], targets: [...this.call.targets] },
       events: this.recentEvents(), results: this.results && { ...this.results },
     };
   }
 
-  /** At most MAX_EVENTS; when crowded, the oldest footsteps and hammer blows go first. */
+  /** At most MAX_EVENTS; when crowded, the oldest footsteps, hammer blows, shots and things picked up go first. */
   recentEvents() {
     let extra = this.log.length - MAX_EVENTS;
     if (extra <= 0) return [...this.log];
-    return this.log.filter(e => !(extra > 0 && (e.kind === 'step' || e.kind === 'hammer') && extra--)).slice(-MAX_EVENTS);
+    return this.log.filter(e => !(extra > 0 && (QUIET.has(e.kind) || e.box === PICKED_UP) && extra--)).slice(-MAX_EVENTS);
   }
 }
 

@@ -50,9 +50,10 @@ export class HostRunner {
     this.snapshot = null;
     this.badSteps = 0;
     this.faults = 0;
+    this.secret = Math.floor(Math.random() * 2 ** 32);                        // what is in the furniture; never leaves this object
     this.sim = restore
-      ? SimClass.restore(structuredClone(restore), { term, getLevel, peers })
-      : new SimClass({ seed: seed ?? Math.floor(Math.random() * 0x7fffffff), term, getLevel });
+      ? SimClass.restore(structuredClone(restore), { term, getLevel, peers, secret: this.secret })
+      : new SimClass({ seed: seed ?? Math.floor(Math.random() * 0x7fffffff), term, getLevel, secret: this.secret });
     this.members = new Set(this.sim.snapshot().players.filter(p => !p.bot).map(p => p.id));
     this.last = clock.now();
     this.replayUntil = restore ? this.last + REPLAY_MS : 0;
@@ -193,7 +194,7 @@ export class HostRunner {
     // One bad tick is skipped. If the state itself is broken, go back to the last state that could be published.
     if (++this.badSteps === MAX_BAD_STEPS && this.snapshot) {
       this.guard('restore', () => {
-        this.sim = this.SimClass.restore(structuredClone(this.snapshot), { term: this.term, getLevel, peers: this.members });
+        this.sim = this.SimClass.restore(structuredClone(this.snapshot), { term: this.term, getLevel, peers: this.members, secret: this.secret });
       });
       this.badSteps = 0;
     }

@@ -45,7 +45,7 @@ test('kids get bonked and sent to bed, nobody is cooked', () => {
 
 test('the narrator speaks short lines, Italian with an Italian voice and English otherwise', () => {
   for (const [langs, hidden] of [[['en-US', 'it-IT'], /Too easy/], [['en-US'], /Troppo/]]) {
-    for (const id of ['pick', 'hello', 'hide', 'count', 'seek', 'caught', 'dodge', 'last', 'seekerWins', 'hidersWin', 'test']) {
+    for (const id of ['pick', 'hello', 'ready', 'count', 'seek', 'armed', 'snap', 'blind', 'bricks', 'down', 'timber', 'caught', 'dodge', 'last', 'seekerWins', 'hidersWin', 'test']) {
       const synth = speaker(langs);
       narrator(synth).say(id, 3);
       assert.equal(synth.said.length, 1, id);
@@ -57,7 +57,7 @@ test('the narrator speaks short lines, Italian with an Italian voice and English
 
 test('an important line cuts off a lesser one, never the other way round, and the music comes back', () => {
   const synth = speaker(), n = narrator(synth);
-  n.say('hide', 1); n.say('dodge');
+  n.say('ready', 1); n.say('dodge');
   assert.equal(synth.said.length, 1);
   assert.equal(n.ducked, true);
   n.say('last');

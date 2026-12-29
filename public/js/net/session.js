@@ -158,11 +158,16 @@ class Session {
     this.#pump();
   }
 
-  /** Queues a game action. It is repeated until the host confirms it, and applied exactly once, in order. */
+  /**
+   * Queues a game action. It is repeated until the host confirms it, and applied exactly once, in order.
+   * @returns its number: done once `ack` of this player has reached it. 0 before the first snapshot, or if it was not taken.
+   */
   action(type, ...args) {
-    if (this.status === 'closed' || this.#queue.length >= MAX_QUEUE) return;
-    this.#queue.push({ seq: this.#synced ? ++this.#seq : 0, body: [type, ...args], ackedAt: null });
+    if (this.status === 'closed' || this.#queue.length >= MAX_QUEUE) return 0;
+    const seq = this.#synced ? ++this.#seq : 0;
+    this.#queue.push({ seq, body: [type, ...args], ackedAt: null });
     if (this.clock.now() - this.#lastSent >= ACTION_GAP_MS) this.#transmit();
+    return seq;
   }
 
   #pump() {

@@ -1,8 +1,8 @@
 // What stands in the garden besides the hiding places. Same rules as in props.js.
 import { LAYER as L } from './world-textures.js';
 import { STRIDE, rgb } from './world-geo.js';
-import { BULBS, WOOD, METAL, CERAMIC, RUBBER, TERRACOTTA, SOIL, PAPER } from './world-look.js';
-import { pick, DEEP } from './props-kit.js';
+import { BULBS, WOOD, METAL, CERAMIC, CLOTH, RUBBER, TERRACOTTA, SOIL, PAPER } from './world-look.js';
+import { pick, DEEP, well, rear, lump, garment, sheet } from './props-kit.js';
 import { shoeBench } from './props-home.js';
 
 function tree(g, { rnd }) {
@@ -19,13 +19,25 @@ function tree(g, { rnd }) {
     g.paint(WOOD.painted, L.GRAIN); g.box(0, 0, -0.24, 0.17, 0.22, 0.15, 0); g.paint('#8f3b30', L.GRAIN); g.at(0, 0.22, -0.25, { rx: 0.25 }, () => g.box(0, 0, 0, 0.22, 0.02, 0.22, 0)); g.paint('#1d1a1c'); g.at(0, 0.13, -0.316, { rx: -Math.PI / 2 }, () => g.cyl(0, 0, 0, 0.026, 0.026, 0.003, 8)); });
 }
 /** A family saloon that has seen a few winters. */
-function car(g, { rnd, glow, halo }) {
+function car(g, { rnd, glow, halo, part, loot, bare }) {
   const c = rgb(pick(rnd, ['#7d2a26', '#2f4a6b', '#a7acb0', '#3f5a48', '#d9d6cd', '#5b6f85'])), dark = '#1f2126', glass = '#2b3846', S = g.simple;
   g.paint(dark); g.box(0, 0.2, 0, 1.56, 0.16, 3.5, 0, 't');
   // body: cross-sections from the nose to the tail, [z, half width, height of the bonnet, of its edge, bottom]
   const cut = [[-1.93, 0.74, 0.58, 0.52, 0.36], [-1.88, 0.83, 0.66, 0.6, 0.28], [-1.6, 0.9, 0.74, 0.69, 0.24], [-0.88, 0.93, 0.83, 0.78, 0.24], [0.3, 0.94, 0.86, 0.81, 0.24], [1.22, 0.93, 0.89, 0.83, 0.24], [1.72, 0.89, 0.88, 0.81, 0.26], [1.88, 0.84, 0.82, 0.74, 0.3], [1.93, 0.77, 0.74, 0.66, 0.38]];
   const ring = ([z, w, top, edge, low]) => { const half = [[w * 0.93, low], [w * 0.985, low + 0.1], [w, 0.56 * edge + 0.44 * low + 0.06], [w * 0.975, edge], [w * 0.88, top], [w * 0.45, top + 0.02]]; return [...half, ...half.map(([x, y]) => [-x, y]).reverse()].map(([x, y]) => [x, y, z]); };
   g.paint(c); g.skin(cut.map(ring), { capStart: true, capEnd: true, flip: true });
+  // the boot: a lid with a gap round it; searched, it is up and somebody's holiday is in the way
+  const lid = (z, y) => [[0.7, y, z], [-0.7, y, z]], deck = [lid(1.4, 0.912), lid(1.7, 0.905), lid(1.885, 0.838), lid(1.945, 0.7)];
+  part({ at: [0, 0.905, 1.4], turn: [-1.12, 0, 0.02] }, g => {
+    g.paint(c.map(v => v * 0.35)); for (const s of [-1, 1]) deck.slice(1).forEach(([, ], i) => { const [y0, z0] = [deck[i][0][1], deck[i][0][2]], [y1, z1] = [deck[i + 1][0][1], deck[i + 1][0][2]], a = s * 0.7, b = s * 0.712, q = [[a, y0 + 0.002, z0], [b, y0 + 0.002, z0], [b, y1 + 0.002, z1], [a, y1 + 0.002, z1]]; if (s > 0) q.reverse(); g.quad(...q); });
+    g.paint(c); for (let i = 0; i < 3; i++) g.quad(deck[i + 1][0], deck[i][0], deck[i][1], deck[i + 1][1]); g.paint(METAL.chrome); g.box(0, 0.79, 1.925, 0.16, 0.022, 0.02, 0, 'f');
+  }, g => { g.paint('#3a3d42'); for (let i = 0; i < 3; i++) g.quad(...[deck[i + 1][1], deck[i][1], deck[i][0], deck[i + 1][0]].map(([x, y, z]) => [x * 0.98, y - 0.03, z - 0.01])); g.paint(CERAMIC); g.box(0, 0.85, 1.75, 0.3, 0.02, 0.05, 0); });
+  bare(g => {
+    g.paint('#121316'); g.quad([0.68, 0.915, 1.42], [-0.68, 0.915, 1.42], [-0.68, 0.911, 1.72], [0.68, 0.911, 1.72]); g.quad([0.68, 0.911, 1.72], [-0.68, 0.911, 1.72], [-0.68, 0.72, 1.952], [0.68, 0.72, 1.952]);
+  }); bare(g => {
+    g.paint('#7b4e35'); g.at(-0.32, 0.8, 1.64, { ry: 0.2, rz: 0.1 }, () => { g.box(0, 0, 0, 0.52, 0.3, 0.26, 0.02); g.paint(METAL.brass); g.box(0, 0.12, 0.135, 0.1, 0.05, 0.014, 0); }); g.paint(RUBBER); g.at(0.36, 0.84, 1.62, { rx: 0.35 }, () => g.lathe(0, 0, 0, [[0.14, 0], [0.24, 0.02], [0.25, 0.09], [0.16, 0.12], [0.13, 0.08]], 14, { capEnd: true })); lump(g, 0.05, 0.94, 1.7, 0.4, 0.2, 0.26, '#d9493c', 0.4, L.QUILT); g.paint('#f7c62f'); g.box(0.1, 0.9, 1.5, 0.07, 0.34, 0.07, 0);
+  }, [0, 0.72, 1.6]);
+  loot({ at: [0.45, 0, 2.3], from: [0, 0.9, 1.6], ry: 0.5, hop: 0.4, late: 0.3 }, g => garment(g, CLOTH.sky, { r: 0.6 })); loot({ at: [-0.4, 0, 2.28], from: [0, 0.9, 1.6], ry: 0.3, hop: 0.5, late: 0.45 }, g => { g.paint('#d9493c'); g.ball(0, 0.12, 0, 0.12, 0.12, 0.12, 9); g.paint(PAPER); g.at(0, 0.12, 0, { rz: 0.5 }, () => g.lathe(0, 0, 0, [[0.1205, -0.015], [0.1215, 0], [0.1205, 0.015]], 12)); });
   // cabin: glass all round, then roof and pillars
   const box = ([y, w, z0, z1, r]) => { const p = [], hw = w / 2 - r, hd = (z1 - z0) / 2 - r, m = (z0 + z1) / 2; for (const [sx, sz, a0] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]]) for (let i = 0; i <= 2; i++) { const a = (a0 + i / 2) * Math.PI / 2; p.push([sx * hw + Math.cos(a) * r, y, m + sz * hd + Math.sin(a) * r]); } return p; };
   g.paint(glass); g.skin([box([0.82, 1.62, -0.98, 1.36, 0.12]), box([1.3, 1.24, -0.22, 0.86, 0.12])]);
@@ -64,21 +76,31 @@ function lamp(g, { glow, hue }) {
   g.paint(c); for (const [x, z] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) g.tube([[x * 0.066, y, z * 0.066], [x * 0.106, y + 0.26, z * 0.106]], 0.009, 4); g.skin([sq(0.127, y + 0.245), sq(0.127, y + 0.26), sq(0.127, y + 0.26), sq(0.038, y + 0.34), sq(0.038, y + 0.34), sq(0.034, y + 0.36)], { capStart: true, capEnd: true }); g.ball(0, y + 0.38, 0, 0.022, 0.026, 0.022, 6);
 }
 /** Slatted wooden crates in the garden, removal boxes and a toolbox in the shed. */
-function crate(g, { rnd, room }) {
+function crate(g, { rnd, room, part, loot, shut, bare }) {
   if (room) {
     const one = (x, y, z, w, h, d, ry) => g.at(x, y, z, { ry }, () => { g.paint('#b98f5e'); g.box(0, 0, 0, w, h, d, 0); g.paint('#d9c39a'); g.box(0, 0.001, 0, w * 0.14, h + 0.003, d + 0.006, 0, 'blr'); g.paint(PAPER); g.box(-w * 0.27, h * 0.55, -d / 2 - 0.002, w * 0.26, h * 0.24, 0.002, 0, 'kbtlr'); });
-    one(0, 0, 0.02, 0.86, 0.5, 0.8, 0.05 - rnd() * 0.1); one(-0.14, 0.5, 0.06, 0.52, 0.36, 0.5, 0.35 * rnd());
-    g.at(0.28, 0.5, -0.05, { ry: 1.3 }, () => { g.paint('#a23327'); g.box(0, 0, 0, 0.4, 0.15, 0.2, 0.016); g.paint(DEEP('#a23327', 0.7)); g.box(0, 0.15, 0, 0.38, 0.03, 0.18, 0, 'b'); g.paint(METAL.steel); g.tube([[-0.12, 0.17, 0], [-0.1, 0.24, 0], [0.1, 0.24, 0], [0.12, 0.17, 0]], 0.011, 4); });
+    one(0, 0, 0.02, 0.86, 0.5, 0.8, 0.05 - rnd() * 0.1); const ry = 0.35 * rnd(); one(-0.14, 0.5, 0.06, 0.52, 0.36, 0.5, ry);
+    bare(g => g.at(-0.14, 0.86, 0.06, { ry }, () => { g.paint('#d8b684'); for (const s of [-1, 1]) { g.at(s * 0.26, 0, 0, { rz: s * (s > 0 ? -0.75 : -0.35) }, () => g.box(s * 0.13, 0, 0, 0.26, 0.012, 0.48, 0)); g.at(0, 0, s * 0.25, { rx: s * (s > 0 ? -0.9 : 0.75) }, () => g.box(0, 0, s * 0.12, 0.5, 0.012, 0.24, 0)); } well(g, 0, 0.004, 0, 0.49, 0.47, '#2a1c12'); lump(g, -0.08, 0.03, 0.04, 0.32, 0.16, 0.3, PAPER, 0.4, L.FLAT); g.paint('#3f7fc4'); g.at(0.12, 0.0, -0.08, { rz: -0.3, rx: 0.2 }, () => g.box(0, 0, 0, 0.14, 0.18, 0.1, 0)); g.paint('#e3b23c'); g.ball(-0.02, 0.1, -0.13, 0.08, 0.08, 0.08, 8); }), [-0.14, 0.84, 0.06]);
+    bare(g => { g.paint('#8a6238'); g.at(0.1, 0.18, -0.41, {}, () => { g.quad([0.26, 0, 0], [-0.12, 0.02, 0], [-0.2, 0.24, 0], [0.22, 0.27, 0]); }); g.paint(PAPER); lump(g, 0.12, 0.32, -0.4, 0.3, 0.18, 0.12, PAPER, 0.2, L.FLAT); lump(g, 0.02, 0.27, -0.41, 0.16, 0.12, 0.1, '#e9dcc0', 0.2, L.FLAT); });          // somebody was in a hurry
+    const F = [0.28, 0.5, -0.05]; g.at(...F, { ry: 1.3 }, () => {
+      g.paint('#a23327'); g.box(0, 0, 0, 0.4, 0.15, 0.2, 0.016);
+      part({ at: [0, 0.15, 0.09], by: [0, 0.01, 0], turn: [1.75, 0, 0] }, g => { g.paint(DEEP('#a23327', 0.7)); g.box(0, 0.15, 0, 0.38, 0.03, 0.18, 0); g.paint(METAL.steel); g.tube([[-0.12, 0.17, 0], [-0.1, 0.24, 0], [0.1, 0.24, 0], [0.12, 0.17, 0]], 0.011, 4); });
+      bare(g => { well(g, 0, 0.152, 0, 0.36, 0.17); g.paint(METAL.steel); g.at(-0.05, 0.15, 0, { rz: 0.35 }, () => g.box(0, 0, 0, 0.03, 0.02, 0.15, 0)); g.paint('#e3b23c'); g.at(0.08, 0.13, 0.01, { rz: -0.4 }, () => g.box(0, 0, 0, 0.03, 0.16, 0.03, 0)); g.paint('#a8743f', L.GRAIN); g.at(0.0, 0.14, -0.03, { rz: 1.1 }, () => g.box(0, 0, 0, 0.025, 0.2, 0.025, 0)); });
+    });
+    for (let i = 0; i < 2; i++) loot({ at: [-0.3 + i * 0.5, 0, -0.68 - i * 0.12], from: [-0.1, 0.8, 0], ry: 0.6 + i * 2, late: 0.3 + i * 0.2 }, g => (i ? lump(g, 0, 0.06, 0, 0.18, 0.12, 0.15, PAPER, 0, L.FLAT) : sheet(g, '#d9c39a', 0.3, 0.3)));
     return;
   }
-  const S = g.simple, one = (x, y, z, w, h, ry, c) => g.at(x, y, z, { ry }, () => {
+  const S = g.simple, one = (g, x, y, z, w, h, ry, c, lid) => g.at(x, y, z, { ry }, () => {
     g.paint(DEEP(c, 0.4)); g.box(0, 0.02, 0, w - 0.06, h - 0.04, w - 0.06, 0, 'b'); g.paint(c, L.GRAIN); const n = 4, H = h / n;
     for (let i = 0; i < n; i++) { for (const s of [-1, 1]) { g.box(0, i * H + 0.01, s * (w / 2 - 0.012), w, H - 0.022, 0.024, 0, s > 0 ? 'f' : 'k'); g.box(s * (w / 2 - 0.012), i * H + 0.01, 0, 0.024, H - 0.022, w - 0.04, 0, s > 0 ? 'lfk' : 'rfk'); } }
-    for (const a of [-1, 1]) for (const b of [-1, 1]) g.box(a * (w / 2 - 0.045), 0, b * (w / 2 - 0.045), 0.05, h, 0.05, 0, 'b'); if (!S) for (let i = 0; i < 5; i++) g.box(0, h - 0.02, (i - 2) * w * 0.192, w - 0.02, 0.018, w * 0.172, 0, 'b'); else g.box(0, h - 0.02, 0, w - 0.02, 0.018, w - 0.03, 0, 'b');
-  });
-  one(0, 0, 0, 0.84, 0.56, 0.05 - rnd() * 0.1, '#b08a5c');
-  if (rnd() < 0.5) one(-0.14, 0.56, 0.08, 0.5, 0.34, 0.35 * rnd(), '#c39a66');
-  else { for (const [x, z, s] of [[-0.18, 0.1, 1], [0.2, -0.1, 0.8]]) { g.paint(TERRACOTTA); g.lathe(x, 0.56, z, [[0.09 * s, 0], [0.13 * s, 0.17 * s], [0.15 * s, 0.17 * s], [0.15 * s, 0.22 * s], [0.12 * s, 0.22 * s], [0.115 * s, 0.18 * s]], 12); g.paint(SOIL); g.cyl(x, 0.56 + 0.16 * s, z, 0.12 * s, 0.12 * s, 0.02, 8); for (let i = 0; i < (S ? 6 : 12); i++) { const a = i * 2.4; g.paint(i % 4 ? ['#3f7a45', '#56904b', '#75a656'][i % 3] : '#c2574a', L.FLAT, 0.012); g.leaf(x, 0.56 + 0.18 * s, z, Math.cos(a) * 0.5, 1, Math.sin(a) * 0.5, 0.2 * s, rnd); } } }
+    for (const a of [-1, 1]) for (const b of [-1, 1]) g.box(a * (w / 2 - 0.045), 0, b * (w / 2 - 0.045), 0.05, h, 0.05, 0, 'b'); lid(w, h, c);
+  }), top = (g, w, h, c) => { g.paint(c, L.GRAIN); if (!S) for (let i = 0; i < 5; i++) g.box(0, h - 0.02, (i - 2) * w * 0.192, w - 0.02, 0.018, w * 0.172, 0); else g.box(0, h - 0.02, 0, w - 0.02, 0.018, w - 0.03, 0); };
+  const straw = (g, w, h, q) => { well(g, 0, h - 0.045, 0, w - 0.05, w - 0.05, '#2a1c12'); lump(g, -w * 0.14, h - 0.05, 0, w * 0.6, 0.16, w * 0.7, '#e0b95a', 0.3); lump(g, w * 0.2, h - 0.05, -w * 0.12, w * 0.5, 0.14, w * 0.5, '#c99a3c', 0.9); g.paint('#e9c76a'); for (let i = 0; i < (S ? 6 : 12); i++) { const a = i * 2.4; g.at(Math.cos(a) * w * 0.28, h - 0.03, Math.sin(a) * w * 0.28, { rz: Math.cos(a) * -0.8, rx: Math.sin(a) * 0.8 }, () => g.box(0, 0, 0, 0.012, 0.16, 0.004, 0, 'btlr')); } g.paint(q); g.ball(w * 0.08, h + 0.01, w * 0.12, w * 0.12, w * 0.12, w * 0.12, 8); };
+  // the lid of the big one has been pushed aside with everything on it
+  const tip = { at: [0, 0.55, 0], by: [-0.33, 0.012, 0.13], turn: [0, 0.32, 0.05], loose: 0.6 };
+  one(g, 0, 0, 0, 0.84, 0.56, 0.05 - rnd() * 0.1, '#b08a5c', (w, h, c) => { part(tip, g => top(g, w, h, c)); bare(g => straw(g, w, h, '#d9493c'), [0, 0.4, 0]); });
+  if (rnd() < 0.5) { const ry = 0.35 * rnd(); part(tip, g => one(g, -0.14, 0.56, 0.08, 0.5, 0.34, ry, '#c39a66', (w, h, c) => top(g, w, h, c))); }
+  else { const bag = Array.from({ length: 64 }, rnd); part(tip, g => { let next = 0; const dice = () => bag[next++ % 64]; for (const [x, z, s] of [[-0.18, 0.1, 1], [0.2, -0.1, 0.8]]) { g.paint(TERRACOTTA); g.lathe(x, 0.56, z, [[0.09 * s, 0], [0.13 * s, 0.17 * s], [0.15 * s, 0.17 * s], [0.15 * s, 0.22 * s], [0.12 * s, 0.22 * s], [0.115 * s, 0.18 * s]], 12); g.paint(SOIL); g.cyl(x, 0.56 + 0.16 * s, z, 0.12 * s, 0.12 * s, 0.02, 8); for (let i = 0; i < (S ? 6 : 12); i++) { const a = i * 2.4; g.paint(i % 4 ? ['#3f7a45', '#56904b', '#75a656'][i % 3] : '#c2574a', L.FLAT, 0.012); g.leaf(x, 0.56 + 0.18 * s, z, Math.cos(a) * 0.5, 1, Math.sin(a) * 0.5, 0.2 * s, dice); } } }); }
 }
 function flowers(g, { rnd }) {
   const kind = pick(rnd, [['#c94f5a', '#d9a441'], ['#f2ede0', '#d9a441'], ['#d9a53a', '#8a5a2c'], ['#8c6fa8', '#e4d28a'], ['#e3a3ad', '#d9a441']]);

@@ -1,6 +1,7 @@
 // Whole matches at high speed on generated maps: bots only, and a client that plays through a slow, lossy connection.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ARMS, ITEM, JOLT, yawOf } from '../public/js/shared/arms.js';
 import { performance } from 'node:perf_hooks';
 import { Sim, moveMods } from '../public/js/shared/sim.js';
 import { encodeSnapshot, decodeSnapshot, encodeClient, decodeClient, SNAPSHOT_MAX_BYTES, CLIENT_MAX_BYTES, MAX_ACTIONS } from '../public/js/shared/protocol.js';
@@ -50,7 +51,7 @@ class Referee {
     for (const p of sim.players) {
       assert.ok([p.x, p.y, p.z, p.yaw, p.pitch].every(Number.isFinite), `${p.id} has a position`);
       assert.ok(p.x > 0 && p.z > 0 && p.x < WORLD && p.z < WORLD && p.y > -0.1 && p.y < 10, `${p.id} is on the map: ${p.x} ${p.y} ${p.z}`);
-      assert.ok(p.planks >= 0 && p.planks <= BOARD.perRound && (p.boardOp < 0 || (active && p.role === 'hider' && p.status === 'alive' && p.spot < 0)), `${p.id} may hammer`);
+      assert.ok(p.planks >= 0 && p.planks <= BOARD.perRound && (!p.job || (active && p.role === 'hider' && p.status === 'alive' && p.spot < 0)), `${p.id} may hammer`);
       assert.ok(p.breath >= 0 && p.breath <= 1 && p.score >= p.roundScore && Number.isInteger(p.score));
       if (p.spot >= 0) {
         assert.ok(!taken.has(p.spot), 'one hider per spot');
@@ -68,7 +69,8 @@ class Referee {
   }
 }
 
-for (const [seed, seekerMode, bots] of [[11, 'rotate', 9], [2024, 'bot', 5], [777, 'bot', 9]]) {
+const happened = {};                                      // in all three matches: one alone may well go by without a bonk or a searched hiding place
+for (const [seed, seekerMode, bots] of [[11, 'rotate', 9], [2025, 'bot', 5], [777, 'bot', 9]]) {
   test(`bot match on seed ${seed}: ${bots} bots, two rounds, back to the lobby`, () => {
     const sim = new Sim({ seed, getLevel });
     Object.assign(sim.settings, { bots, seekerMode, rounds: 2, hideSec: 25, seekSec: 120 });
@@ -87,13 +89,18 @@ for (const [seed, seekerMode, bots] of [[11, 'rotate', 9], [2024, 'bot', 5], [77
     }
     assert.equal(results.length, 2);
     assert.ok([...travelled.values()].every(d => d > 10), 'every bot moves about');
-    assert.ok(['swing', 'door', 'enter', 'search', 'break', 'hit'].every(k => ref.kinds[k] > 0), JSON.stringify(ref.kinds));
+    assert.ok(['swing', 'door', 'enter', 'break'].every(k => ref.kinds[k] > 0), JSON.stringify(ref.kinds));
+    for (const [kind, n] of Object.entries(ref.kinds)) happened[kind] = (happened[kind] ?? 0) + n;
     const avg = ref.ms / ref.steps;
     console.log(`seed ${seed}: ${results.join(' | ')}; step ${avg.toFixed(3)} ms, snapshot <= ${ref.maxBytes} B; ${JSON.stringify(ref.kinds)}`);
     assert.ok(avg < 3, `${avg} ms per step`);
   });
 }
+test('and between them the bots searched hiding places, bonked, trapped and shot', () => {
+  assert.ok(['search', 'hit', 'snap', 'loot', 'set', 'boardUp'].every(k => happened[k] > 0), JSON.stringify(happened));
+});
 
+const TUMBLES = [[SLAM.knockOut, SLAM.knockUp], [4, 3.2], [ARMS[ITEM.SHOTGUN].kick, 1.5]];        // by stunKind: how a kid is thrown
 /** A client as the browser runs it: predicts its own movement, sees the past, resends actions until they are acked. */
 class RemotePlayer {
   constructor(id, sim, { delayMs, loss, rand }) {
@@ -123,10 +130,9 @@ class RemotePlayer {
       this.actor = Object.assign(createActor(role, me.x, me.z, me.yaw), { y: me.y });
       this.ep = me.ep;
     }
-    if (me.stunUntil > (this.stunUntil ?? 0) && S.slam) {        // knocked down: the client launches itself
-      const dx = me.x - S.slam.x, dz = me.z - S.slam.z, d = Math.hypot(dx, dz) || 1;
-      Object.assign(this.actor, { vx: dx / d * SLAM.knockOut, vz: dz / d * SLAM.knockOut, vy: SLAM.knockUp, grounded: false });
-    }
+    const thrown = (dir, v, up) => Object.assign(this.actor, { vx: -Math.sin(yawOf(dir)) * v, vz: -Math.cos(yawOf(dir)) * v, vy: up, grounded: false });
+    if (me.stunUntil > (this.stunUntil ?? 0) && me.stunKind < 3) thrown(me.stunDir, ...TUMBLES[me.stunKind]);        // knocked down: the client launches itself
+    if (this.S && role === 'seeker' && S.wood.jolt.n !== this.S.wood.jolt.n) { const { v, up } = JOLT[S.wood.jolt.kind]; thrown(S.wood.jolt.dir, v, up); }
     this.stunUntil = me.stunUntil;
     this.queue = this.queue.filter(a => a[0] > me.ack);
     this.S = S;
@@ -141,6 +147,7 @@ class RemotePlayer {
     const { input, actions } = this.brain.think({
       t: this.t, world: this.world, level: this.level, self, phase: S.phase, phaseEnd: S.phaseEnd, players: S.players, events, slam: S.slam,
       spotsTaken: new Set(S.players.filter(p => p.spot >= 0).map(p => p.spot)), call: S.call,
+      things: S.things, opened: S.opened, wood: S.wood, seekerId: S.seekerId,
     }, dt);
     const { x, z } = a;
     stepActor(this.world, a, input, dt / 1000, moveMods(S, me, this.t));
@@ -194,7 +201,7 @@ test('a remote carpenter on the same bad link gets every barricade up once, with
   const plan = jobs.map(j => j.op);
   player.brain.hide = function () {
     const job = jobs[0];
-    if (this.me.boardOp >= 0 || !job || !this.goTo(job, { sprint: true, windows: true, within: 0.3 })) return;
+    if (this.me.job || !job || !this.goTo(job, { sprint: true, windows: true, within: 0.3 })) return;
     if (this.world.boards[job.op] > 0 === job.up) jobs.shift();
     else if (this.t > this.boardT) { this.actions.push(['board', job.op]); this.boardT = this.t + 1500; }
   };

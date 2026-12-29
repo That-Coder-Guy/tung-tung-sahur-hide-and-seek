@@ -20,8 +20,8 @@ Tuning and catalogues: `public/js/shared/constants.js` (READ IT FIRST; change on
   Dead serious about nonsense. No folklore, religion or national costume; no known brainrot character besides Tung Tung.
 - Phases: `lobby -> hiding -> seeking -> results -> (hiding ... next round) -> lobby` after the last round.
   - hiding (default 25 s): seeker is frozen at `level.seekerSpawn` with a blindfold overlay; hiders run and hide.
-  - seeking (default 180 s): seeker hunts. Last 30 s = FINAL: seeker 12% faster, all free hiders pinged every 10 s.
-  - Round ends when all hiders are caught (seeker wins), time runs out (hiders win), the seeker leaves (hiders win,
+  - seeking (default 225 s): seeker hunts. Last 30 s = FINAL: seeker 12% faster, all free hiders pinged every 10 s.
+  - Round ends when enough hiders are caught (seeker wins; addendum 3), he has fallen three times (hiders win), time runs out (hiders win), the seeker leaves (hiders win,
     reason `seeker_left`) or no hiders remain.
 - Seeker rotation: `rotate` = among connected humans, fewest seeks so far, ties by join order. `bot` = an AI Sahur always
   seeks. If a mode can't be satisfied, fall back sensibly (add a bot if needed so there is always 1 seeker + >=1 hider).
@@ -34,7 +34,7 @@ Tuning and catalogues: `public/js/shared/constants.js` (READ IT FIRST; change on
   Pressing before the third beat = failed. This is the meme's lore: he calls three times; if you don't answer, he comes.
 - HIDER actions: sprint (stamina), crouch (silent, low), jump, vault through windows (Sahur is too tall to fit),
   **E** open/close doors and enter/leave hiding spots (one hider per spot), **Q taunt** (points if Sahur is within 14 m, floors counted as above, but makes
-  noise), **F decoy**: drop one alarm clock per round that rings after 3 s and pings the seeker.
+  noise), an **alarm clock**, if they have found one: rings after 3 s and pings the seeker.
   Hidden hiders: `breath` drains over 40 s, then they cough (noise ping) every 9 s until they leave; occupied spots
   rustle softly every 8-14 s (audible close by only). A hider can't re-enter a spot for 1.5 s after leaving one.
 - Caught hiders become ghosts: free spectate (cycle through players).
@@ -82,10 +82,11 @@ never matters, everything is integer arithmetic, and every peer derives the same
 ```
 getPieces(level) = getBreakables -> [{ id, kind: wall|slab|door|window|prop|hedge|rail, storey, x, y, z, box, prop, door, spot, ... }]
 Ruin: sync(log) hit(code) slamTo(code, metres) -> Change { fresh, touched: Set<id>, broken: [id], out }    isGone(id) boxes(id) holdsAt cellOpen slabOpen holes checksum() ver[id] log
-hitCode(piece, x, y, z, fx, fy, fz)   slamCode(pieces, x, z, storey)   getOpenings(level)   MAX_LOG 400, the last KEPT 60 for doors, windows and furniture
+hitCode(piece, x, y, z, fx, fy, fz)   slamCode(pieces, x, z, storey)   getOpenings(level)   MAX_LOG 300, the last KEPT 60 for doors, windows and furniture
 ```
 A wall loses drywall, siding, insulation and studs around the blow: the first leaves a hole one sees through, (nearly always) the second one lets Sahur through. Floors break too; whoever stands there falls,
 unhurt. What has lost its support comes down. Doors, windows, furniture, hedges and rails go at one blow. Fence, stairs, posts, beams and landings never break.
+Who stands still with only the side of his body on a beam slides off it (`slipOff`, physics.js): a floor beaten to pieces always lets him fall. With the centre over the beam, or walking, one stays up.
 
 **Bodies and ways**, `shared/physics.js`, `shared/nav.js`.
 ```
@@ -102,11 +103,12 @@ The client sends yaw and pitch towards the point under the reticle (`ui/aim.js`)
 
 **Bots**, `shared/bots.js`: `new BotBrain(id, seed, skill).think(view, dtMs) -> { input, actions }`. They know only what they could see (line of sight, 110 degrees) or hear. A hider draws the
 storey first, weighted with its hiding places, then a place there; flees over stairs and drops, uses holes. Sahur searches all floors, smashes through what takes longer to walk round.
-Who makes no progress repaths, jumps, strafes and then avoids that place for a while.
-A brainrot on a railing, lamp or ledge that no path reaches is besieged: Sahur breaks the way, or slams. At most one searching bot works out its next goal per tick.
-Goals, measured by hand with `node tests/balance.mjs [rounds] [bots] [from=N]`: 45 to 65 % caught, 30 to 45 % of the hiders' time upstairs, stuck less than 0.1 times a minute.
+Who makes no progress repaths, jumps, strafes and then avoids that place for a while. Sahur fallen onto a desk with his head still in the hole smashes it from under himself (`getDown`).
+A brainrot on a railing, lamp or ledge that no path reaches is besieged: Sahur breaks the way, from the floor below if there is none on his own, or slams. After three blows at the air, or 3 s with nothing to hit, he tries one other place, and
+then leaves that kid alone for 8 s. Cut off by a hole in the floor he takes a way with a drop (`drops: 'tall'`) rather than wait. At most one searching bot works out its next goal per tick.
+Goals, measured by hand with `node tests/balance.mjs [rounds] [kids] [jobs=N] [from=N]`: see addendum 3; 30 to 45 % of the kids' time upstairs, stuck about 0.1 times a minute.
 
-**Other versions.** `VERSION` (protocol.js, 2) is in every snapshot, in the room name (`g-v2-CODE`; lobby presence under the key `g2`), in the ws hello and in `/api/info`. Different versions
+**Other versions.** `VERSION` (protocol.js, 3) is in every snapshot, in the room name (`g-v3-CODE`; lobby presence under the key `g3`), in the ws hello and in `/api/info`. Different versions
 never meet: joining gives the error code `version` ("Please reload"), a ws server closes with 4005.
 
 ## Sim, `shared/sim.js`, wire format, `shared/protocol.js`
@@ -115,47 +117,49 @@ Host-authoritative game rules; movement is client-simulated and host-validated. 
 everything is absolute state, plus acked actions and a rolling event list.
 ```
 class Sim {
-  constructor({ seed, term = 1, getLevel })
-  static restore(snapshot, { term, getLevel, peers: Set<id> }) -> Sim    // host migration: continue from the last decoded snapshot
+  constructor({ seed, term = 1, getLevel, secret = 0 })      // secret: addendum 3
+  static restore(snapshot, { term, getLevel, peers: Set<id>, secret }) -> Sim    // host migration: continue from the last decoded snapshot
   addPlayer(id, { name, color })   removePlayer(id)      // names trimmed to 16 chars, control chars stripped; colour index
   clientState(id, cs)     // decoded uplink; ignore movement if cs.ep !== player.ep; run unseen actions (seq > ack) in order
-  step(dtMs)              // advances sim time; runs bots, phases, swings, noise, breath, calls, decoys
+  step(dtMs)              // advances sim time; runs bots, phases, swings, noise, breath, calls, and Defence (addendum 3)
   snapshot() -> Snapshot  // plain decoded object, JSON-safe
   level, world, t
 }
 Snapshot {
-  v: 2, term, seq, t,            // t = sim ms, monotonic, survives migration
+  v: 3, term, seq, t,            // t = sim ms, monotonic, survives migration
   phase, phaseEnd, phaseStart, round, rounds, seed, seekerId, leaderId,      // leader = longest-connected human who is not out of touch; may change settings/start
   settings { hideSec, seekSec, rounds, bots, seekerMode },
   doors: boolean[], log: int[] (all impacts), boards: Uint8Array, slam: { at, x, y, z, by } | null,
   players: [{ id, name, color, bot, role: 'hider'|'seeker'|'none', status: 'alive'|'caught'|'spectating',
      ep, x, y, z, yaw, pitch, crouch, sprint, air, moving,      // all booleans except numbers
-     spot, breath, swingAt, swingReadyAt, callReadyAt, tauntReadyAt, decoys, revealUntil,
+     spot, breath, swingAt, swingReadyAt, callReadyAt, tauntReadyAt, revealUntil, planks, ult, slamAt, stunUntil, stunDir, stunKind,
+     bag, found, job, jobId, jobAt, useReadyAt, shotAt, shotItem,      // addendum 3
      score, roundScore, seeks, catches, caughtAt, ack, noSpotUntil }],
-  decoys: [{ id, x, y, z, ringAt, until, by }],
+  things, opened, drawn, wood,      // addendum 3
   call: { at, by, x, y, z, answered: [id], failed: [id], done } | null,       // third beat at `at + 2*beatMs`, window follows
   events: [{ id, t, type, ... }],     // last ~2 s, max ~16, id strictly increasing
-  results: { winner: 'seeker'|'hiders', reason: 'all_caught'|'time'|'seeker_left'|'no_hiders', final: bool } | null
+  results: { winner: 'seeker'|'hiders', reason: 'all_caught'|'time'|'timber'|'seeker_left'|'no_hiders', final: bool } | null
 }
 ```
 Event types (x, y, z always present when positional): `swing{by}`, `hit{by,target,x,y,z}`, `whiff{by}`, `search{by,spot,found}`, `door{door,open,by}`, `enter{by,spot}`, `leave{by,spot}`,
-`noise{x,y,z,r,kind:'step'|'land'|'crash'|'hammer'|'cough'|'taunt'|'decoy'|'rustle'|'ping',by}`, `call{by,x,y,z}`, `reveal{target,x,y,z}`, `answer{by}`, `taunt{by,points}`, `decoy{by,x,y,z}`,
+`noise{x,y,z,r,kind:'step'|'land'|'crash'|'hammer'|'cough'|'taunt'|'decoy'|'rustle'|'ping'|'loot'|'shot'|'boom'|'snap'|'yell',by}`, `call{by,x,y,z}`, `reveal{target,x,y,z}`, `answer{by}`, `taunt{by,points}`,
+`loot{by,box,item}`, `set{by,thing}`, `snap{thing,how,x,y,z}`, `boom{by,how,x,y,z}`, `clang{by}`, `timber{by,left}` (addendum 3),
 `phase{phase}`, `join{by}`, `left{name}`.
 
 Actions (client -> host), `[seq, type, ...args]`: `start` (lobby only), `skip` (leader, results only), `settings {partial}`, `lobby` (leader: abort to lobby), `door id`, `enter spotId`, `leave`, `swing yaw pitch rt` (pitch: up at the ceiling, down at the floor; rt = render-time sim ms of remote players, for lag
-compensation, clamped to SWING.maxRewindMs), `call`, `answer`, `taunt`, `decoy`, `chat?` not implemented. The host re-checks EVERYTHING (role, phase, status, reach with ~0.8 m latency slack, cooldowns, leader).
+compensation, clamped to SWING.maxRewindMs), `call`, `answer`, `taunt`, and those of addendum 3. An action has at most 6 elements. The host re-checks EVERYTHING (role, phase, status, reach with ~0.8 m latency slack, cooldowns, leader).
 
 Epochs: whenever the host moves a player (round start, spot enter/leave, caught, rejected move) it bumps `ep` and sets the position; the client must adopt position + ep, and echo
 `ep` in its uplink. The host ignores positions with a stale ep. In a spot, x/z = spot centre and movement is ignored.
 
 `protocol.js`: `encodeSnapshot(S) -> JSON-safe compact object`, `decodeSnapshot(o) -> S` (throws or returns null on malformed), `encodeClient(cs)`, `decodeClient(o) -> cs|null` (fully defensive: untrusted).
 cs = `{ name, color, ep, x, y, z, yaw, pitch, crouch, sprint, air, moving, t (sim time shown on this player's screen), actions: [[seq,type,...args]] }`.
-HARD LIMIT: encoded snapshot with 10 players (22-char ids), 16 events, 400 impacts, 60 openings <= 3000 bytes of UTF-8 JSON. Encoded client state <= 700 bytes. Quantise to cm / 0.01 rad.
+HARD LIMIT: encoded snapshot with 10 players (22-char ids), 16 events, 300 impacts, 60 openings, 24 things, 72 boxes <= 3000 bytes of UTF-8 JSON. Encoded client state <= 700 bytes. Quantise to cm / 0.01 rad.
 
 ## Net, `net/session.js` (client entry), `net/host.js`, `net/room-transport.js`, `net/ws-transport.js`, `server/server.js`
 
 ```
-detectBackend() -> Promise<{ kind: 'room'|'ws'|'none', room? }>     // window.claude?.use('room') (may take long: UI must not block), else GET ./api/info -> { tung: 1, v: 2, rooms }, else none; `outdated: true` if v differs
+detectBackend() -> Promise<{ kind: 'room'|'ws'|'none', room? }>     // window.claude?.use('room') (may take long: UI must not block), else GET ./api/info -> { tung: 1, v: 3, rooms }, else none; `outdated: true` if v differs
 listRooms(backend, cb) -> stop()          // cb([{ code, players, max, phase, host }]) live list of open games
 createSession({ backend, mode: 'solo'|'online', code, name, color, visible: ()=>bool }) -> Promise<Session>
 Session (EventTarget-like .on(type, fn) -> off):
@@ -170,7 +174,7 @@ Session (EventTarget-like .on(type, fn) -> off):
 `HostRunner` (net/host.js) wraps Sim: fixed-step loop from a steady clock (cap catch-up), feeds uplinks, emits encoded snapshots every SNAP_MS. Used by solo mode, by the elected room peer, and by the Node server.
 - **ws**: server authoritative, one HostRunner per room code; messages `{t:'hello',v,code,name,color,token}`, `{t:'s',d:clientState}`, `{t:'snap',d}`, ping. Token lets a reload/reconnect within 20 s reclaim
   the same player. Validate sizes/rates, cap rooms, delete empty rooms. Serves `public/` statically with safe path handling, correct MIME, gzip optional. `PORT` env, default 3000, prints LAN URLs.
-- **room** (claude.ai): API contract is in `docs/room-capability.md`. PRESENCE ONLY, never `emit` (viewers may not emit). `room.join('g-v2-'+code)`; my presence = `{ c: clientState, j: joinedAt, vis: bool, h?: {term, s: encodedSnapshot} }`.
+- **room** (claude.ai): API contract is in `docs/room-capability.md`. PRESENCE ONLY, never `emit` (viewers may not emit). `room.join('g-v3-'+code)`; my presence = `{ c: clientState, j: joinedAt, vis: bool, h?: {term, s: encodedSnapshot} }`.
   Total presence object must stay < 4 KiB. A peer's game id = its `peer`. Election: follow the live `h` with the highest term (tie: smallest peer id); if none is updating for 2.5 s (or that peer left), the best candidate
   (visible first, then smallest j, then peer id) restores Sim from the last snapshot with term+1; others wait progressively longer. A host that sees a better `h` steps down. When the host tab becomes hidden and a visible peer exists, it hands over
   (`h.resign`). First peer in an empty room waits ~1.2 s to hear others before founding a game. Peer data is untrusted. In the lobby room, presence `{ code, n, max, phase }` advertises open games for listRooms.
@@ -200,6 +204,11 @@ Quality levels 'high'|'low'. Target 60 fps on an integrated GPU: < 150 draw call
 
 Third-person camera with collision (V toggles first person). Keyboard+mouse with pointer lock (drag-to-look fallback if refused), touch controls, gamepad optional. All sounds synthesised with WebAudio.
 Test hook: `window.__tung = { session, game, level, ... }`.
+With a wall or furniture right behind it the camera climbs over the cap instead of going into the head; with a gun in hand it climbs without tipping the aim. Railings do not stop it, but it moves over so that no handrail lies right in front of it (`handrails(level)` in `ui/floors.js`). A trap in hand tips the view to the floor and makes the own kid see-through.
+With a gun in hand it keeps to the shoulder on stairs too, and a kid between lens and foe turns to glass. It rises when he searches something lower than a metre, and lies low over the floor to watch Tung Tung's last fall.
+A round begins with a look at the nearest furniture in sight, or down the room (`firstLook`). Until his first find a player is sent to the furniture: a pulsing sign, search before hide, no word of nailing (`rookie`).
+Signs are placed with `translate`; animations may use `scale` only. Names stand over heads within 24 m, on 'low' over the nearest three within 12 m, since each is a draw call.
+Caught players begin by watching Tung Tung.
 
 ---
 
@@ -213,7 +222,7 @@ directions**, and for a game that is **quick to learn**. Rule of thumb for playe
 - **Slam** (seeker, R / touch button, action `slam`): player field `ult` 0..1, charging in the seeking phase over SLAM.chargeMs plus SLAM.catchCharge per catch, 0 at round start. At 1: `slam` -> `slamAt = t`, charge back to 0; Sahur is rooted for windupMs, then impact:
   `Snapshot.slam = { at (impact sim ms), x, y, z, by } | null` (kept until the wave has ended + 1.5 s). The front is at `(t - at)/1000 * SLAM.speed` m up to SLAM.radius (9 m); it opens walls and breaks things on its own storey step by step on the host (`slamTo`), shakes the ceiling, and knocks down people one storey up within SLAM.near (4.5 m). One storey down nothing but rubble falls.
   Free hiders are hit when the front passes them: in the air with y >= dodgeHeight = dodged; else `stunUntil = t + stunMs`, launched outwards (client applies knockOut/knockUp to its own actor when it sees its stunUntil rise; host grants checkMove credit) and can't act.
-  Hiders in a spot that breaks are thrown out (not caught) and stunned. The slam itself never catches: Sahur has to reach them. No taunt/decoy/call state is touched. Not usable while swinging or calling. A slam survives host migration.
+  Hiders in a spot that breaks are thrown out (not caught) and stunned. The slam itself never catches: Sahur has to reach them. No taunt/call state is touched; everything set up on that storey within its reach is smashed. Not usable while swinging or calling. A slam survives host migration.
   Bots: seeker bot uses it when charged and a hider was seen/heard within ~9 m or when 45 s have passed since it was ready; hider bots try to jump the wave (60%), stop trusting broken cover, use holes in walls.
 - Events: `slam {by,x,y,z}` at windup start, `impact {by,x,y,z}`, `break {piece,by}` for bat hits, `crack {piece,by}`, `knock {target}`, `dodge {by}`. Wave damage sends NO per-piece events: clients take the `Change` of `ruin.sync(log)` for debris.
 - **Rendering**: `world.setRuin(ruin, change)`: `change.fresh` draws silently, later changes spawn debris. Holes must look like real holes: torn drywall, snapped studs, pink insulation, light and sky through them, rubble at the foot. The static
@@ -229,7 +238,7 @@ directions**, and for a game that is **quick to learn**. Rule of thumb for playe
 - **Opening** = a breakable piece of kind `door` or `window`. `getOpenings(level)` in shared/breakables.js returns those pieces in piece order; opening index = position in that list (`{ index, piece, kind, x, z, box, axis, sides }`, sides = the wall pieces that frame it; boards need at least one).
 - **State**: `World.boards` / `Snapshot.boards`: Uint8Array, hits left per opening (0 = none, BOARD.hp = fresh). Wire: one digit per opening. Like the log it is absolute state, so late joiners, packet loss and migration need nothing extra. Cleared every round.
 - **Building** (hiders only, hiding + seeking phase, alive, not in a spot, not stunned, on the ground): hold **B** (touch: hold the context button) within BOARD.reach of an opening. Works on open, closed and already smashed doors and on whole and smashed windows; a door leaf is shut first.
-  Refused if any body stands in the opening or no barricades are left. Player fields: `planks` (left this round), `boardOp` (opening index or -1), `boardAt` (start ms). Action `board <opening>` starts, `boardStop` cancels; the client sends boardStop when the key is released or a move key is pressed.
+  Refused if any body stands in the opening or no barricades are left. Player fields: `planks` (left this round), `job` 2, `jobId` (opening index), `jobAt` (start ms). Action `board <opening>` starts, `stop` cancels; the client sends stop when the key is released or a move key is pressed.
   The builder is rooted while building (moveMods). It completes on the host after buildMs, costs 1 plank set, and hammering makes `noise` kind `hammer` (radius noiseRadius, every knockEveryMs). Being caught, stunned or launched cancels it at no cost.
   On an opening that already has boards the same action pries them off in pryMs (any hider, no refund), so nobody can be walled in for good.
 - **Effect**: a boarded opening is solid from floor to WALL_H for everybody: bodies, rays, line of sight, checkMove (with the usual short grace), door toggling refused ("Boarded up"). Hiders cannot vault a boarded window.
@@ -242,3 +251,38 @@ directions**, and for a game that is **quick to learn**. Rule of thumb for playe
 
 Notes from the build: openings also carry `door` (door id or -1); a window is one breakable piece; an opening ignores `board` for 700 ms after its boards went up or came off;
 the world API also has `warmUp(renderer, scene, camera)`, `detail` (0 to 1), `setBoards(boards, origin|null)` and `update(..., { building: [[opening, progress]] })`.
+
+---
+
+# Addendum 3: the kids defend the house (user request; takes precedence)
+
+"The kids are defending the house against tung tung with comedically serious weapons. Different furniture items should be lootable containers." Slapstick: no blood, nobody dies, weapons work on Tung Tung
+only, kids merely tumble. Data: `shared/arms.js` (ARMS, WOOD, TRAP, SEARCH, THINGS, RARE). Rules on the host: `shared/defence.js` (class Defence, owned by Sim), `shared/loot.js`. Geometry for host,
+client and bots alike: `shared/ballistics.js`.
+
+- **Containers**: `getBoxes(level)` = the props whose type is in BOX_TYPES, in level order, at most 72 (a fuller house does without some counters, nightstands, sinks and toilets, `DULL`). A house has 49 to 70, 60 on average: 30 on the ground floor (7 of them outdoors), 21 above, 9 on top; landings upstairs mostly have none. Good ones: fridge, closet, crate, car. Chairs and coffee tables hold nothing. A closet is a box and a hiding place: tap hides, holding searches; once it is empty, holding goes on to the next piece within reach. Hands get over beds, tables and chairs, not over counters and rails, and not through a whole window (`panesBetween` in `shared/breakables.js`, since `raycast` ignores panes; the same for creeping into a hiding place); `box.reach` is 1.7 m, 2.35 m for a nightstand, which often has no room beside it. Unknown types are no containers, types a house lacks are no matter: new furniture only needs its name in
+  the list. `search box` roots a kid for 1.2 s, noise `loot` once. Everything is full again when SEEKING starts. A box whose furniture breaks counts as opened: the bat takes the loot along, a slam or blast
+  spills it while fewer than 10 things lie about.
+- **Secret**: contents are rolled when a box opens, with `rng(secret ^ t)`. `HostRunner` makes `secret` up; it is in no snapshot, and a new host has a new one. `drawn` [shotguns, bazookas] keeps the limits.
+  A kid's first find of a round is a trap. **A modified client sees every trap, bag and hidden kid, and the page that hosts knows `secret`. Accepted among friends.**
+- **Bag**: two slots `[[item, n], [item, n]]`, slot 0 is in the hand. `swap`; `take thing`; walking over a thing picks it up if nothing has to be given away for it. What does
+  not fit (`canTake`, at most `max` of a kind) stays or falls on the floor. A kid who is bonked, or leaves the game, drops both.
+- **Use**: `use item yaw pitch rt`. In GET READY only traps, none within 4 m of his start. Refused unless `item` is in the hand, the kid stands free, and `useReadyAt` has come (350 ms of slack that run up a
+  debt, so that the rate holds). Shots are judged at `rt`, at most 600 ms back. Walls, floors, closed doors, boards and furniture stop them, kids and rails do not, glass breaks.
+- **Things** `{ id 1..255, item, mode 0 lying | 1 set | 2 flying, x, y, z, yaw, pitch, by, n, at }`: at most 14 set or flying and 10 lying. `at` = armed, pops, rings, or was launched.
+- **His wood** `S.wood { kids, hp, falls, foot, drag, jolt { n, kind, dir }, guardUntil, calmUntil, joltUntil, holdUntil, blindUntil, dragUntil }`: one ring is `woodFor(kids)`, chosen when the round begins: 12 + 8 per kid, at least 44, or one lucky find would fell him in a round of two or three.
+  At 0 he falls: 5 s on the floor, 2 s of guard, a fifth of the time to seek (`clockCut`, 45 s) off the clock, whole again. After the third fall the round ends as `timber`. `isDown(wood, t)`.
+- **Control**: push, launch, hold and fall are hard (frozen); after one ends 3 s of calm, in which only a fall works. Slows do not add up. Hold and fall place him (new `ep`), a launch lets his page fly, as with a
+  stunned kid: the host accepts how far that throws him and what he ran before he heard of it. He adopts `wood.jolt` when `n` changes, a kid `stunDir` / `stunKind` when `stunUntil` rises (`JOLT`, `BLAST_TUMBLE`, `defence.js`). `moveMods` also returns `jumpRest`: no hop for 700 ms after a landing.
+  The host does not refuse a hop that comes sooner, or one that lasts too long, but then his feet count as on the floor for traps.
+- **Placing** (`placeTrap`, the same for page, host and bots): 0.8 m ahead; if something is in the way 0.5 m ahead, then to either side, then at the feet. A claymore that would face something within 0.9 m turns to the freest of four sides; a closed door does not count, he comes in there.
+- **The knock and the weapons**: kids he looks at (1 radian to either side, within 10 m, in sight) are not asked. A knock is forgotten when he falls, is held or is blinded.
+- **Traps** go off when he passes within their radius (a claymore: in its arc) with nothing solid in between. Blasts outside the map or over the roof leave the house alone.
+- **The bat** deflects what comes from the front 140 degrees while it is up; a rocket goes back to its shooter. It smashes traps in its arc, a claymore (2.2 m) only from the side or behind.
+- **Goal**: he needs `goalFor(kids)` bonks: more than half of the kids, all of three or fewer. Whoever leaves counts as bonked. If he leaves himself while he topples for the third time, it is a `timber` all the same.
+- **Points**: SCORE. A kid's seconds count only outside hiding places.
+- **Bots**, `shared/bot-arms.js`: kids search, trap the last door or stair foot on his way, shoot in bursts and run, throw or drop something when chased, stalk him if bold, come out of a hiding place with a loaded gun when he is 4.5 to 12 m away, keep their heads down when one more
+  bonk would lose the round. Tung Tung notices 60 % of the traps and walks round them or beats them flat, bats back 35 % of what comes from the front, looks into rooms with open furniture, hunts shooters.
+  In GET READY, for 20 s, bots leave a person who has found nothing yet the two unopened pieces nearest to him (`leftToOthers`).
+- **Balance goals** (`tests/balance.mjs`, `arms=0` = the same kids without the arsenal, which Tung Tung must beat clearly more often; 48 / 24 / 16 rounds with 4 / 6 / 9 kids): Tung Tung wins 45-60 / 40-55 / 35-55 %, TIMBER 3-15 / 2-15 / 2-15 %, 0.8-1.8 falls, 5-9 / 4-8 / 3-7 boxes per kid, without
+  control at most 20 % of his time, first bonk after 25-60 s. Bots only show the order of size.

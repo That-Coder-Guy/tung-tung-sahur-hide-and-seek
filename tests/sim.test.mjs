@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { Sim, moveMods, nextSeed, NOISE_RADIUS } from '../public/js/shared/sim.js';
 import { encodeSnapshot, decodeSnapshot, encodeClient, decodeClient } from '../public/js/shared/protocol.js';
 import {
-  SWING, SPOT, DOOR, CALL, TAUNT, DECOY, FINAL, SCORE, RESULTS_MS, MAX_PLAYERS, PLAYER_COLORS, ROLE, SLAM, BOARD, rng,
+  SWING, SPOT, DOOR, CALL, TAUNT, FINAL, SCORE, RESULTS_MS, MAX_PLAYERS, PLAYER_COLORS, ROLE, SLAM, BOARD, rng,
 } from '../public/js/shared/constants.js';
 import { applyChange, createActor, stepActor, floorUnder, overlaps } from '../public/js/shared/physics.js';
+import { ARMS, ITEM, JOB, WOOD, JUMP_REST_MS, getBoxes, woodFor } from '../public/js/shared/arms.js';
 import { getOpenings, breakDistance } from '../public/js/shared/breakables.js';
 import { hitCode, slamCode } from '../public/js/shared/fracture.js';
 import { SimClock } from '../public/js/net/timer.js';
@@ -58,6 +59,8 @@ class Game {
     }
     return this;
   }
+  /** Puts an alarm clock into the kid's hand and has him use it. */
+  clock(id) { this.p(id).bag = [[ITEM.CLOCK, 1], [0, 0]]; this.p(id).useReadyAt = 0; return this.act(id, 'use', ITEM.CLOCK, 0, 0, this.sim.t); }
   types(...only) { return this.sim.log.map(e => e.type).filter(t => !only.length || only.includes(t)); }
   noises(kind) { return this.sim.log.filter(e => e.type === 'noise' && e.kind === kind); }
 }
@@ -72,6 +75,10 @@ const tearDown = (g, o, sides = [-1, 1]) => {
     g.sim.wreck(g.sim.world.ruin.hit(hitCode(host, at.x, y, at.z, at.x + 1, y, at.z + 1)));
   }
 };
+/** The opening he is nailing up or prying open, or -1. */
+const nailing = p => (p.job === JOB.BOARD ? p.jobId : -1);
+const clocks = g => g.sim.things.filter(d => d.item === ITEM.CLOCK && d.mode === 1), hasClock = p => p.bag[0][0] === ITEM.CLOCK;
+const clampTo40 = v => Math.min(39.5, Math.max(0.5, v));
 const whole = g => g.sim.world.ruin.log.length === 0;
 /** Points `id` at an x,z target. */
 const aim = (g, id, x, z) => Math.atan2(-(x - g.p(id).x), -(z - g.p(id).z));
@@ -374,7 +381,7 @@ test('scoring: survival seconds, survive bonus, catches, clean sweep', () => {
   assert.equal(g.p('c').score, 120 + SCORE.surviveBonus);
   assert.equal(g.p('c').roundScore, g.p('c').score);
   g.step(RESULTS_MS);
-  assert.deepEqual([g.p('c').roundScore, g.p('c').score, g.p('a').score], [0, 220, 60], 'totals carry over, round scores do not');
+  assert.deepEqual([g.p('c').roundScore, g.p('c').score, g.p('a').score], [0, 120 + SCORE.surviveBonus, 60], 'totals carry over, round scores do not');
 
   const h = new Game(['a', 'b']);
   h.hunt();
@@ -399,7 +406,7 @@ test('spots: enter, occupancy, reach, walls, leave, re-enter delay', () => {
   g.uplink('b', { x: spot.x + 0.3, yaw: 1 });
   assert.equal(g.p('b').x, spot.x, 'no walking inside a spot');
   assert.equal(g.p('b').yaw, 1, 'but looking around');
-  g.act('b', 'enter', spotOf('bush', 0).id).act('b', 'decoy');
+  g.act('b', 'enter', spotOf('bush', 0).id).clock('b');
   assert.equal(g.p('b').spot, spot.id);
   g.act('b', 'leave');
   assert.deepEqual([g.p('b').spot, g.p('b').x, g.p('b').z], [-1, exit.x, exit.z]);
@@ -542,8 +549,8 @@ test('swing: windup, hit, scoring, ghost', () => {
   assert.equal(g.p('a').swingReadyAt, t0 + SWING.cooldownMs, 'no penalty for a hit');
   const { x } = g.p('b');
   g.uplink('b', { x: x + 0.2 });
-  g.act('b', 'taunt').act('b', 'decoy').act('b', 'answer').act('b', 'door', 0);
-  assert.deepEqual([g.p('b').x, g.p('b').decoys, g.types('taunt', 'decoy').length], [x, 1, 0], 'ghosts cannot do anything');
+  g.act('b', 'taunt').clock('b').act('b', 'answer').act('b', 'door', 0);
+  assert.deepEqual([g.p('b').x, hasClock(g.p('b')), g.types('taunt', 'set').length], [x, true, 0], 'ghosts cannot do anything');
 });
 
 test('swing: cooldown and whiff penalty', () => {
@@ -847,7 +854,7 @@ test('slam: not while swinging or calling', () => {
 
 test('slam: the wave breaks everything it reaches, in order of distance, and nothing beyond its radius', () => {
   const g = charged(duel(0, 10), 15, 14);
-  g.act('b', 'decoy').act('a', 'slam').step(SLAM.windupMs);
+  g.clock('b').act('a', 'slam').step(SLAM.windupMs);
   const { pieces, world } = g.sim, { ruin } = world, dist = b => breakDistance(b, 15, 14), things = pieces.filter(b => ['door', 'window', 'prop', 'hedge'].includes(b.kind));
   for (let ms = 0; ms < WAVE_MS + 200; ms += 50) {
     const front = Math.min(SLAM.radius, ms / 1000 * SLAM.speed);
@@ -865,7 +872,7 @@ test('slam: the wave breaks everything it reaches, in order of distance, and not
   assert.ok(walls.filter(b => ruin.ver[b.id]).length > walls.length * 0.7, 'walls near him are holed');
   for (const d of g.sim.level.doors) if (g.sim.isBroken(g.sim.doorPiece[d.id])) assert.equal(world.doors[d.id], true);
   assert.deepEqual(g.types('break', 'crack'), [], 'no event per piece');
-  assert.equal(g.sim.decoys.length, 1, 'clocks are not touched');
+  assert.equal(clocks(g).length, 0, 'an alarm clock within its reach goes, too');
   assert.ok(g.S && JSON.stringify(encodeSnapshot(g.sim.snapshot())).length < 3000);
 });
 
@@ -966,12 +973,12 @@ test('slam: knocked-down hiders cannot act or run off, but fly where the wave th
   const { ep, stunUntil } = g.p('b');
   assert.ok(stunUntil > g.sim.t);
   assert.equal(moveMods(g.sim, g.p('b')).frozen, true);
-  g.act('b', 'taunt').act('b', 'decoy');
-  assert.deepEqual([g.p('b').decoys, g.types('taunt').length], [1, 0]);
+  g.act('b', 'taunt').clock('b');
+  assert.deepEqual([hasClock(g.p('b')), g.types('taunt').length], [true, 0]);
   for (let i = 1; i <= 4; i++) { g.uplink('b', { x: 23 + i * 0.25, y: 0.3, air: true }); g.step(50); }
   assert.deepEqual([g.p('b').x, g.p('b').ep], [24, ep], 'the launch is accepted');
-  for (let i = 0; i < 20 && g.sim.t < stunUntil; i++) { g.uplink('b', { x: g.p('b').x + 0.25, y: 0 }); g.step(50); }
-  assert.ok(g.p('b').x <= 26.51 && g.p('b').ep > ep, 'running on is not');
+  for (let i = 0; i < 20 && g.sim.t < stunUntil; i++) { g.uplink('b', { x: g.p('b').x + 0.32, y: 0 }); g.step(50); }
+  assert.ok(g.p('b').x <= 28.01 && g.p('b').ep > ep, 'running on is not');
   g.step(1000).act('b', 'taunt');
   assert.equal(g.types('taunt').length, 1);
 });
@@ -1127,12 +1134,12 @@ test('boards: nailing up takes time, one of three barricades and makes noise; no
   const g = carpenter(), t0 = g.sim.t;
   assert.deepEqual([g.p('a').planks, g.p('b').planks], [0, BOARD.perRound]);
   g.act('c', 'door', 0).act('b', 'board', DOOR0);
-  assert.deepEqual([g.p('b').boardOp, g.p('b').boardAt, moveMods(g.sim, g.p('b')).frozen], [DOOR0, t0, true]);
+  assert.deepEqual([nailing(g.p('b')), g.p('b').jobAt, moveMods(g.sim, g.p('b')).frozen], [DOOR0, t0, true]);
   g.step(BOARD.buildMs - 50);
   assert.deepEqual([boards(g, DOOR0), g.p('b').planks], [0, 3], 'not done yet');
   assert.deepEqual(g.noises('hammer').map(e => [e.t - t0, e.r, e.by]), [450, 900, 1350].map(t => [t, BOARD.noiseRadius, 'b']));
   g.step(50);
-  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, g.p('b').boardOp, g.p('b').boardAt], [BOARD.hp, 2, -1, 0]);
+  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, nailing(g.p('b')), g.p('b').jobAt], [BOARD.hp, 2, -1, 0]);
   assert.deepEqual(g.sim.log.filter(e => e.type === 'boardUp').map(e => [e.op, e.by]), [[DOOR0, 'b']]);
   assert.deepEqual([...g.S.boards], [...g.sim.world.boards], 'clients know');
   g.step(1000).act('b', 'door', 0);
@@ -1168,7 +1175,7 @@ test('boards: open doors are shut first, smashed doors and windows can be boarde
 
 test('boards: refused out of reach, through walls, in the air, in a spot, without planks, for Sahur and with somebody in the opening', () => {
   const g = carpenter();
-  const refused = (id, op, why) => { g.act(id, 'board', op); assert.equal(g.p(id).boardOp, -1, why); };
+  const refused = (id, op, why) => { g.act(id, 'board', op); assert.equal(nailing(g.p(id)), -1, why); };
   g.put('b', 13.5, 12).step(50);
   refused('b', DOOR0, 'too far');
   g.put('b', 16.6, 14.2).step(50);
@@ -1193,7 +1200,7 @@ test('boards: refused out of reach, through walls, in the air, in a spot, withou
   nail(g, 'b', DOOR0);
   assert.deepEqual([boards(g, DOOR0), g.p('b').planks], [BOARD.hp, 0]);
   g.step(1000).put('b', 13.5, 14.9).step(50).act('b', 'board', DOOR0);
-  assert.equal(g.p('b').boardOp, DOOR0, 'pulling them off needs no planks');
+  assert.equal(nailing(g.p('b')), DOOR0, 'pulling them off needs no planks');
   g.sim.catchHider(g.p('a'), g.p('b'));
   refused('b', WINDOW0, 'ghosts');
 });
@@ -1202,7 +1209,7 @@ test('boards: whoever walks into the opening meanwhile stops them from going up,
   const g = carpenter();
   g.act('b', 'door', 0).step(500).act('b', 'board', DOOR0).step(1000);
   g.put('c', 13.5, 16.6).act('c', 'door', 0).put('c', 13.5, 15.75).step(1000);
-  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, g.p('b').boardOp], [0, 3, -1], 'at no cost');
+  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, nailing(g.p('b'))], [0, 3, -1], 'at no cost');
   // leaning against the leaf is fine: the planks push the body out of their way
   g.put('c', 13.5, 16.6).act('c', 'door', 0).put('c', 13.5, 16.08);
   nail(g, 'b', DOOR0);
@@ -1228,7 +1235,7 @@ test('boards: any hider pulls them off again, from inside too, without getting p
   const g = carpenter();
   nail(g, 'b', DOOR0);
   g.act('b', 'board', DOOR0);
-  assert.equal(g.p('b').boardOp, -1, 'the same key held a moment too long does not undo the work');
+  assert.equal(nailing(g.p('b')), -1, 'the same key held a moment too long does not undo the work');
   g.step(1000).put('c', 13.5, 16.6).step(50).act('c', 'board', DOOR0).step(BOARD.pryMs - 50);
   assert.equal(boards(g, DOOR0), BOARD.hp);
   g.step(50);
@@ -1239,16 +1246,16 @@ test('boards: any hider pulls them off again, from inside too, without getting p
 });
 
 test('boards: letting go, moving, jumping, being caught, knocked down or launched cancels at no cost', () => {
-  const start = () => { const g = carpenter(); g.act('b', 'board', DOOR0).step(1000); assert.equal(g.p('b').boardOp, DOOR0); return g; };
+  const start = () => { const g = carpenter(); g.act('b', 'board', DOOR0).step(1000); assert.equal(nailing(g.p('b')), DOOR0); return g; };
   const cancelled = (g, why) => {
-    assert.deepEqual([g.p('b').boardOp, g.p('b').boardAt], [-1, 0], why);
+    assert.deepEqual([nailing(g.p('b')), g.p('b').jobAt], [-1, 0], why);
     g.step(BOARD.buildMs);
     assert.deepEqual([boards(g, DOOR0), g.p('b').planks], [0, 3], why);
   };
-  cancelled(start().act('b', 'boardStop'), 'let go');
+  cancelled(start().act('b', 'stop'), 'let go');
   const still = start();
   still.uplink('b', { x: 13.7 });
-  assert.deepEqual([still.p('b').boardOp, still.p('b').x], [DOOR0, 13.7], 'sliding to a halt is fine');
+  assert.deepEqual([nailing(still.p('b')), still.p('b').x], [DOOR0, 13.7], 'sliding to a halt is fine');
   still.uplink('b', { x: 14.2 });
   cancelled(still, 'walked off');
   const hop = start();
@@ -1261,11 +1268,11 @@ test('boards: letting go, moving, jumping, being caught, knocked down or launche
   cancelled(caught, 'caught');
   const down = charged(carpenter(), 13.5, 10);
   down.act('a', 'slam').step(SLAM.windupMs - 100).act('b', 'board', DOOR0).step(100);
-  assert.equal(down.p('b').boardOp, DOOR0);
+  assert.equal(nailing(down.p('b')), DOOR0);
   while (!down.p('b').stunUntil) down.step(50);
-  assert.equal(down.p('b').boardOp, -1, 'knocked down');
+  assert.equal(nailing(down.p('b')), -1, 'knocked down');
   down.act('b', 'board', DOOR0);
-  assert.equal(down.p('b').boardOp, -1, 'not while lying there');
+  assert.equal(nailing(down.p('b')), -1, 'not while lying there');
   const spot = start(), s = spotOf('laundry');
   spot.put('b', s.exit.x, s.exit.z);
   cancelled(spot, 'moved by the host');
@@ -1274,11 +1281,11 @@ test('boards: letting go, moving, jumping, being caught, knocked down or launche
 test('boards: two hiders at one door spend one barricade', () => {
   const g = carpenter();
   g.put('c', 13.5, 16.6).step(50).act('b', 'board', DOOR0).step(300).act('c', 'board', DOOR0).step(BOARD.buildMs - 300);
-  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, g.p('c').planks, g.p('c').boardOp], [BOARD.hp, 2, 3, -1]);
+  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, g.p('c').planks, nailing(g.p('c'))], [BOARD.hp, 2, 3, -1]);
   g.step(3000);
   assert.equal(boards(g, DOOR0), BOARD.hp, 'the slower one does not tear them down');
   g.put('b', 13.5, 14.9).step(50).act('b', 'board', DOOR0).act('c', 'board', DOOR0).step(BOARD.pryMs);
-  assert.deepEqual([boards(g, DOOR0), g.p('b').boardOp, g.p('c').boardOp], [0, -1, -1]);
+  assert.deepEqual([boards(g, DOOR0), nailing(g.p('b')), nailing(g.p('c'))], [0, -1, -1]);
   g.step(3000);
   assert.deepEqual([boards(g, DOOR0), g.p('c').planks], [0, 3]);
 });
@@ -1318,7 +1325,7 @@ test('boards on a smashed door: the last hit clears the hole', () => {
   assert.deepEqual(g.types('break', 'crack'), [], 'nothing else to break');
   g.uplink('a', { z: 14.8 });
   assert.equal(g.p('a').z, 14.8);
-  assert.equal(g.p('a').boardOp, -1);
+  assert.equal(nailing(g.p('a')), -1);
 });
 
 test('boards: the slam wave takes boards, doors and windows at once when it gets there', () => {
@@ -1351,19 +1358,19 @@ test('boards need a wall to hold on to: none on a free-standing frame, and they 
     assert.equal(boards(g, op), 0);
     g.step(1000);
     nail(g, 'b', op);
-    assert.deepEqual([boards(g, op), g.p('b').planks, g.p('b').boardOp], [0, BOARD.perRound - 1, -1]);
+    assert.deepEqual([boards(g, op), g.p('b').planks, nailing(g.p('b'))], [0, BOARD.perRound - 1, -1]);
   }
   const g = carpenter(), o = opening(DOOR0);                // the wall goes while the hammer is still busy
   g.act('b', 'board', DOOR0).step(500);
   tearDown(g, o);
   g.step(BOARD.buildMs);
-  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, g.p('b').boardOp], [0, BOARD.perRound, -1]);
+  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, nailing(g.p('b'))], [0, BOARD.perRound, -1]);
 });
 
 test('boards: resent and replayed actions never spend twice', () => {
   const g = carpenter(), ack = g.p('b').ack, send = (...actions) => g.uplink('b', { actions });
   for (let ms = 0; ms < 4000; ms += 50) { send([ack + 1, 'board', DOOR0]); g.step(50); }
-  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, g.p('b').boardOp], [BOARD.hp, 2, -1]);
+  assert.deepEqual([boards(g, DOOR0), g.p('b').planks, nailing(g.p('b'))], [BOARD.hp, 2, -1]);
   // a new host that never saw the action gets it again, one that did not
   const h = carpenter(), first = h.p('b').ack + 1;
   const before = h.S;
@@ -1382,9 +1389,9 @@ test('boards: half-done work, boards and planks survive a host change; hammering
   nail(g, 'b', DOOR0);
   g.sim.world.boards[7] = 1;
   g.step(1000).put('b', 13.75, 10.1).step(50).act('b', 'board', WINDOW0).step(1000);
-  const { boardAt } = g.p('b');
+  const { jobAt: boardAt } = g.p('b');
   migrate(g, ['a', 'b', 'c'], 2);
-  assert.deepEqual([boards(g, DOOR0), boards(g, 7), g.p('b').boardOp, g.p('b').boardAt, g.p('b').planks], [BOARD.hp, 1, WINDOW0, boardAt, 2]);
+  assert.deepEqual([boards(g, DOOR0), boards(g, 7), nailing(g.p('b')), g.p('b').jobAt, g.p('b').planks], [BOARD.hp, 1, WINDOW0, boardAt, 2]);
   g.step(750);
   assert.equal(g.noises('hammer').filter(e => e.t > boardAt).length, 3);
   assert.equal(boards(g, WINDOW0), 0);
@@ -1397,22 +1404,22 @@ test('boards: half-done work, boards and planks survive a host change; hammering
   g.step(1000).act('c', 'board', DOOR0).step(500);
   migrate(g, ['a', 'b', 'c'], 4);
   g.uplink('c', { z: 17.4 });
-  assert.equal(g.p('c').boardOp, -1, 'and walking off still means giving up');
+  assert.equal(nailing(g.p('c')), -1, 'and walking off still means giving up');
 });
 
 test('boards: a new round, the lobby and the end of a round start clean', () => {
   const g = carpenter(['a', 'b'], { rounds: 2 });
   nail(g, 'b', DOOR0);
   g.act('b', 'board', WINDOW0).put('b', 13.75, 10.1).step(50).act('b', 'board', WINDOW0).step(500);
-  assert.equal(g.p('b').boardOp, WINDOW0);
+  assert.equal(nailing(g.p('b')), WINDOW0);
   g.sim.endRound('hiders', 'time');
-  assert.deepEqual([g.p('b').boardOp, boards(g, DOOR0)], [-1, BOARD.hp], 'the house stays as it is behind the scores');
+  assert.deepEqual([nailing(g.p('b')), boards(g, DOOR0)], [-1, BOARD.hp], 'the house stays as it is behind the scores');
   g.act('b', 'board', WINDOW0).step(RESULTS_MS);
   assert.equal(g.sim.round, 2);
   assert.ok(g.sim.world.boards.every(n => n === 0));
   assert.deepEqual([g.p('a').planks, g.p('b').planks], [BOARD.perRound, 0]);
   g.act('a', 'lobby').act('b', 'board', DOOR0);
-  assert.deepEqual([g.p('a').planks, g.p('a').boardOp, g.p('b').boardOp], [0, -1, -1]);
+  assert.deepEqual([g.p('a').planks, nailing(g.p('a')), nailing(g.p('b'))], [0, -1, -1]);
 });
 
 test('boards: hiders may build during the head start, the blindfolded Sahur may not do anything about it', () => {
@@ -1426,12 +1433,23 @@ test('boards: hiders may build during the head start, the blindfolded Sahur may 
 
 // ---- the Sahur call ---------------------------------------------------------------------
 
+test('call: whoever stands before his eyes is not asked, and it is forgotten when he falls', () => {
+  const g = new Game(['a', 'ahead', 'behind', 'aside']); g.hunt();
+  g.put('a', 12, 5, 0).put('ahead', 12.5, 2).put('behind', 12, 8).put('aside', 15, 5).act('a', 'call');
+  assert.deepEqual([...g.sim.call.targets].sort(), ['aside', 'behind']);
+  g.step(300); g.sim.wood.guardUntil = 0;
+  g.sim.defence.fall(g.p('ahead'), g.p('a'));
+  assert.equal(g.sim.call, null);
+  g.step(3000);
+  assert.ok(['ahead', 'behind', 'aside'].every(id => g.p(id).revealUntil === 0), 'nobody is given away by somebody who lies on the floor');
+});
+
 test('call: answer in the window, too early, too late, out of earshot, from a spot', () => {
   const ids = ['a', 'good', 'early', 'mute', 'far', 'spot'];
   const g = new Game(ids);
   g.hunt();
   const s = spotOf('bush', 0);                              // 3..4.5, 4..5.5
-  g.put('a', 12, 5).put('good', 14, 5).put('early', 10, 5).put('mute', 12, 3).put('far', 35, 37);
+  g.put('a', 12, 5, Math.PI).put('good', 14, 5).put('early', 10, 5).put('mute', 12, 3).put('far', 35, 37);
   g.put('spot', s.exit.x, s.exit.z).act('spot', 'enter', s.id).step(100);
   g.act('a', 'call');
   const at = g.sim.t, c = g.sim.call;
@@ -1505,23 +1523,20 @@ test('taunt: points only near Sahur, cooldown, noise', () => {
   assert.equal(g.types('taunt').length, 1, 'not for the seeker');
 });
 
-test('decoy: one per round, fuse, rings, expires, not during hiding', () => {
-  const g = new Game(['a', 'b'], { rounds: 3 });
-  g.act('a', 'start').act('b', 'decoy');
-  assert.deepEqual([g.p('b').decoys, g.sim.decoys.length], [1, 0]);
-  g.step(10000).put('b', ...YARD).act('b', 'decoy').act('b', 'decoy');
-  assert.equal(g.p('b').decoys, 0);
-  const [d] = g.sim.decoys, t0 = g.sim.t;
-  assert.deepEqual([d.x, d.z, d.ringAt, d.until, d.by], [...YARD, t0 + DECOY.fuseMs, t0 + DECOY.fuseMs + DECOY.ringMs, 'b']);
-  g.put('b', 5, 20).step(DECOY.fuseMs - 100);
+test('alarm clock: fuse, rings, runs down, not during hiding', () => {
+  const g = new Game(['a', 'b'], { rounds: 9 }), { fuseMs, ringMs } = ARMS[ITEM.CLOCK];
+  g.act('a', 'start').clock('b');
+  assert.deepEqual([hasClock(g.p('b')), clocks(g).length], [true, 0]);
+  g.step(10000).put('b', ...YARD).clock('b').act('b', 'use', ITEM.CLOCK, 0, 0, g.sim.t);
+  assert.deepEqual(g.p('b').bag, [[0, 0], [0, 0]]);
+  const [d] = clocks(g), t0 = g.sim.t;
+  assert.deepEqual([d.x, d.z, d.at, d.by, clocks(g).length], [...YARD, t0 + fuseMs, 'b', 1]);
+  g.put('b', 5, 20).step(fuseMs - 100);
   assert.equal(g.noises('decoy').length, 0);
   let rings = 0;
   for (let ms = 0; ms < 12000; ms += 50) { const id = g.sim.eventId; g.step(50); rings += g.noises('decoy').filter(e => e.id > id && e.x === YARD[0]).length; }
   assert.equal(rings, 4);
-  assert.equal(g.sim.decoys.length, 0);
-  g.sim.endRound('hiders', 'time');
-  g.step(RESULTS_MS);
-  assert.equal(g.p('a').decoys, 1, 'a new one next round');
+  assert.equal(clocks(g).length, 0);
 });
 
 test('final phase: three pings of free hiders only, faster seeker', () => {
@@ -1538,7 +1553,7 @@ test('final phase: three pings of free hiders only, faster seeker', () => {
   const seeker = { role: 'seeker', status: 'alive', spot: -1, swingAt: 0 };
   const at = left => moveMods({ phase: 'seeking', phaseEnd: 1e5, t: 1e5 - left }, seeker).speed;
   assert.deepEqual([at(FINAL.lastMs + 1), at(FINAL.lastMs)], [1, 1.12]);
-  assert.deepEqual(moveMods({ phase: 'hiding', phaseEnd: 1e5, t: 5e4 }, seeker), { speed: 1, frozen: true });
+  assert.deepEqual(moveMods({ phase: 'hiding', phaseEnd: 1e5, t: 5e4 }, seeker), { speed: 1, frozen: true, jumpRest: JUMP_REST_MS });
   assert.ok(moveMods({ phase: 'seeking', phaseEnd: 1e6, t: 5e4 }, { ...seeker, swingAt: 5e4 - 100 }).speed < 1);
 });
 
@@ -1672,7 +1687,7 @@ test('snapshots are detached copies', () => {
   const g = duel(0, 5);
   g.act('a', 'call');
   const S = g.sim.snapshot(), before = JSON.stringify(S);
-  g.act('b', 'decoy').act('b', 'door', 1).step(3000);
+  g.clock('b').act('b', 'door', 1).step(3000);
   assert.equal(JSON.stringify(S), before);
 });
 
@@ -1719,7 +1734,9 @@ test('migration while hiding: positions, spots, doors, acks survive', () => {
 test('migration while seeking: timers, call, decoy, swing, scores go on; missing peers leave', () => {
   const g = duel(0, -1.5, ['a', 'b', 'c', 'd'], { rounds: 3 });
   g.sim.catchHider(g.p('a'), g.p('d'));
-  g.act('b', 'decoy').act('a', 'call').step(600);
+  g.clock('b');
+  clocks(g)[0].z -= 6;                                        // where the bat does not get it
+  g.act('a', 'call').step(600);
   g.p('c').breath = 0.3;
   swing(g, 'a', 0);
   g.step(100);
@@ -1731,7 +1748,7 @@ test('migration while seeking: timers, call, decoy, swing, scores go on; missing
   assert.ok(g.sim.log.every((e, i, l) => !i || e.id > l[i - 1].id));
   for (const id of ['a', 'b', 'c']) {
     const [p, q] = [before.players.find(x => x.id === id), g.p(id)];
-    for (const k of ['role', 'status', 'ep', 'score', 'roundScore', 'seeks', 'catches', 'ack', 'breath', 'decoys', 'swingReadyAt', 'callReadyAt']) assert.equal(q[k], p[k], `${id}.${k}`);
+    for (const k of ['role', 'status', 'ep', 'score', 'roundScore', 'seeks', 'catches', 'ack', 'breath', 'bag', 'found', 'swingReadyAt', 'callReadyAt']) assert.deepEqual(q[k], p[k], `${id}.${k}`);
   }
   assert.deepEqual(g.sim.call, before.call);
   g.step(200);
@@ -1807,11 +1824,11 @@ test('migration mid-wave: whoever was thrown out ahead of the front is not knock
 
 test('a host can also restart from its own raw snapshot', () => {
   const g = duel(3, 0);
-  g.act('b', 'decoy').act('a', 'call').step(700);
+  g.clock('b').act('a', 'call').step(700);
   const S = g.sim.snapshot();
   g.sim = Sim.restore(structuredClone(S), { term: 1, getLevel, peers: new Set(['a', 'b', 'c']) });
   const R = g.sim.snapshot();
-  for (const key of ['t', 'phase', 'phaseEnd', 'round', 'seekerId', 'players', 'decoys', 'call', 'doors', 'log', 'boards', 'slam', 'settings']) assert.deepEqual(R[key], S[key], key);
+  for (const key of ['t', 'phase', 'phaseEnd', 'round', 'seekerId', 'players', 'things', 'opened', 'drawn', 'wood', 'call', 'doors', 'log', 'boards', 'slam', 'settings']) assert.deepEqual(R[key], S[key], key);
 });
 
 test('final pings continue on schedule after a migration', () => {
@@ -1828,9 +1845,9 @@ test('final pings continue on schedule after a migration', () => {
 for (const get of [getLevel, getHouse]) test(`random clients cannot break the rules, ${get === getLevel ? 'one storey' : 'three storeys'}`, () => {
   const rand = rng(98), pick = a => a[Math.floor(rand() * a.length)];
   const g = new Game(['a', 'b', 'c'], { bots: 0, rounds: 2, hideSec: 10, seekSec: 60 }, 1, get);
-  const types = ['start', 'skip', 'lobby', 'settings', 'door', 'enter', 'leave', 'swing', 'call', 'slam', 'answer', 'taunt', 'decoy', 'board', 'board', 'boardStop', 'none', 'junk'];
+  const types = ['start', 'skip', 'lobby', 'settings', 'door', 'enter', 'leave', 'swing', 'call', 'slam', 'answer', 'taunt', 'use', 'use', 'search', 'swap', 'take', 'board', 'board', 'stop', 'none', 'junk'];
   const pool = ['a', 'b', 'c', 'd', 'e'];
-  let lastId = 0, lastT = 0, raised = 0;
+  let lastId = 0, lastT = 0, raised = 0, fell = 0, looted = false;
   for (let i = 0; i < 8000; i++) {
     const id = pick(pool);
     if (rand() < 0.004) g.sim.removePlayer(id);
@@ -1839,23 +1856,30 @@ for (const get of [getLevel, getHouse]) test(`random clients cannot break the ru
       const p = g.p(id), type = rand() < 0.02 ? pick(types) : pick(types.slice(4));
       const near = () => { const { spots, doors } = g.sim.level; return type === 'door' ? pick(doors).id : type === 'board' ? pick(g.sim.openings).index : pick(spots).id; };
       const args = type === 'settings' ? [{ bots: Math.floor(rand() * 3), rounds: 2, hideSec: 10, seekSec: 60 }]
-        : type === 'swing' ? [rand() * 7, (rand() - 0.5) * 3, g.sim.t - rand() * 900] : ['door', 'enter', 'board'].includes(type) ? [near()] : [];
-      if (type === 'board' && rand() < 0.5 && p.status === 'alive' && p.spot < 0 && p.boardOp < 0) { const o = g.sim.openings[args[0]]; g.put(id, o.axis === 'x' ? o.x : o.x + 0.9, o.axis === 'x' ? o.z + 0.9 : o.z, 0, o.y); }
+        : type === 'swing' ? [rand() * 7, (rand() - 0.5) * 3, g.sim.t - rand() * 900] : ['door', 'enter', 'board'].includes(type) ? [near()]
+          : type === 'use' ? [rand() < 0.95 ? p.bag[0][0] || 1 : 1 + Math.floor(rand() * 8), g.sim.seeker && rand() < 0.7 ? Math.atan2(p.x - g.sim.seeker.x, p.z - g.sim.seeker.z) : rand() * 7, rand() < 0.7 ? 0 : (rand() - 0.5) * 2.5, g.sim.t - rand() * 900] : type === 'search' ? [Math.floor(rand() * 72)] : type === 'take' ? [pick([{ id: 9 }, ...g.sim.things]).id] : [];
+      if (type === 'use' && p.status === 'alive' && rand() < 0.5) { p.bag = [0, 1].map(() => { const item = 1 + Math.floor(rand() * 8); return [item, 1 + Math.floor(rand() * ARMS[item].max)]; }); if (p.bag[0][0] === p.bag[1][0]) p.bag[1] = [0, 0]; }
+      if (type === 'search' && p.role === 'hider' && p.status === 'alive' && p.spot < 0 && rand() < 0.5) { const b = getBoxes(g.sim.level)[args[0]]; if (b) g.put(id, b.x0 - 0.4, b.z0 - 0.4); }
+      if (type === 'board' && rand() < 0.5 && p.status === 'alive' && p.spot < 0 && nailing(p) < 0) { const o = g.sim.openings[args[0]]; g.put(id, o.axis === 'x' ? o.x : o.x + 0.9, o.axis === 'x' ? o.z + 0.9 : o.z, 0, o.y); }
       if (type === 'enter' && rand() < 0.5) { const s = g.sim.level.spots[args[0]]; if (p.status === 'alive' && p.spot < 0) g.put(id, s.exit.x, s.exit.z, 0, s.exit.y); }
-      const busy = p.boardOp >= 0 && rand() < 0.95;                          // hammering
+      const busy = p.job && rand() < 0.95;                          // hammering
       if (!busy) g.act(id, type, ...args);
-      if (!busy) g.uplink(id, { x: p.x + (rand() - 0.5) * 0.6, z: p.z + (rand() - 0.5) * 0.6, y: rand() < 0.1 ? 9 : rand() < 0.1 ? 0 : p.y, ep: p.ep - (rand() < 0.1) });
+      if (!busy) g.uplink(id, { x: clampTo40(p.x + (rand() - 0.5) * 0.6), z: clampTo40(p.z + (rand() - 0.5) * 0.6), y: rand() < 0.1 ? 9 : rand() < 0.1 ? 0 : p.y, ep: p.ep - (rand() < 0.1) });
     }
     if (g.sim.phase === 'lobby' && g.sim.leaderId && rand() < 0.02) g.act(g.sim.leaderId, 'start');
     if (g.sim.phase === 'hiding' && rand() < 0.01) g.sim.phaseEnd = g.sim.t + 50;
     if (g.sim.seeker && rand() < 0.01) g.sim.seeker.ult = 1;
+    if (rand() < 0.01) g.sim.wood.hp = Math.min(g.sim.wood.hp, 5);
+    if (g.sim.seeker && rand() < 0.03) { const kid = pick(g.sim.players); if (kid.role === 'hider' && kid.status === 'alive' && kid.spot < 0) { g.put(kid.id, g.sim.seeker.x, clampTo40(g.sim.seeker.z + 2), 0, g.sim.seeker.y); kid.bag = [[ITEM.SHOTGUN, 2], [0, 0]]; kid.useReadyAt = 0; g.act(kid.id, 'use', ITEM.SHOTGUN, 0, 0.1, g.sim.t); } }
     if (rand() < 0.5) g.step(50);
     const { sim } = g;
     const taken = sim.players.filter(p => p.spot >= 0).map(p => p.spot);
     assert.equal(new Set(taken).size, taken.length);
     assert.equal(sim.players.filter(p => p.role === 'seeker').length, ['hiding', 'seeking'].includes(sim.phase) ? 1 : sim.players.filter(p => p.role === 'seeker').length);
     assert.ok(sim.players.every(p => [p.x, p.y, p.z, p.score].every(Number.isFinite) && p.x >= 0 && p.x <= 40 && p.z >= 0 && p.z <= 40 && p.y >= -0.1 && p.y < 10));
-    assert.ok(sim.players.every(p => p.planks >= 0 && p.planks <= BOARD.perRound && (p.boardOp < 0 ? p.boardAt === 0 : p.role === 'hider' && p.status === 'alive' && p.spot < 0 && sim.t >= p.boardAt)));
+    assert.ok(sim.players.every(p => p.planks >= 0 && p.planks <= BOARD.perRound && (!p.job ? p.jobAt === 0 : p.role === 'hider' && p.status === 'alive' && p.spot < 0 && sim.t >= p.jobAt)));
+    assert.ok(sim.wood.hp >= 0 && sim.wood.hp <= woodFor(sim.wood.kids) && sim.wood.falls <= WOOD.falls);
+    fell = Math.max(fell, sim.wood.falls); looted ||= sim.opened.some(Boolean);
     raised = Math.max(raised, sim.world.boards.filter(Boolean).length);
     assert.ok(sim.openings.every(o => !sim.world.boards[o.index] || o.door < 0 || !sim.world.doors[o.door] || sim.isBroken(o.piece)), 'no open door behind boards');
     assert.ok(sim.eventId >= lastId && sim.t >= lastT);
@@ -1866,7 +1890,7 @@ for (const get of [getLevel, getHouse]) test(`random clients cannot break the ru
       if (rand() < 0.02) migrate(g, sim.players.map(p => p.id).filter(() => rand() < 0.95), sim.term + 1);
     }
   }
-  assert.ok(g.sim.term > 5 && raised > 0, `term ${g.sim.term}, ${raised} boarded up`);
+  assert.ok(g.sim.term > 5 && raised > 0 && fell > 0 && looted, `term ${g.sim.term}, ${raised} boarded up, ${fell} falls, looted: ${looted}`);
 });
 
 test('floor: nobody is left standing on the last splinters around the hole he has beaten', () => {

@@ -2,14 +2,15 @@
 // comic text, reveal markers, the alarm-clock decoy and the ground slam. Everything is preallocated; nothing is created per hit
 // except the first use of a given piece of text.
 import { CALL, SLAM, WORLD, STOREY_H, SLAB_H, GRID, MAX_STOREYS, storeyAt, clamp } from '../shared/constants.js';
+import { ITEM } from '../shared/arms.js';
 import { applyLightGrid } from './lighting.js';
 import { TAU, clamp01, mix, smooth, easeOut, hashString, bake, canvas, canvasTexture } from './anim.js';
 
-const PUFF = 0, STAR = 1, DROP = 2, SPARK = 3;        // billboard shapes, see SPRITE_FRAG
+const PUFF = 0, STAR = 1, DROP = 2, SPARK = 3, RAYS = 4;        // billboard shapes, see SPRITE_FRAG
 const MAX_SPRITES = 380, MAX_CHIPS = 150, MAX_CLODS = 90, MAX_PINGS = 24, MAX_WAVES = 6;
 const INK = '#120818';
 const SLAM_WORD = 'TUNG!!!', SLAM_COLOR = '#ff3044', HIT_COLOR = '#ff3d9a', BEAT_COLORS = ['#17c8b8', '#6a2be8', '#ff3d9a'];      // the sticker colours of style.css
-const rand = (a, b) => a + Math.random() * (b - a);
+const rand = (a, b) => a + Math.random() * (b - a), pickOf = list => list[Math.floor(Math.random() * list.length)];
 
 const SPRITE_VERT = `
 attribute vec3 iPos; attribute vec4 iLook; attribute vec4 iTint;   // iLook = size, spin, shape, stretch
@@ -33,7 +34,8 @@ void main() {
     vec2 p = r * vec2(cos(t), sin(t)) - vec2(0.95, 0.0), edge = 0.42 * vec2(0.809, 0.588) - vec2(0.95, 0.0);
     a = smoothstep(-0.04, 0.0, (p.x * edge.y - p.y * edge.x) / -length(edge));
   } else if (vShape < 2.5) a = smoothstep(1.0, 0.85, r);                                    // round drop
-  else a = smoothstep(1.0, 0.0, abs(vUv.x) * 2.2 + abs(vUv.y));                             // tapered spark
+  else if (vShape < 3.5) a = smoothstep(1.0, 0.0, abs(vUv.x) * 2.2 + abs(vUv.y));           // tapered spark
+  else { float t = abs(fract(atan(vUv.x, vUv.y) * 1.2732395) - 0.5) * 2.0; a = smoothstep(1.0, 0.1, r) * (0.18 + 0.82 * smoothstep(0.35, 0.62, t * (0.7 + 0.3 * r))); }        // eight rays of a halo
   if (a * vTint.a < 0.004) discard;
   gl_FragColor = vec4(vTint.rgb, a * vTint.a);
   #include <colorspace_fragment>
@@ -98,6 +100,27 @@ void main() {
   float bands = 0.65 + 0.35 * sin(vUv.x * 6.2831853 * 24.0);
   float a = pow(1.0 - vUv.y, 2.0) * bands * 0.6 * (1.0 - smoothstep(0.35, 1.0, uAge));
   gl_FragColor = vec4(uColor, a);
+  #include <colorspace_fragment>
+}`;
+
+// Burns and bullet holes on any surface: quads that lie flat on a normal.
+const MARK_VERT = `
+attribute vec4 iSpot; attribute vec4 iNormal; attribute vec2 iKind;                     // iSpot = place, size; iNormal = way out, turn; iKind = 0 burn / 1 hole, alpha
+varying vec2 vP; varying vec2 vKind; varying float vSeed;
+void main() {
+  vec3 n = iNormal.xyz, a = normalize(abs(n.y) > 0.9 ? cross(n, vec3(1.0, 0.0, 0.0)) : cross(vec3(0.0, 1.0, 0.0), n)), b = cross(n, a);
+  float c = cos(iNormal.w), s = sin(iNormal.w); vP = position.xy * 2.0; vKind = iKind; vSeed = iNormal.w; vec2 q = vec2(vP.x * c - vP.y * s, vP.x * s + vP.y * c) * iSpot.w;
+  gl_Position = projectionMatrix * viewMatrix * vec4(iSpot.xyz + a * q.x + b * q.y + n * 0.012, 1.0);
+}`;
+const MARK_FRAG = `
+precision mediump float;
+varying vec2 vP; varying vec2 vKind; varying float vSeed;
+void main() {
+  float r = length(vP), t = atan(vP.y, vP.x), a; vec3 c = vec3(0.02, 0.014, 0.012);
+  if (vKind.x < 0.5) { float ray = 0.78 + 0.13 * sin(t * 7.0 + vSeed * 3.0) + 0.09 * sin(t * 13.0 - vSeed * 5.0); a = smoothstep(ray, ray * 0.35, r) * 0.82 + smoothstep(1.0, 0.7, r) * 0.12; c = mix(vec3(0.16, 0.08, 0.035), c, smoothstep(0.75, 0.3, r)); }
+  else { float edge = 0.82 + 0.15 * sin(t * 5.0 + vSeed * 4.0); a = smoothstep(edge, edge - 0.12, r); c = mix(c, vec3(0.62, 0.55, 0.46), smoothstep(0.42, 0.5, r)); }
+  if (a * vKind.y < 0.01) discard;
+  gl_FragColor = vec4(c, a * vKind.y);
   #include <colorspace_fragment>
 }`;
 
@@ -311,7 +334,7 @@ export function createFx(THREE, scene, opts = {}) {
   // ---- billboards ----
   const sprites = [], spriteDraw = instancedQuad(MAX_SPRITES, { iPos: 3, iLook: 4, iTint: 4 },
     new THREE.ShaderMaterial({ vertexShader: SPRITE_VERT, fragmentShader: SPRITE_FRAG, transparent: true, depthWrite: false }), 6);
-  /** p: { x,y,z, vx,vy,vz, life (s), size, grow, color, alpha, shape, gravity, drag, spin, stretch } */
+  /** p: { x,y,z, vx,vy,vz, life (s), size, grow, color, alpha, shape, gravity, drag, spin, stretch, along: [x, y, z] = lies in this direction, wait (s) } */
   const sprite = p => {
     if (sprites.length >= MAX_SPRITES) sprites.shift();
     tint.set(p.color);
@@ -321,8 +344,10 @@ export function createFx(THREE, scene, opts = {}) {
     const { iPos, iLook, iTint } = spriteDraw.data;
     let n = 0;
     for (const p of sprites) {
+      if (p.wait > 0) { p.wait -= dt; sprites[n++] = p; iTint.setXYZW(n - 1, 0, 0, 0, 0); iLook.setXYZW(n - 1, 0, 0, 0, 1); iPos.setXYZ(n - 1, p.x, p.y, p.z); continue; }
       if ((p.age += dt) >= p.life) continue;
       const slow = Math.exp(-p.drag * dt), k = p.age / p.life;
+      if (p.along && lens) { const d = pos.set(...p.along).transformDirection(lens.matrixWorldInverse); p.angle = Math.atan2(-d.x, d.y); p.stretch = Math.max(1, p.long * Math.hypot(d.x, d.y) / p.size); }
       p.vx *= slow; p.vz *= slow; p.vy = p.vy * slow - p.gravity * dt;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.angle += p.spin * dt;
       if (p.gravity && p.y < p.floor + 0.02) { p.y = p.floor + 0.02; p.vy *= -0.35; }
@@ -372,6 +397,15 @@ export function createFx(THREE, scene, opts = {}) {
     list.length = n;
     mesh.count = n; mesh.visible = n > 0;
     if (n) mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+  }
+
+  // ---- burns and holes ----
+  const MARKS = rich ? 40 : 24, marks = [], markDraw = instancedQuad(MARKS, { iSpot: 4, iNormal: 4, iKind: 2 }, new THREE.ShaderMaterial({ vertexShader: MARK_VERT, fragmentShader: MARK_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), 1);
+  const mark = (kind, p, n, size, seconds) => { if (marks.length >= MARKS) marks.shift(); const l = Math.hypot(n.x, n.y, n.z) || 1; marks.push({ kind, x: p.x, y: p.y, z: p.z, nx: n.x / l, ny: n.y / l, nz: n.z / l, size, turn: rand(0, TAU), age: 0, life: seconds }); };
+  function stepMarks(dt) {
+    const { iSpot, iNormal, iKind } = markDraw.data; let n = 0;
+    for (const p of marks) { if ((p.age += dt) >= p.life) continue; iSpot.setXYZW(n, p.x, p.y, p.z, p.size); iNormal.setXYZW(n, p.nx, p.ny, p.nz, p.turn); iKind.setXY(n, p.kind, 1 - smooth(0.7, 1, p.age / p.life)); marks[n++] = p; }
+    marks.length = n; markDraw.show(n);
   }
 
   // ---- pings: [ring, beam] for those seen through walls and those that are not ----
@@ -425,7 +459,7 @@ export function createFx(THREE, scene, opts = {}) {
   root.add(ground, dustWall);
   const EARTH = ['#a07a58', '#7d5f49', '#b98a5e', '#8c827b'], PLANK = ['#c98d4c', '#a56a34', '#8a5528', '#e8bd80'];
   const slam = { x: 0, y: 0, z: 0, t0: 0, thrown: 0, on: false, indoors: false };
-  let eye = null;                                // where the camera is
+  let eye = null, lens = null;                   // where the camera is, and the camera
   let now = 0;                                   // the clock of the last update
   /** Earth, boards and dust kicked up where the front is now: `r` metres out, as it passes. */
   function kickUp(r) {
@@ -486,6 +520,7 @@ export function createFx(THREE, scene, opts = {}) {
     map.userData.lettered = lettered();
     return map;
   };
+  let words = 0;
   const slamMap = textMap(SLAM_WORD, SLAM_COLOR), texts = Array.from({ length: 5 }, () => {
     const s = new THREE.Sprite(keep(new THREE.SpriteMaterial({ map: slamMap, transparent: true, depthWrite: false, toneMapped: false })));       // never without a map: that would be another shader
     s.visible = false; s.renderOrder = 30;
@@ -541,6 +576,113 @@ export function createFx(THREE, scene, opts = {}) {
       }
       if (word) fx.text(x, y + 0.75, z, word, HIT_COLOR, 0.95, 1.05, far);
     },
+    // ---- the arsenal ----
+    /** What leaves the barrel. kind = item (Glock, shotgun, bazooka); yaw and pitch of the shot. */
+    muzzle(p, yaw, pitch, kind = ITEM.GLOCK) {
+      const c = Math.cos(pitch), d = [-Math.sin(yaw) * c, Math.sin(pitch), -Math.cos(yaw) * c], big = kind === ITEM.BAZOOKA ? 2 : kind === ITEM.SHOTGUN ? 1.7 : 1, { x, y, z } = p;
+      sprite({ x: x + d[0] * 0.1, y: y + d[1] * 0.1, z: z + d[2] * 0.1, life: 0.065, size: 0.34 * big, grow: 0.2, color: '#fff2b8', shape: STAR, spin: 4 });
+      sprite({ x: x + d[0] * 0.06, y: y + d[1] * 0.06, z: z + d[2] * 0.06, life: 0.09, size: 0.5 * big, grow: 0.3, color: '#ffa53a', alpha: 0.75 });
+      sprite({ x: x + d[0] * 0.24 * big, y: y + d[1] * 0.24 * big, z: z + d[2] * 0.24 * big, life: 0.07, size: 0.13 * big, color: '#ffdf70', shape: SPARK, along: d, long: 0.55 * big });
+      for (let i = 0; i < (rich ? 3 : 2) * Math.ceil(big); i++) sprite({ x: x + d[0] * 0.1, y: y + d[1] * 0.1, z: z + d[2] * 0.1, vx: d[0] * rand(0.6, 2) + rand(-0.3, 0.3), vy: d[1] + rand(0.1, 0.5), vz: d[2] * rand(0.6, 2) + rand(-0.3, 0.3), life: rand(0.35, 0.7), size: 0.12 * big, grow: 0.25 * big, color: '#c9c6d4', alpha: 0.34, drag: 3 });
+      if (kind === ITEM.GLOCK) chip({ x: x - d[0] * 0.2, y: y + 0.04, z: z - d[2] * 0.2, vx: -d[2] * 1.4 + rand(-0.3, 0.3), vy: rand(1.4, 2.2), vz: d[0] * 1.4 + rand(-0.3, 0.3), w: 0.014, h: 0.03, d: 0.014, life: 1.1, color: '#ffc648' });
+      if (kind !== ITEM.BAZOOKA) return;
+      for (let i = 0; i < (rich ? 9 : 5); i++) sprite({ x: x - d[0] * 1.3, y: y - d[1] * 1.3, z: z - d[2] * 1.3, vx: -d[0] * rand(1, 5) + rand(-0.7, 0.7), vy: rand(0, 0.9), vz: -d[2] * rand(1, 5) + rand(-0.7, 0.7), life: rand(0.5, 1), size: 0.3, grow: 0.8, color: i % 3 ? '#d8d2cf' : '#ffb765', alpha: 0.45, drag: 2.6 });
+    },
+    /** The path of a shot, from the barrel to where it ended; it shows for less than a tenth of a second. */
+    tracer(from, to) {
+      const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z, l = Math.hypot(dx, dy, dz); if (l < 0.6) return;
+      const d = [dx / l, dy / l, dz / l], n = Math.min(14, Math.ceil(l / 1.6)), piece = l / n;
+      for (let i = 0; i < n; i++) { const k = (i + 0.5) / n * l; sprite({ x: from.x + d[0] * k, y: from.y + d[1] * k, z: from.z + d[2] * k, life: 0.08 + 0.03 * i / n, size: 0.05, color: '#fff0a8', alpha: 0.35 + 0.6 * i / n, shape: SPARK, along: d, long: piece * 1.9 }); }
+    },
+    /** Chips of wood knocked off Tung Tung: dir = where the blow came from pushes them ({ x, z }), n = how many blows. */
+    chips(p, dir, n = 1) {
+      const dx = dir?.x ?? 0, dz = dir?.z ?? 0, many = Math.min(rich ? 24 : 14, Math.round(4 * n));
+      for (let i = 0; i < many; i++) chip({ x: p.x + rand(-0.06, 0.06), y: p.y + rand(-0.1, 0.1), z: p.z + rand(-0.06, 0.06), vx: -dx * rand(0.5, 2.4) + rand(-1.6, 1.6), vy: rand(1.4, 4), vz: -dz * rand(0.5, 2.4) + rand(-1.6, 1.6), w: rand(0.025, 0.055), h: rand(0.06, 0.17), d: rand(0.012, 0.028), life: rand(1.1, 2), color: ['#ffe2ae', '#e8bd80', '#c98d4c', '#f6cf92'][i % 4] });
+      sprite({ x: p.x, y: p.y, z: p.z, life: 0.12, size: 0.24, grow: 0.3, color: '#fff6d8', shape: STAR, spin: 4 });
+      for (let i = 0; i < 2; i++) sprite({ x: p.x, y: p.y, z: p.z, vx: rand(-0.6, 0.6), vy: rand(0.1, 0.6), vz: rand(-0.6, 0.6), life: rand(0.35, 0.6), size: 0.16, grow: 0.35, color: '#f0d3a2', alpha: 0.5, drag: 3 });
+    },
+    /** A claymore or a rocket: a round puff, somebody's homework, and the feathers of a pillow. r = metres; word = null for none. */
+    blast(p, r = 1.5, word = 'KABOOM!') {
+      const { x, y, z } = p, up = y + 0.35;
+      sprite({ x, y: up, z, life: 0.1, size: r * 1.5, grow: r, color: '#fffbe0', shape: STAR, spin: 3 }); sprite({ x, y: up, z, life: 0.26, size: r * 1.2, grow: r * 1.6, color: '#ffb03a', alpha: 0.85 });
+      for (let i = 0; i < (rich ? 12 : 7); i++) { const a = i / (rich ? 12 : 7) * TAU + rand(-0.2, 0.2), v = rand(1.2, 2.6) * r; sprite({ x: x + Math.cos(a) * 0.15, y: up + rand(-0.15, 0.25), z: z + Math.sin(a) * 0.15, vx: Math.cos(a) * v, vy: rand(0.3, 2.2), vz: Math.sin(a) * v, life: rand(0.5, 1.15), size: 0.4 * r, grow: 0.65 * r, color: ['#ffd9a0', '#d9d0cc', '#a79fa6', '#ff9a4a'][i % 4], alpha: 0.55, drag: 3.4, spin: rand(-1, 1) }); }
+      for (let i = 0; i < 10; i++) { const a = rand(0, TAU), v = rand(3, 7); sprite({ x, y: up, z, vx: Math.cos(a) * v, vy: rand(1.5, 5.5), vz: Math.sin(a) * v, life: rand(0.35, 0.7), size: rand(0.08, 0.2), color: i % 2 ? '#ffd23f' : '#fff3b0', shape: i % 3 ? DROP : STAR, drag: 2, gravity: 8, spin: rand(-9, 9) }); }
+      for (let i = 0; i < (rich ? 26 : 13); i++) {
+        const a = rand(0, TAU), v = rand(0.8, 3.2), paper = i % 4 === 0;
+        chip({ x, y: up, z, vx: Math.cos(a) * v, vy: rand(3, 6.4), vz: Math.sin(a) * v, w: paper ? 0.15 : rand(0.02, 0.035), h: 0.004, d: paper ? 0.2 : rand(0.07, 0.12), flutter: rand(0.3, 0.9), wx: rand(-5, 5), wy: rand(-5, 5), life: rand(2, 3.4), color: paper ? '#fffdf0' : ['#ffffff', '#f4f7ff', '#ffe9f2'][i % 3] });
+      }
+      fx.ping(x, y, z, '#ffc26a', r * 1.7, { beam: false, through: false, seconds: 0.5, alpha: 0.7 });
+      if (word) fx.text(x, y + 1.5, z, word, SLAM_COLOR, 0.95, 0.9, 5);
+    },
+    /** The flashbang goes off. */
+    flash(p, word = 'POP!') {
+      const { x, y, z } = p;
+      sprite({ x, y: y + 0.2, z, life: 0.14, size: 3.2, grow: 2.4, color: '#ffffff', shape: STAR, spin: 2 }); sprite({ x, y: y + 0.2, z, life: 0.4, size: 4, grow: 3, color: '#e6f4ff', alpha: 0.95 }); sprite({ x, y: y + 0.2, z, life: 0.75, size: 1.6, grow: 1.5, color: '#bfe3ff', alpha: 0.6 });
+      for (let i = 0; i < (rich ? 14 : 8); i++) { const a = rand(0, TAU), v = rand(2, 6), d = [Math.cos(a), rand(0.1, 1.1), Math.sin(a)]; sprite({ x, y: y + 0.15, z, vx: d[0] * v, vy: d[1] * v, vz: d[2] * v, life: rand(0.25, 0.5), size: 0.06, color: '#ffffff', shape: SPARK, along: d, long: 0.5, drag: 3 }); }
+      for (let i = 0; i < 4; i++) sprite({ x, y: y + 0.1, z, vx: rand(-0.6, 0.6), vy: rand(0.3, 0.9), vz: rand(-0.6, 0.6), life: rand(0.8, 1.4), size: 0.25, grow: 0.6, color: '#dfe6f2', alpha: 0.4, drag: 2 });
+      fx.ping(x, y, z, '#cfeaff', 3, { beam: false, through: false, seconds: 0.5, alpha: 0.8 });
+      if (word) fx.text(x, y + 0.9, z, word, BEAT_COLORS[0], 0.7, 0.8, 5);
+    },
+    /** A burnt patch where something went off (20 s), size in metres; or, with size < 0.1, the hole of a bullet. normal = away from the wall or the floor. */
+    scorch(p, normal = { x: 0, y: 1, z: 0 }, size = 0.75) { mark(size < 0.1 ? 1 : 0, p, normal, size, 20); },
+    hole(p, normal) { mark(1, p, normal, 0.045, 20); for (let i = 0; i < 3; i++) sprite({ x: p.x, y: p.y, z: p.z, vx: normal.x * rand(0.5, 1.6) + rand(-0.5, 0.5), vy: rand(0, 1), vz: normal.z * rand(0.5, 1.6) + rand(-0.5, 0.5), life: rand(0.3, 0.55), size: 0.09, grow: 0.25, color: '#d8ccb8', alpha: 0.5, drag: 3 }); },
+    /** Behind a rocket, every few hundredths of a second. */
+    trail(x, y, z) {
+      sprite({ x, y, z, life: 0.12, size: 0.22, grow: -0.1, color: '#ffd76a', alpha: 0.95, shape: DROP }); sprite({ x: x + rand(-0.03, 0.03), y: y + rand(-0.03, 0.03), z: z + rand(-0.03, 0.03), vy: 0.25, life: rand(0.5, 0.9), size: 0.13, grow: 0.36, color: '#e6e2ea', alpha: 0.5, drag: 1 });
+    },
+    /** The nightcap leaves the head (the cap itself is part of the kid, see pose.tumble): a puff, threads and stars in its colour. */
+    capOff(p, color = '#ffffff') {
+      sprite({ x: p.x, y: p.y, z: p.z, life: 0.3, size: 0.3, grow: 0.5, color, alpha: 0.7 });
+      for (let i = 0; i < 7; i++) { const a = i / 7 * TAU; chip({ x: p.x, y: p.y, z: p.z, vx: Math.cos(a) * 1.4, vy: rand(1, 2.6), vz: Math.sin(a) * 1.4, w: 0.012, h: 0.012, d: rand(0.05, 0.1), flutter: 0.4, life: rand(0.9, 1.6), color: i % 2 ? color : '#ffffff' }); }
+    },
+    /** A piece of furniture gives up what was in it: item of ITEM, kind = which junk. createArms({ fx }) shows the thing itself. */
+    found(p, item, kind = 0) {
+      const junk = item === ITEM.JUNK, colors = junk ? ['#d8ccb8', '#b9ae9c'] : ['#ffe14d', '#ffffff'], up = p.y + 0.62;
+      for (let i = 0; i < (junk ? 6 : 14); i++) { const a = i / (junk ? 6 : 14) * TAU, v = rand(0.8, 1.6); sprite({ x: p.x, y: p.y + 0.15, z: p.z, vx: Math.cos(a) * v, vy: rand(0.9, 2.4), vz: Math.sin(a) * v, life: rand(0.45, 0.85), size: junk ? 0.14 : rand(0.07, 0.15), color: colors[i % 2], shape: junk ? PUFF : STAR, alpha: junk ? 0.6 : 1, drag: 2.2, gravity: 3.5, spin: rand(-7, 7) }); }
+      if (junk) { const y = fx.ground(p.x, p.y, p.z) + 0.08; for (let i = 0; i < 5; i++) { const a = i * 1.26; sprite({ x: p.x, y, z: p.z, vx: Math.cos(a) * 0.7, vy: 0.25, vz: Math.sin(a) * 0.7, life: 0.6, size: 0.12, grow: 0.16, color: '#cfc6d6', alpha: 0.55, drag: 2.5, wait: 0.95 }); } }          // plop
+      else {                                          // choirs would sing: two halos turn behind it, away from whoever looks
+        const d = lens ? pos.set(p.x - lens.position.x, 0, p.z - lens.position.z).normalize() : pos.set(0, 0, 0), x = p.x + d.x * 0.3, z = p.z + d.z * 0.3;
+        sprite({ x, y: up, z, life: 1.75, size: 0.9, grow: 0.75, color: '#ffd76a', alpha: 0.6, shape: RAYS, spin: 0.55 }); sprite({ x, y: up, z, life: 1.75, size: 0.6, grow: 0.5, color: '#fff6d8', alpha: 0.5, shape: RAYS, spin: -0.8 });
+        sprite({ x, y: up, z, life: 0.5, size: 0.5, grow: 0.9, color: '#ffe9a0', alpha: 0.7 });
+        for (let i = 0; i < 3; i++) sprite({ x: p.x - d.x * 0.25 + (i - 1) * d.z * 0.22, y: up + [0.12, -0.05, 0.16][i], z: p.z - d.z * 0.25 - (i - 1) * d.x * 0.22, life: 0.3, size: 0.03, grow: 0.11, color: '#ffffff', shape: STAR, spin: 3, wait: 0.55 + i * 0.22 });          // it gleams
+      }
+      fx.pop?.(p, item, kind);
+    },
+    pop: null,                      // put here by createArms
+    /** Somebody digs head first in a piece of furniture and faces yaw: things fly out over his back. */
+    rummage(x, y, z, yaw) {
+      const s = Math.sin(yaw), c = Math.cos(yaw), a = rand(-0.5, 0.5), color = pickOf(['#ff5a8a', '#59c6ff', '#ffe14d', '#ffffff', '#7be07b', '#b45cff']);
+      chip({ x: x + a * c * 0.4, y, z: z - a * s * 0.4, vx: s * rand(1.1, 2.4) + c * a * 1.6, vy: rand(2.4, 4), vz: c * rand(1.1, 2.4) - s * a * 1.6, w: rand(0.08, 0.16), h: 0.012, d: rand(0.05, 0.1), flutter: rand(0, 1) < 0.6 ? 0.3 : 0, wx: rand(-9, 9), wy: rand(-9, 9), life: rand(1.2, 2), color });
+      if (Math.random() < 0.4) sprite({ x, y, z, vx: s * 0.6, vy: 0.5, vz: c * 0.6, life: 0.6, size: 0.18, grow: 0.4, color: '#cfc6d6', alpha: 0.4, drag: 2 });
+    },
+    /** Stars that circle a head: called about nine times a second, turn = angle of the ring. */
+    dizzy(p, turn) { for (const a of [turn, turn + Math.PI]) sprite({ x: p.x + Math.cos(a) * 0.36, y: p.y + 0.05 * Math.sin(a * 2), z: p.z + Math.sin(a) * 0.36, vx: -Math.sin(a) * 0.9, vz: Math.cos(a) * 0.9, life: 0.42, size: 0.15, color: a === turn ? '#ffe14d' : '#ffffff', shape: STAR, spin: 5 }); },
+    snore(p) { fx.text(p.x, p.y, p.z, 'Zzz', '#9fd4ff', 0.34, 1.4); },
+    /** An alarm clock rings: sparks, now and then the word. */
+    ringing(x, y, z, word) {
+      const a = rand(0, TAU); sprite({ x: x + Math.cos(a) * 0.18, y, z: z + Math.sin(a) * 0.18, vx: Math.cos(a) * 1.6, vy: rand(0.6, 1.6), vz: Math.sin(a) * 1.6, life: 0.4, size: 0.1, stretch: 2.2, color: '#ffe27a', shape: SPARK, drag: 2 });
+      if (word) fx.text(x, y + 0.5, z, Math.random() < 0.5 ? 'RING!' : 'KRIIING!', '#ff3044', 0.42, 0.8);
+    },
+    /** Iron on wood: the bear trap shuts, or a bullet meets the bat (word = 'CLANG!'). dir = { x, z } where the bullet goes next. */
+    sparks(p, word = 'SNAP!', dir = null) {
+      for (let i = 0; i < 9; i++) { const a = rand(0, TAU), d = [Math.cos(a) + (dir?.x ?? 0) * 1.5, rand(0, 1.3), Math.sin(a) + (dir?.z ?? 0) * 1.5], v = rand(1.5, 4); sprite({ x: p.x, y: p.y, z: p.z, vx: d[0] * v, vy: d[1] * v, vz: d[2] * v, life: rand(0.15, 0.35), size: 0.035, color: i % 2 ? '#fff3b0' : '#ffb03a', shape: SPARK, along: d, long: 0.2, drag: 3, gravity: 4 }); }
+      sprite({ x: p.x, y: p.y, z: p.z, life: 0.1, size: 0.3, grow: 0.3, color: '#ffffff', shape: STAR, spin: 5 });
+      if (word) fx.text(p.x, p.y + 0.65, p.z, word, BEAT_COLORS[1], 0.55, 0.8, 5);
+    },
+    /** He steps into the toy bricks (n = how many fly), or the bat sweeps a trap away: item = what breaks. */
+    scatter(p, item = ITEM.BRICKS, n = 7) {
+      const colors = item === ITEM.BRICKS ? ['#ff3b3b', '#2f8bff', '#ffd21f', '#37d067', '#ff8a1f', '#ffffff'] : item === ITEM.CLAYMORE ? ['#7d9440', '#4e6128', '#a9c455', '#171a24'] : item === ITEM.CLOCK ? ['#ff4438', '#ffc648', '#fff8e4', '#231a20'] : ['#c3d0e2', '#8fa0bb', '#ffffff', '#ff3b3b'];
+      for (let i = 0; i < n; i++) { const a = rand(0, TAU), v = rand(0.8, 2.8), brick = item === ITEM.BRICKS; chip({ x: p.x + Math.cos(a) * 0.15, y: p.y + 0.08, z: p.z + Math.sin(a) * 0.15, vx: Math.cos(a) * v, vy: rand(1.4, 3.8), vz: Math.sin(a) * v, w: brick ? 0.15 : rand(0.04, 0.13), h: brick ? 0.06 : rand(0.02, 0.05), d: brick ? 0.08 : rand(0.04, 0.09), life: rand(1.2, 2.2), color: colors[i % colors.length] }); }
+      fx.dust(p.x, p.y, p.z, 1);
+    },
+    /** He falls like a tree: yaw = which way he lies with his head (behind him: his own yaw + PI). */
+    timber(p, yaw, word = 'TIMBER!') {
+      const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+      for (let i = 0; i < (rich ? 16 : 9); i++) { const k = i / (rich ? 16 : 9) * 2, s = i % 2 ? 1 : -1, v = rand(1.2, 2.8); sprite({ x: p.x + dx * k, y: p.y + 0.1, z: p.z + dz * k, vx: -dz * s * v + rand(-0.4, 0.4), vy: rand(0.2, 0.9), vz: dx * s * v + rand(-0.4, 0.4), life: rand(0.7, 1.3), size: 0.3, grow: 0.9, color: i % 3 ? '#c9b89c' : '#e6d8bd', alpha: 0.5, drag: 2.6 }); }
+      for (let i = 0; i < (rich ? 14 : 8); i++) { const k = rand(0.4, 2); chip({ x: p.x + dx * k, y: p.y + 0.15, z: p.z + dz * k, vx: rand(-2.4, 2.4), vy: rand(1.5, 3.6), vz: rand(-2.4, 2.4), w: rand(0.03, 0.06), h: rand(0.06, 0.2), d: 0.02, life: rand(1.2, 2.2), color: PLANK[i % 4] }); }
+      fx.ping(p.x + dx, p.y, p.z + dz, '#ffd9a0', 2.6, { beam: false, through: false, seconds: 0.8, alpha: 0.7 });
+      if (word) fx.text(p.x + dx, p.y + 1.5, p.z + dz, word, SLAM_COLOR, 1.1, 1.3, 5);
+    },
     /** Boards giving way: splinters, a few broken plank ends and a little dust. (The world throws the planks themselves.) */
     planks(x, y, z) {
       const ends = rich ? 6 : 4, splinters = rich ? 16 : 9;
@@ -555,7 +697,8 @@ export function createFx(THREE, scene, opts = {}) {
     text(x, y, z, word, color = '#ff5a2e', height = 0.7, seconds = 0.95, far = 0) {
       const map = textMap(word, color), slot = texts.reduce((a, b) => (b.age / b.life > a.age / a.life ? b : a));
       slot.sprite.material.map = map; slot.sprite.material.depthTest = !far;
-      Object.assign(slot, { age: 0, life: seconds, x, y, z, far, h: height, aspect: map.image.width / map.image.height, tilt: rand(-0.18, 0.18) });
+      Object.assign(slot, { age: 0, life: seconds, x, y, z, far, h: height, aspect: map.image.width / map.image.height, tilt: rand(-0.18, 0.18), n: ++words });
+      texts.sort((a, b) => a.n - b.n);
     },
     /** Dust puffs at foot level; strength 1 = a footstep, 3 = a hard landing. */
     dust(x, y, z, strength = 1) {
@@ -645,7 +788,7 @@ export function createFx(THREE, scene, opts = {}) {
 
     /** t (ms) is the clock slam() refers to. */
     update(dt, t, camera) {
-      dt = Math.min(dt, 0.1); now = t; eye = camera?.position ?? null;
+      dt = Math.min(dt, 0.1); now = t; eye = camera?.position ?? null; lens = camera ?? null;
       for (let i = later.length - 1; i >= 0; i--) if ((later[i].in -= dt) <= 0) later.splice(i, 1)[0].run();
       for (const [id, c] of clocks) {
         c.age += dt;
@@ -666,7 +809,7 @@ export function createFx(THREE, scene, opts = {}) {
         if ((c.nextWord -= dt) <= 0) { c.nextWord = 1.5; fx.text(x, c.base + 0.85, z, hashString(String(id)) % 2 ? 'RING!' : 'KRIIING!', '#ff3044', 0.42, 0.8); }
       }
       stepSlam(t);
-      stepSprites(dt); stepTumblers(chips, dt); stepTumblers(clods, dt); stepPings(dt);
+      stepSprites(dt); stepTumblers(chips, dt); stepTumblers(clods, dt); stepPings(dt); stepMarks(dt);
       for (const w of waves) {
         if (!w.mesh.visible) continue;
         const k = (w.age += dt) / w.life, r = Math.max(0.05, w.radius * (1 - (1 - k) ** 2.5));
@@ -683,6 +826,8 @@ export function createFx(THREE, scene, opts = {}) {
         const away = camera && t.far ? Math.min(20, t.sprite.position.distanceTo(camera.position)) : 0;
         let h = t.h * pop * (away ? away / t.far * Math.min(1, camera.aspect) : 1);
         if (away) placeBeside(t.sprite.position, camera, away, h * t.aspect); else if (camera) h = keepInView(t.sprite.position, camera, h, t.aspect);
+        // KABOOM! and TIMBER! come from the same place at the same time: the later one goes below the earlier one
+        if (away) for (const o of texts) { if (o === t) break; if (o.far && o.sprite.visible && Math.hypot(o.sprite.position.x - t.sprite.position.x, o.sprite.position.z - t.sprite.position.z) < 2.5) t.sprite.position.y = Math.min(t.sprite.position.y, o.sprite.position.y - 0.45 * (h + o.sprite.scale.y)); }
         t.sprite.scale.set(h * t.aspect, h, 1);
         t.sprite.material.rotation = t.tilt + 0.1 * Math.sin(t.age * 30) * (1 - k);
         t.sprite.material.opacity = 1 - smooth(0.7, 1, k);

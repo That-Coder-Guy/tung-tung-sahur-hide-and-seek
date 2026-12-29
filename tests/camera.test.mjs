@@ -3,9 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CameraRig, SHOULDER } from '../public/js/camera.js';
 import { getLevel } from '../public/js/shared/level.js';
-import { makeWorld, createActor, stepActor, overlaps } from '../public/js/shared/physics.js';
-import { ROLE } from '../public/js/shared/constants.js';
-import { stairEnds } from '../public/js/ui/floors.js';
+import { makeWorld, createActor, stepActor, overlaps, floorUnder } from '../public/js/shared/physics.js';
+import { ROLE, fwd } from '../public/js/shared/constants.js';
+import { stairEnds, handrails } from '../public/js/ui/floors.js';
 
 const SEEDS = [1, 4, 5, 7, 9, 13];
 const lens = aspect => ({ aspect, fov: 66, position: { set(...p) { this.at = p; } }, rotation: { set(...r) { this.at = r; } }, updateProjectionMatrix() {} });
@@ -49,6 +49,26 @@ test('on every flight of six houses the camera stays behind the player, outside 
     if (up) assert.ok(c.middle >= 0.8 * SHOULDER[role].back, `${what}: ${c.middle} m away`);
   }
   if (process.env.SHOW) console.table(rows);
+});
+
+test('beside the stairs no handrail lies right in front of the lens', () => {
+  let n = 0, near = 0;
+  for (const seed of [1, 4, 7]) {
+    const level = getLevel(seed), world = makeWorld(level), rails = handrails(level);
+    assert.ok(rails.length > level.rails.length, 'the banisters of the flights, too');
+    for (const s of level.stairs) for (let out = -2; out <= 2; out += 0.35) for (let on = -1.5; on <= 6; on += 0.5) {
+      const [fx, fz] = fwd(s.dir * Math.PI / 2), x = s.x + fx * on - fz * out, z = s.z + fz * on + fx * out, y = floorUnder(world, x, s.y + 1.2, z, 0.2);
+      if (y < s.y - 0.1 || overlaps(world, x, y + 0.02, z, 0.27, 1.2)) continue;
+      for (let k = 0; k < 12; k++) {
+        const cam = lens(16 / 9); new CameraRig(cam, { reducedMotion: true }).follow(world, { x, y, z }, 'hider', k * Math.PI / 6, 0, 1 / 60, {}); n++;
+        for (const { a, b } of rails) {
+          const p = cam.position.at, d = b.map((v, i) => v - a[i]), t = Math.min(1, Math.max(0, d.reduce((sum, v, i) => sum + v * (p[i] - a[i]), 0) / d.reduce((sum, v) => sum + v * v, 0)));
+          if (Math.hypot(...d.map((v, i) => a[i] + v * t - p[i])) < 0.15) near++;
+        }
+      }
+    }
+  }
+  assert.ok(n > 1000, `${n} views`); assert.ok(near <= n * 0.001, `${near} of ${n} views`);         // only where a wall on the other side leaves no room
 });
 
 test('looking aside on the stairs the camera may come close, but not into a wall', () => {
@@ -112,4 +132,65 @@ test('with a wall close on the right the camera looks over the left shoulder, an
   let last = null, jump = 0;
   const run = n => { for (let i = 0; i < n; i++) { rig.chooseShoulder(null, 0, 1, 0, 1, 0, 0.42, 1 / 60); if (last !== null) jump = Math.max(jump, Math.abs(rig.over - last)); last = rig.over; } };
   run(90); assert.equal(rig.over, -1); wall.on = false; run(120); assert.equal(rig.over, 1); assert.ok(jump < 0.1);
+});
+
+test('a kid stays in the picture with his back to the wall, also in the very first frame', () => {
+  let n = 0, hidden = 0, first = 0;
+  for (const seed of SEEDS) {
+    const level = getLevel(seed), world = makeWorld(level);
+    for (const r of level.rooms) for (let k = 0; k < 8; k++) {
+      const yaw = k * Math.PI / 4, dx = Math.sin(yaw), dz = Math.cos(yaw);
+      let x = r.x, z = r.z;
+      if (overlaps(world, x, r.y + 0.05, z, 0.3, 1.2)) continue;
+      for (let i = 0; i < 60 && !overlaps(world, x + dx * 0.05, r.y + 0.05, z + dz * 0.05, 0.3, 1.2); i++) { x += dx * 0.05; z += dz * 0.05; }      // backwards until something is there
+      const rig = new CameraRig(lens(16 / 9), { reducedMotion: true }); n++;
+      rig.cut(); first += rig.follow(world, { x, y: r.y, z }, 'hider', yaw, -0.12, 1 / 60, {});
+      let last; for (let i = 0; i < 60; i++) last = rig.follow(world, { x, y: r.y, z }, 'hider', yaw, -0.12, 1 / 60, {});
+      hidden += last;
+    }
+  }
+  assert.ok(n > 200, `${n}`); assert.ok(first <= n * 0.05 && hidden <= n * 0.05, `${first} and ${hidden} of ${n} without the kid`);
+});
+
+test('with a trap in hand the camera sees the floor in front of the kid past his cap', () => {
+  const world = makeWorld(getLevel(1)), s = world.level.seekerSpawn, cam = lens(16 / 9), rig = new CameraRig(cam, { reducedMotion: true });
+  for (let i = 0; i < 90; i++) rig.follow(world, { x: s.x, y: 0, z: s.z }, 'hider', s.yaw, -0.1, 1 / 60, { floor: 1 });
+  const [x, y, z] = cam.position.at, fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw), to = [s.x + fx * 0.8 - x, -y, s.z + fz * 0.8 - z], k = Math.atan2(-to[1], Math.hypot(to[0], to[2]));
+  assert.ok(rig.pitch < -0.4 && Math.abs(k + rig.pitch) < 0.5, `looks ${rig.pitch}, the place is at ${-k}`);
+  // nearest the line from the lens to that place comes to the middle of his head
+  const head = [s.x - x, 1.05 - y, s.z - z], len = Math.hypot(...to), t = (head[0] * to[0] + head[1] * to[1] + head[2] * to[2]) / len ** 2, off = Math.hypot(...head.map((h, i) => h - to[i] * t));
+  assert.ok(off > 0.3, `${off.toFixed(2)} m past his head`);
+  for (let i = 0; i < 90; i++) rig.follow(world, { x: s.x, y: 0, z: s.z }, 'hider', s.yaw, -0.1, 1 / 60, {});
+  assert.ok(Math.abs(rig.pitch + 0.1) < 0.05, 'and back');
+});
+
+test('with a gun in hand a wall behind the kid lifts the camera, but does not tip the aim', () => {
+  const world = makeWorld(getLevel(1)), hits = (r, z) => overlaps(world, r.x, r.y + 0.05, z, 0.3, 1.2);
+  const back = r => { let z = r.z; while (!hits(r, z + 0.05)) z += 0.05; return z; };                                    // to the first thing behind the middle of the room
+  const r = world.level.rooms.find(q => !hits(q, q.z) && hits(q, back(q) + 0.05).kind === 'wall'), z = back(r);
+  for (const aims of [true, false]) {
+    const rig = new CameraRig(lens(16 / 9), { reducedMotion: true });
+    for (let i = 0; i < 90; i++) rig.follow(world, { x: r.x, y: r.y, z }, 'hider', 0, -0.05, 1 / 60, { aims });
+    assert.ok(rig.lift > 0.5, 'close to the wall'); assert.equal(Math.abs(rig.pitch + 0.05) < 1e-3, aims);
+  }
+});
+
+test('on the stairs with a gun in hand he looks past the kid, not at the back of his cap', () => {
+  for (const seed of SEEDS) for (const flight of getLevel(seed).stairs) for (const aspect of [16 / 9, 0.46]) {
+    const level = getLevel(seed), world = makeWorld(level), [foot, head] = stairEnds(flight), yaw = Math.atan2(foot.x - head.x, foot.z - head.z), off = aims => {
+      const cam = lens(aspect), rig = new CameraRig(cam, { reducedMotion: true }), x = (foot.x + head.x) / 2, z = (foot.z + head.z) / 2, y = floorUnder(world, x, (foot.y + head.y) / 2 + 0.4, z, 0.1);
+      for (let i = 0; i < 90; i++) rig.follow(world, { x, y, z }, 'hider', yaw, 0.2, 1 / 60, { aims });
+      const [cx, , cz] = cam.position.at;
+      return Math.abs((cx - x) * Math.cos(yaw) - (cz - z) * Math.sin(yaw));                      // how far beside him the lens is
+    };
+    assert.ok(off(true) > 0.25 && off(true) > off(false) + 0.1, `seed ${seed}, ${aspect}: ${off(true).toFixed(2)} m beside him, ${off(false).toFixed(2)} without a gun`);
+  }
+});
+
+test('whoever watches him lie there has him in the middle of the picture', () => {
+  const world = makeWorld(getLevel(1)), s = world.level.seekerSpawn, cam = lens(16 / 9), rig = new CameraRig(cam, { reducedMotion: true });
+  const yaw = rig.roomiest(world, s, s.yaw);
+  for (let i = 0; i < 60; i++) rig.follow(world, s, 'seeker', yaw, -0.5, 1 / 60, { asleep: true, lies: true });
+  const [x, y, z] = cam.position.at, d = Math.hypot(s.x - x, s.z - z), down = Math.atan2(y - s.y - 0.35, d);
+  assert.ok(d > 1.5 && Math.abs(down + rig.pitch) < 0.2, `he is ${down.toFixed(2)} down, the view ${(-rig.pitch).toFixed(2)}`);
 });

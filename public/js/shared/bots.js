@@ -5,17 +5,22 @@ import { STOREY_H, STRUCT, storeyAt, ears, PHASE, ROLE, SWING, DOOR, CALL, TAUNT
 import { raycast, lineOfSight, floorUnder, roomAt, cellOf } from './physics.js';
 import { getBreakables, getOpenings, holdsBoards, breakDistance } from './breakables.js';
 import { findPath, clearLine, distanceField, fieldAt, randomReachable, connected } from './nav.js';
+import { ITEM, JOB, isGun } from './arms.js';
+import { armedKid, waryLog, fallen } from './bot-arms.js';
 
 const SEEKER_FOV = 110 * Math.PI / 180, HIDER_FOV = 200 * Math.PI / 180;
 const SIGHT = 18, SIGHT_CROUCHED = 10;     // metres at which a standing / crouched body is noticed
 const REACTION_MS = 250;
 const FOOTFALL = 5;                         // walking is heard this far away
-const UNCONVINCING = { decoy: 0.4, step: 0.65, door: 0.65, land: 0.65, crash: 0.3, ping: 0.4, hammer: 0.35, boardOff: 0.5 };      // chance that the seeker ignores a sound
+const UNCONVINCING = { decoy: 0.4, step: 0.65, door: 0.65, land: 0.65, crash: 0.3, ping: 0.4, hammer: 0.35, boardOff: 0.5, loot: 0.4, shot: 0.1, boom: 0.2, snap: 0.3, yell: 0.3 };
+const WEIGHT = { ping: 3, cough: 3, taunt: 3, step: 2, land: 2, crash: 3, decoy: 1.5, door: 1, rustle: 1, hammer: 2.5, boardOff: 1.5, loot: 2, shot: 4, boom: 2.5, snap: 2, yell: 3 };      // chance that the seeker ignores a sound
 const EARSHOT = { break: 14, crack: 14, slam: 20, boardHit: 14, boardOff: BOARD.noiseRadius };        // metres
 const SMASH = 3.5, PRY = 2.5;               // what boards on the way cost Sahur and hiders, metres per hit left
 const STUCK_MS = 1200, STUCK_DIST = 0.4;
 const PATIENCE_MS = 4000;                   // in plain view, but he gets no closer: Sahur takes the house apart instead
-const WHIFF_MS = 70000;                     // nothing seen or heard of anybody for this long: a hunch where to look next
+const AIR = 3, IDLE_MS = 3000, SHUN_MS = 8000;      // that many blows into the air in one place, or that long out of reach, and he goes somewhere else; how long he then leaves that kid alone
+const PERCH_MS = 1200;                      // longer than it takes to walk off a piece of furniture
+const WHIFF_MS = 100000;                    // nothing seen or heard of anybody for this long: a hunch where to look next
 const UPSTAIRS = 2.5, STAY = 0.3;           // how much a hider likes each higher storey, for equal room to hide; chance to stay on the storey once the hunt is on
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -59,10 +64,13 @@ export class BotBrain {
     Object.assign(this, {
       round, phase: null, yaw: null, yawV: 0, path: null, goal: null, pathUntil: 0, noPathT: 0, anchor: null, dodge: null, doorT: 0, boardT: 0, closeDoor: -1, jams: [], trouble: [], smash: null,
       // seeker
-      target: null, sightings: new Map(), lead: null, checks: [], checked: new Map(), visits: new Map(), floors: [], shrugged: new Map(), scan: null, place: null, lungeAt: 1.4, nextCallT: 0, readyT: 0, clueT: -1e9, siege: null, sight: null, whiffT: 0,
+      target: null, sightings: new Map(), lead: null, checks: [], checked: new Map(), visits: new Map(), floors: [], shrugged: new Map(), scan: null, place: null, lungeAt: 1.4, nextCallT: 0, readyT: 0, clueT: -1e9, siege: null, sight: null, whiffT: 0, shunned: null,
       // hider
       threat: null, alarmT: 0, fleeUntil: 0, plan: null, chore: null, refused: new Map(), startT: 0, heardCall: 0, answerAt: 0, exposedT: 0, wave: null, hop: false,
       decoyT: 0, airOut: 0.03 + this.rnd() * 0.2,
+      // the arsenal, both sides of it
+      errand: null, trips: null, looted: 0, appetite: this.nerve < 0.2 ? 1 : 2 + Math.floor(this.rnd() * 3), outMs: 0, stalkT: 0, burst: null, aimT: 0, nextFightT: 0, gadgetT: 0,
+      known: [], judged: new Map(), openSeen: new Set(), boxT: 0, stumbleT: 0, stumbleYaw: 0,
     });
   }
 
@@ -106,13 +114,20 @@ export class BotBrain {
 
   seek() {
     if (this.phase !== PHASE.SEEKING) return;                        // blindfolded, counting
-    const { slamAt } = this.me;
+    const { slamAt } = this.me, { wood } = this.view;
+    if (fallen(wood, this.t)) { this.path = this.anchor = this.smash = null; return; }
+    if (wood && this.t < wood.blindUntil) return this.stumble();
     if (slamAt && this.t - slamAt < SLAM.windupMs + SLAM.recoverMs) return this.watchThemFly();         // rooted
     this.dash = 0.71 * this.skill + (1 - this.skill) * 0.5;           // Sahur's bots are a shade slower than a determined human
     this.lookForHiders();
     this.listenForHiders();
+    this.watchTraps();
+    this.watchBoxes();
+    this.parry();
+    if (this.clearTrap()) return;
     if (this.wantsToSlam()) { this.actions.push(['slam']); this.readyT = 0; return; }
-    if (this.smash && !(this.target?.d < 2.5)) return this.smashThrough();
+    if (this.getDown()) return;
+    if (this.smash && !(this.target?.d < 2.5)) return this.smash.box === undefined ? this.smashThrough() : this.smashBox();
     if (this.target) {
       this.whiffT = this.t;
       if (this.isBeyondReach()) return this.besiege();
@@ -164,6 +179,7 @@ export class BotBrain {
         continue;
       }
       const s = this.sightings.get(p.id);
+      if (this.shunned?.id === p.id && this.t < this.shunned.until && ears(this.actor, p) > 3) continue;          // he has just given up on that one
       if (!this.sees(p, SEEKER_FOV)) { if (s && this.t - s.at(-1).t > 400) this.sightings.delete(p.id); continue; }
       const track = s ?? [], d = dist(this.actor, p);
       track.push({ t: this.t, x: p.x, y: p.y, z: p.z });
@@ -203,7 +219,7 @@ export class BotBrain {
       const source = n.kind + n.by;                                  // footsteps repeat: shrug them off (or not) for a few seconds
       if (this.target || this.t < (this.shrugged.get(source) ?? 0)) continue;
       if (this.rnd() < (UNCONVINCING[n.kind] ?? 0)) { this.shrugged.set(source, this.t + 5000); continue; }
-      const weight = { ping: 3, cough: 3, taunt: 3, step: 2, land: 2, crash: 3, decoy: 1.5, door: 1, rustle: 1, hammer: 2.5, boardOff: 1.5 }[n.kind] - n.d * 0.05;
+      const weight = (WEIGHT[n.kind] ?? 1) - n.d * 0.05;
       if (!this.lead || weight >= this.lead.weight || this.t - this.lead.t > 6000) { this.lead = { ...n, weight }; this.scan = null; }
     }
   }
@@ -224,15 +240,22 @@ export class BotBrain {
   /** Gets as near as he can and beats at whatever is between them, or lets the ground slam bring the prey down. */
   besiege() {
     const { target, siege } = this, me = this.actor;
+    if (this.view.events.some(e => e.type === 'whiff' && e.by === this.id)) siege.misses = (siege.misses ?? 0) + 1;
+    if (siege.misses >= AIR || (siege.idleT && this.t - siege.idleT > IDLE_MS)) {      // beats the air, or cannot even do that: once more from somewhere else, then he looks for another one
+      if (siege.moved) { this.shunned = { id: target.id, until: this.t + SHUN_MS }; this.sightings.delete(target.id); this.siege = this.sight = this.target = null; return; }
+      Object.assign(siege, { moved: true, misses: 0, idleT: 0, at: null });
+    }
     if (!siege.at || this.t > siege.next) {
       siege.next = this.t + 5000;
-      siege.at = this.nearTo(target, 14);
+      siege.at = this.nearTo(target, 14) ?? (target.y > 2 && me.y < target.y - 1.5 ? { x: target.x, y: Math.max(0, target.y - STOREY_H), z: target.z } : null);      // no way up to him: from below, at the ceiling
     }
     if (siege.at && !this.goTo(siege.at, { sprint: true, within: 0.4, drops: 'tall' })) return;
     this.path = null;
     const yaw = yawTo(me, target), d = Math.max(0.3, dist(me, target)), pitch = clamp(Math.atan2(target.y + 0.4 - me.y - 1.35, d), -1.2, 1.2);
     this.gaze = { yaw, pitch };
-    if (this.view.self.swingReadyAt > this.t || d > 2.4 || Math.abs(angDiff(yaw, me.yaw)) > 0.4) return;
+    if (d > 2.4) { siege.idleT ||= this.t; return; }
+    siege.idleT = 0;
+    if (this.view.self.swingReadyAt > this.t || Math.abs(angDiff(yaw, me.yaw)) > 0.4) return;
     this.actions.push(['swing', yaw, pitch, this.t]);
   }
   /** The place on foot closest to p, out of a handful. */
@@ -265,8 +288,8 @@ export class BotBrain {
       return;
     }
     const d = dist(me, goal), lead = Math.min(0.5, d / 8), ahead = { x: goal.x + goal.vx * lead, y: goal.y, z: goal.z + goal.vz * lead };
-    if (d < 9 && clearLine(this.world, me, ahead)) this.steer(ahead, { sprint: true });
-    else if (d < 9 && clearLine(this.world, me, goal)) this.steer(goal, { sprint: true });
+    if (d < 9 && clearLine(this.world, me, ahead) && !this.isMined(ahead)) this.steer(ahead, { sprint: true });
+    else if (d < 9 && clearLine(this.world, me, goal) && !this.isMined(goal)) this.steer(goal, { sprint: true });
     else if (!this.breach(goal, d)) this.goTo(goal, { sprint: true, within: 0.3, drift: 0.8, refresh: 600, drops: 'tall' });
     if (d < 4) this.gaze = { yaw: yawTo(me, goal) };
 
@@ -306,6 +329,22 @@ export class BotBrain {
     this.actions.push(['swing', yaw, pitch, this.t]);
     this.smash = null;
     this.jams = [];
+  }
+
+  /** Fallen onto a desk or a stump of a wall, his head may be in the hole above: he cannot walk off.
+   *  One blow, and it is gone from under him; if not, he tries his legs again every five seconds. */
+  getDown() {
+    const me = this.actor;
+    let on = null;
+    floorUnder(this.world, me.x, me.y, me.z, ROLE.seeker.radius - 0.01, s => { if (s.brk >= 0 && s.kind !== 'slab' && s.top > me.y - 0.05) on = s; return false; });
+    if (!on) { if (me.grounded) this.perchT = 0; return false; }
+    this.perchT ||= this.t;
+    if ((this.t - this.perchT) % 5000 < PERCH_MS || me.y - this.floorY() < 0.35) return false;
+    this.path = this.anchor = this.dodge = null;
+    const at = { x: clamp(me.x, on.x0 + 0.1, on.x1 - 0.1), z: clamp(me.z, on.z0 + 0.1, on.z1 - 0.1) }, yaw = dist(me, at) > 0.05 ? yawTo(me, at) : me.yaw;
+    this.gaze = { yaw, pitch: -0.6 };
+    if (this.me.swingReadyAt <= this.t && Math.abs(angDiff(yaw, me.yaw)) < 0.4) this.actions.push(['swing', yaw, -0.6, this.t]);
+    return true;
   }
 
   followLead() {
@@ -396,6 +435,7 @@ export class BotBrain {
     this.place = null;
     this.startScan(this.actor.yaw);
     this.checkAround(this.actor, r + 3, 0.13, 1);
+    this.spoilBox();
   }
   places() {
     if (this.placeList?.level === this.level) return this.placeList;
@@ -412,14 +452,17 @@ export class BotBrain {
   hide() {
     if (this.phase !== PHASE.HIDING && this.phase !== PHASE.SEEKING) return;
     if (this.phase === PHASE.SEEKING) { this.watchForSeeker(); this.answerCall(); this.mischief(); this.jumpWave(); }
-    if (this.t < this.me.stunUntil) { this.path = this.plan = null; this.startFleeing(); return; }          // flat on my back
+    if (this.t < this.me.stunUntil) { this.path = this.plan = this.errand = null; this.startFleeing(); return; }          // flat on my back
     if (this.me.spot >= 0) return this.stayHidden();
-    if (this.me.boardOp >= 0) return this.hammer();
+    if (this.me.job === JOB.BOARD) return this.hammer();
+    if (this.me.job === JOB.SEARCH) return this.rummage();
+    if (this.fight()) return;
     if (this.threat && (this.t < this.fleeUntil || this.isAlarming())) return this.flee();
     this.startT ||= this.t + this.between(200, 1400);
     if (this.t < this.startT) return;
-    if (!this.plan) { this.plan = this.choosePlan(); this.chore = this.pickChore(); }
-    if (this.chore) return this.doChore();
+    if (this.wantsErrand()) return this.runErrand();
+    if (!this.plan) { this.plan = this.choosePlan(); this.chore = this.trapChore() ?? this.pickChore(); }
+    if (this.chore) return this.chore.trap ? this.doTrap() : this.doChore();
     if (this.plan.spot >= 0) this.goHide(); else this.lurk();
   }
 
@@ -454,7 +497,7 @@ export class BotBrain {
   jumpWave() {
     const slam = this.view.events.find(e => e.type === 'slam');
     if (slam && dist(this.actor, slam) < (level3(this.actor, slam) ? SLAM.radius : SLAM.near) + 3) this.wave = { x: slam.x, z: slam.z, at: slam.t + SLAM.windupMs, jump: this.rnd() < 0.6 * this.skill, early: this.between(120, 300) };
-    if (slam && this.wave && this.me.boardOp >= 0) this.actions.push(['boardStop']);
+    if (slam && this.wave && this.me.job) this.actions.push(['stop']);
     if (!this.wave) return;
     const eta = this.wave.at + dist(this.actor, this.wave) / SLAM.speed * 1000 - this.t;
     if (eta > this.wave.early) return;
@@ -473,11 +516,12 @@ export class BotBrain {
   startFleeing() {
     this.alarmT = 0;
     this.fleeUntil = this.t + 2500;
-    this.plan = this.chore = this.escape = null;
+    this.plan = this.chore = this.escape = this.errand = this.burst = null;
   }
 
   flee() {
     const { threat } = this, me = this.actor, fresh = this.t - threat.t < 300;
+    this.strikeBack();
     if (fresh && (threat.spotted || threat.d < 6)) this.fleeUntil = this.t + this.between(1800, 3200);
     if ((!this.escape || this.t > this.escape.until) && this.myTurn()) {
       const had = this.his ?? plans.get(this.world).his, his = this.his = this.t - this.his?.t < 500 ? this.his : this.fieldOfSahur();
@@ -561,7 +605,7 @@ export class BotBrain {
 
   choosePlan() {
     const me = this.actor, danger = this.threat ?? this.level.seekerSpawn, usable = this.level.spots.filter(s => this.isUsable(s)), storey = this.chooseStorey(usable);
-    const wantSpot = this.rnd() < (this.phase === PHASE.HIDING ? 0.75 : this.me.breath > 0.6 ? 0.7 : 0);
+    const wantSpot = this.rnd() < (this.phase === PHASE.HIDING ? 0.75 : this.me.breath > 0.6 ? (this.isLastHope() ? 0.8 : 0.55) : 0) * (this.has(isGun) ? 0.25 : 1);       // whoever has a gun rather keeps an eye on the door
     let best = null;
     if (wantSpot) for (const s of usable) {
       if (s.storey !== storey) continue;
@@ -591,7 +635,7 @@ export class BotBrain {
   /** Now and then, the timid more often: board up a way into the room to hide in. One always stays open. */
   pickChore() {
     const { plan, me } = this, hiding = this.phase === PHASE.HIDING, at = plan.spot >= 0 ? this.level.spots[plan.spot].exit : plan;
-    if (!(me.planks > 0) || (hiding ? this.view.phaseEnd - this.t < 9000 : this.threat) || this.rnd() > (hiding ? 0.65 : 0.4) - 0.3 * this.nerve) return null;
+    if (!(me.planks > 0) || (hiding ? this.view.phaseEnd - this.t < 6000 : !this.isCalm()) || this.rnd() > (hiding ? 0.65 : 0.4) - 0.3 * this.nerve) return null;
     const room = roomAt(this.level, at.x, at.y, at.z);
     if (room < 0) return null;
     const ways = [];
@@ -621,10 +665,10 @@ export class BotBrain {
 
   /** Rooted, hammer in hand. Drops everything if Sahur gets too close to finish. */
   hammer() {
-    const { threat } = this, op = this.me.boardOp, near = this.world.boards[op] ? 1.5 : 4.5;
+    const { threat } = this, op = this.me.jobId, near = this.world.boards[op] ? 1.5 : 4.5;
     this.path = null;
     this.gaze = { yaw: yawTo(this.actor, getOpenings(this.level)[op]) };
-    if (threat && this.t - threat.t < 400 && threat.d < near) { this.actions.push(['boardStop']); this.startFleeing(); }
+    if (threat && this.t - threat.t < 400 && threat.d < near) { this.actions.push(['stop']); this.startFleeing(); }
   }
 
   goHide() {
@@ -643,7 +687,9 @@ export class BotBrain {
     const { threat } = this, near = threat && this.t - threat.t < 4000 && threat.d < 8;
     this.path = this.plan = null;
     const breathless = this.me.breath <= (near ? 0 : this.airOut);
-    if (this.phase !== PHASE.SEEKING || !breathless || (near && !this.chance(0.4))) return;
+    const restless = this.isRestless() && this.chance(0.07 + 0.1 * this.nerve);              // out for something to defend the house with
+    const brave = this.standsUp();
+    if (this.phase !== PHASE.SEEKING || (!breathless && !restless && !brave) || (near && !this.chance(0.4))) return;
     this.actions.push(['leave']);
     this.airOut = 0.03 + this.rnd() * 0.2;
     this.startT = this.t + this.between(200, 600);
@@ -665,7 +711,7 @@ export class BotBrain {
       }
     }
     this.gaze = { yaw: this.threat && wary ? yawTo(me, this.threat) : p.yaw + Math.sin(this.t / 1700 + this.sway) * 0.7 };
-    if (this.phase === PHASE.SEEKING && this.t > p.until && !wary) this.plan = null;
+    if (this.phase === PHASE.SEEKING && !wary && (this.t > p.until || (this.isRestless() && this.chance(0.2 + 0.1 * this.nerve)))) this.plan = null;
   }
 
   answerCall() {
@@ -682,7 +728,7 @@ export class BotBrain {
     if (this.answerAt && this.t >= this.answerAt) { this.actions.push(['answer']); this.answerAt = 0; }
   }
 
-  /** Taunts for points, and one decoy per round to send him elsewhere. */
+  /** Taunts for points, and an alarm clock to send him elsewhere. */
   mischief() {
     if (this.me.spot >= 0) return;
     const { threat } = this, d = threat && this.t - threat.t < 3000 ? threat.d : Infinity;
@@ -690,9 +736,10 @@ export class BotBrain {
       this.actions.push(['taunt']);
       if (this.plan?.until) this.plan.until = this.t;                // he knows where I am now
     }
-    this.decoyT ||= this.t + this.between(15000, 100000);
-    if (this.me.decoys > 0 && this.t > this.decoyT && d > 6) {
-      this.actions.push(['decoy']);
+    if (!this.has(item => item === ITEM.CLOCK)) { this.decoyT = 0; return; }
+    this.decoyT ||= this.t + this.between(2000, 25000);
+    if (this.t > this.decoyT && this.t >= this.me.useReadyAt && d > 6 && !this.me.job) {
+      this.useOn(ITEM.CLOCK, this.actor.yaw);
       if (!(this.plan?.spot >= 0)) this.plan = null;
     }
   }
@@ -716,8 +763,9 @@ export class BotBrain {
     if (!airborne && (!this.path || dist(this.goal, goal) > drift || Math.abs(this.goal.y - (goal.y ?? 0)) > 1 || this.t > this.pathUntil)) {
       if (a.role === 'hider' && !this.myTurn()) { this.move = null; return false; }
       this.goal = { x: goal.x, y: goal.y ?? 0, z: goal.z };
-      const way = cost => findPath(this.world, a, goal, { windows, drops, avoid, boards: cost });
-      this.path = a.role === 'seeker' ? way(SMASH) : way(boards) ?? (this.world.boards.some(Boolean) ? way(PRY) : null);      // walled in
+      if (a.role === 'seeker' && this.known.length) avoid = [...avoid ?? [], ...this.trapDiscs()];
+      const way = (cost, fall = drops) => findPath(this.world, a, goal, { windows, drops: fall, avoid, boards: cost });
+      this.path = a.role === 'seeker' ? way(SMASH) ?? (drops ? null : way(SMASH, 'tall')) : way(boards) ?? (this.world.boards.some(Boolean) ? way(PRY) : null);      // walled in
       this.pathUntil = this.t + refresh;
       this.last = { x: a.x, z: a.z };
       if (!this.path) {                                                // e.g. standing on furniture: walk off it first
@@ -831,6 +879,8 @@ export class BotBrain {
     this.dodge = { until: this.t + this.between(350, 700), turn: (this.stuckCount % 2 ? 1 : -1) * this.between(1, 2.4) };
   }
 }
+
+Object.defineProperties(BotBrain.prototype, { ...Object.getOwnPropertyDescriptors(armedKid), ...Object.getOwnPropertyDescriptors(waryLog) });
 
 /** Does the segment p -> q cross the box (grown a little) seen from above? */
 function crosses(box, p, q) {

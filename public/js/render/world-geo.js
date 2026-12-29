@@ -15,9 +15,9 @@ export function rgb(hex) {
 }
 
 // Chamfered box as 24 vertices (corner * 3 + axis). The bevels reuse the face normals, so they shade as if rounded.
-const CORNERS = [];
+export const CORNERS = [];
 for (let i = 0; i < 8; i++) CORNERS.push([i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1]);
-const BOX_INDEX = (() => {
+export const BOX_INDEX = (() => {
   const out = [], P = (c, a) => CORNERS[c].map((s, k) => s * (k === a ? 1 : 0.8));
   const tri = (a, b, c) => {     // [corner, axis] triples, flipped to face outwards
     const [p, q, r] = [a, b, c].map(v => P(...v));
@@ -143,6 +143,7 @@ export class Geo {
     const m = rings[0].length, cols = closed ? m + 1 : m, N = rings.length, base = this.n;
     const nor = new Float64Array(N * m * 3), same = [];
     const pole = rings.map(r => closed && Math.hypot(...r[0].map((p, i) => p - r[m >> 1][i])) < 0.012);      // a ring shrunk to a point
+    rings = rings.map((r, j) => (pole[j] ? (c => r.map(() => c))([0, 1, 2].map(k => r.reduce((v, p) => v + p[k], 0) / m)) : r));          // really one, or light shines through the cracks
     const face = (a, b, c, ia, ib, ic) => {
       const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = c[0] - a[0], wy = c[1] - a[1], wz = c[2] - a[2];
       const s = flip ? -1 : 1, x = (uy * wz - uz * wy) * s, y = (uz * wx - ux * wz) * s, z = (ux * wy - uy * wx) * s;

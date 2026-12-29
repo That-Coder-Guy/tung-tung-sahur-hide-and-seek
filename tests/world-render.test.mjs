@@ -287,12 +287,12 @@ function posed(kid, pose, ms, from) {
   const seen = new THREE.Matrix4(); if (from !== undefined) seen.fromArray(shader.uniforms.uBones.value, from * 16).invert();
   return Array.from({ length: position.count }, (_, i) => { const b = aBone.getX(i); v.fromBufferAttribute(position, i).applyMatrix4(m.fromArray(shader.uniforms.uBones.value, b * 16)).applyMatrix4(seen); return [v.x, v.y, v.z, b]; });
 }
-const HEAD = 1, CAP = 10, FEET = [24, 25];
+const HEAD = 1, CROWN = 30, CAP = 10, FEET = [24, 25];
 const top = corners => corners.reduce((s, c) => Math.max(s, c[1]), -9);
 
 test('ten different kids, each one mesh inside the triangle budget', () => {
   assert.equal(KIDS.length, 10);
-  for (const [lightGrid, all, one] of [[null, 5130, 5900], [{ lean: m => m }, 3980, 4700]]) {
+  for (const [lightGrid, all, one] of [[null, 5220, 5900], [{ lean: m => m }, 4070, 4750]]) {
     const counts = KIDS.map((_, color) => {
       const kid = createHider(THREE, { color, name: '', lightGrid }), mesh = kidMesh(kid), n = triangles(mesh);
       let drawn = 0; kid.group.traverse(o => { if ((o.isMesh || o.isSprite) && o.visible) drawn++; });
@@ -326,7 +326,7 @@ test('kids keep their size, and the tail of the nightcap hangs behind or on the 
     const stand = posed(kid, () => ({}), 800), worn = posed(kid, () => ({}), 16, HEAD), tip = worn.filter(c => c[3] === CAP + 1), mean = i => tip.reduce((s, c) => s + c[i], 0) / tip.length;
     assert.ok(top(stand) > 1.2 && top(stand) < 1.35, `kid ${color} stands ${top(stand).toFixed(3)} high`);
     assert.ok(tip.length > 20 && (mean(0) < -0.15 || mean(2) > 0.2) && mean(0) < 0.05, `kid ${color}: tip at ${mean(0).toFixed(2)}, ${mean(2).toFixed(2)}`);
-    assert.ok(mean(1) < top(worn.filter(c => c[3] === HEAD)) - 0.08, `kid ${color}: the tail points up`);
+    assert.ok(mean(1) < top(worn.filter(c => c[3] === CROWN)) - 0.08, `kid ${color}: the tail points up`);
     const down = posed(kid, () => ({ crouch: true }), 900);
     assert.ok(top(down) < 0.95, `kid ${color} crouches ${top(down).toFixed(3)} high`);
     kid.dispose();
