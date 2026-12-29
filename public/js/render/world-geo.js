@@ -281,14 +281,14 @@ export class Geo {
   /** Finish into one BufferGeometry. */
   build() { return this.geometry(this.buffer(), this.idx.subarray(0, this.ni)); }
   buffer() { return new THREE.InterleavedBuffer(this.v.slice(0, this.n * STRIDE), STRIDE); }
-  geometry(buf, index) {
+  geometry(buf, index, n = this.n) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.InterleavedBufferAttribute(buf, 3, 0));
     g.setAttribute('normal', new THREE.InterleavedBufferAttribute(buf, 3, 3));
     g.setAttribute('color', new THREE.InterleavedBufferAttribute(buf, 3, 6));
     g.setAttribute('aSurf', new THREE.InterleavedBufferAttribute(buf, 4, 9));
     g.setAttribute('aTag', new THREE.InterleavedBufferAttribute(buf, 1, 13));
-    g.setIndex(new THREE.BufferAttribute(this.n > 65535 ? Uint32Array.from(index) : Uint16Array.from(index), 1));
+    g.setIndex(new THREE.BufferAttribute(n > 65535 ? Uint32Array.from(index) : Uint16Array.from(index), 1));
     return g;
   }
   /**

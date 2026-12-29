@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { startServer } from '../server/server.js';
 import { createSession, listRooms } from '../public/js/net/session.js';
-import { defaultWsUrl } from '../public/js/net/ws-transport.js';
+import { WS, defaultWsUrl } from '../public/js/net/ws-transport.js';
 import { encodeClient, VERSION } from '../public/js/shared/protocol.js';
 import { rng } from '../public/js/shared/constants.js';
 import { FakeSim } from './helpers/fake-sim.mjs';
@@ -124,6 +124,46 @@ test('four players with 80-250 ms latency and dropped connections: every action 
     const nows = all.map(s => s.now());
     assert.ok(Math.max(...nows) - Math.min(...nows) < 300, `clocks ${nows}`);
     await Promise.all(all.map(s => s.leave()));
+  });
+});
+
+test('a server too slow to answer in time: whoever tries again gets the same seat, not a second one', async () => {
+  const patience = WS.connectMs;
+  WS.connectMs = 600;
+  try {
+    await withServer({}, async server => {
+      let tries = 0;
+      /** The server lets him in at once, but its answers to the first two attempts are late: the page has given up by then. */
+      class Late extends WebSocket {
+        constructor(url) {
+          super(url);
+          const late = ++tries <= 2;
+          queueMicrotask(() => { const { onmessage } = this; if (late) this.onmessage = e => setTimeout(() => onmessage(e), 3000); });
+        }
+      }
+      const ann = await player(server, 'Ann', { WebSocketClass: Late }), { runner, clients } = server.rooms.get('ROOM');
+      assert.ok(tries >= 3, `${tries} attempts`);
+      await until(() => runner.snapshot.players.some(p => p.id === ann.selfId), 2000);
+      assert.deepEqual([runner.snapshot.players.map(p => p.name), clients.size, runner.snapshot.leaderId], [['Ann'], 1, ann.selfId]);
+      ann.act(); await until(() => row(server, ann.selfId).score === 1, 2000, 'the seat to work');
+      const ben = await player(server, 'Ben');
+      assert.notEqual(ben.selfId, ann.selfId);
+      await Promise.all([ann.leave(), ben.leave()]);
+    });
+  } finally { WS.connectMs = patience; }
+});
+
+test('attempts that arrive in the wrong order, and keys that are none', async () => {
+  await withServer({}, async server => {
+    const hello = more => ({ t: 'hello', v: VERSION, code: 'room', name: 'Ann', color: 0, ...more }), key = 'k'.repeat(32);
+    const second = await raw(server); second.say(hello({ key, n: 2 })); const { id } = await second.heard('welcome');
+    const first = await raw(server); first.say(hello({ key, n: 1 }));
+    assert.equal((await first.heard('err')).code, 'replaced', 'an older attempt takes nothing away');
+    assert.equal(second.readyState, 1);
+    const third = await raw(server); third.say(hello({ key, n: 3 }));
+    assert.equal((await third.heard('welcome')).id, id); assert.equal(await second.closed, 4003);
+    for (const bad of ['', 'short', 7, null]) { const ws = await raw(server); ws.say(hello({ key: bad, n: 1 })); assert.notEqual((await ws.heard('welcome')).id, id); ws.say({ t: 'bye' }); await ws.closed; }
+    assert.equal(server.rooms.get('ROOM').clients.size, 1);
   });
 });
 

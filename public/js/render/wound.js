@@ -2,7 +2,7 @@
 // between them, sheathing under the siding, plywood on joists, cracks, cables, rubble at the foot. The hidden units (shared/fracture.js) only say where the core is; every edge that is seen is made
 // here, from them and from the points of impact, and never runs along them. Purely visual, so ordinary floating point is fine.
 import { CELL, GRID as N, STOREY_H, SLAB_H, WALL_H, rng } from '../shared/constants.js';
-import { U, V, F, WALL_ROWS, hash } from '../shared/fracture.js';
+import { U, V, F, WALL_ROWS, hash, needOf } from '../shared/fracture.js';
 import { LAYER as L } from './world-textures.js';
 import { contour, split } from './contour.js';
 import { TRIM, WALL_CORE, ATTIC } from './world-look.js';
@@ -89,11 +89,12 @@ function star(du, dv, R, seed, spikes = 13, wild = 0.55) {
 }
 const smooth = (x, y, s) => { const i = Math.floor(x), j = Math.floor(y), f = x - i, g = y - j; return lerp(lerp(h1(i, j, s), h1(i + 1, j, s), f), lerp(h1(i, j + 1, s), h1(i + 1, j + 1, s), f), g); };
 /** Lattice of the skin of one wall side or ceiling: field, jittered positions. sub = nodes per unit. */
-function skinField({ cols, rows, uw, vh, sub, solid, dead, marks, seed, reach, eps }) {
+function skinField({ cols, rows, uw, vh, sub, solid, dead, marks, seed, reach, eps, ends = [] }) {
   const C = cols * sub, R = rows * sub, f = new Float32Array((C + 1) * (R + 1)).fill(1), W = C + 1;
   const gone = new Uint8Array(cols * rows), D = new Float32Array((C + 1) * (R + 1)).fill(9), is = (p, q) => p >= 0 && q >= 0 && p < cols && q < rows && gone[p + q * cols] === 1;
   let any = false;
   for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) if (dead(c, r)) { any = true; gone[c + r * cols] = 1; }
+  ends.forEach((torn, e) => { if (torn) { any = true; for (let r = 0; r <= R; r++) for (let c = 0; c <= Math.min(C, 3 * sub); c++) D[(e ? C - c : c) + r * W] = (c / sub * uw) ** 2; } });      // the post it was nailed to has gone
   if (any) {                                             // squared distance of every node to where the core is missing, spread from the rim of the hole
     for (let q = 0; q < rows; q++) for (let p = 0; p < cols; p++) {
       if (!gone[p + q * cols]) continue;
@@ -152,24 +153,62 @@ function cracks(face, field, m, inside, detail) {
       u = U1; v = V1; w = w1;
     }
   };
-  for (let k = 0; k < rays; k++) { const a = Math.round((k + h1(k, seed, 15) * 0.8) * 64 / rays), s = m.R * 0.62; line(a, m.u + COS[a & 63] * s, m.v + SIN[a & 63] * s, m.R * (0.9 + 1.3 * h1(k, seed, 16)), 0.0075, 0); }
+  for (let k = 0; k < rays; k++) { const a = Math.round((k + h1(k, seed, 15) * 0.8) * 64 / rays), s = m.R * 0.62; line(a, m.u + COS[a & 63] * s, m.v + SIN[a & 63] * s, (m.long ?? m.R) * (0.9 + 1.3 * h1(k, seed, 16)), 0.0075, 0); }
 }
-/** Impacts on a wall as the size of the flake that comes off on this side. */
-const flakes = (list, side) => (list ?? []).filter(m => !m.slam).map(m => ({ u: m.u / 1000, v: m.v / 1000, R: m.side === side ? 0.4 : 0.31, seed: m.n + side }));
+/** How far the blows at one place have come, 0..1. Every blow must show: a dent and hair cracks, torn paper, bare drywall, a split stud, the way through. */
+const shareOf = (m, p) => Math.min(1, m.blows / needOf(p)), grown = (R, k, from = 0) => R * clamp(0.32 + 0.9 * (k - from) / (0.75 - from), 0, 1);
+/** Impacts on a wall as the size of the flake that comes off on this side. The far side only starts to crack when the near one is half gone. */
+const dents = (list, side, p) => (list ?? []).filter(m => !m.slam).flatMap(m => {
+  const k = shareOf(m, p), near = m.side === side, R = near ? 0.16 + 0.14 * k : k < 0.35 ? 0 : 0.12 + 0.12 * k, seed = m.n + side; if (!R) return [];
+  return [{ u: m.u / 1000, v: m.v / 1000, k, near, R, long: (near ? 0.2 : 0.1) + 0.55 * k, seed }, ...chips(m, p, near, seed)];
+});
+/** After the first blow the skin comes off piece by piece where the way is to be, the next piece always beside the last ones: just before the wall opens all of it is bare. */
+function chips(m, p, near, seed) {
+  const need = needOf(p), W = p.cols * U, mid = clamp(m.u / 1000, Math.min(0.5, W / 2), Math.max(W - 0.5, W / 2)), from = near ? 1 : Math.ceil(need * 0.4), done = clamp((m.blows - from) / (need - 1 - from), 0, 1), v0 = m.v / 1000, list = [];
+  if (!done) return list;
+  for (let r = 0; r < 6; r++) for (let c = -1; c <= 1; c++) {
+    const n = r * 3 + c + 1, u = mid + c * 0.31 + 0.2 * (h1(n, seed, 93) - 0.5), v = 0.2 + r * 0.37 + 0.12 * (h1(n, seed, 94) - 0.5); list.push({ u, v, d: Math.hypot(u - m.u / 1000, v - v0) + 0.12 * h1(n, seed, 95), chip: true, k: 0, near: false, R: 0.19 + 0.08 * h1(n, seed, 96), seed: seed + n * 131 });
+  }
+  list.sort((a, b) => a.d - b.d); return list.slice(1, 1 + Math.ceil((near ? 17 : 11) * done));
+}
+/** The wave of a slam leaves flakes and cracks on walls that stay up: at most two on a side, always at the same places, as deep as the wall is weak there. */
+function shaken(ruin, p, side) {
+  const wave = ruin.marks[p.id]?.find(m => m.slam), out = []; if (!wave) return out;
+  const e = ruin.energy[p.id], at = (p.axis === 'x' ? wave.z : wave.x) / 1000 > (p.axis === 'x' ? p.z : p.x) ? 1 : 0, n = p.cols > 9 ? 2 : 1;
+  for (let i = 0; i < n; i++) {
+    const seed = p.id * 8 + side * 2 + i, c = clamp(Math.floor((i + 0.25 + 0.5 * h1(seed, 3, 91)) * p.cols / n), 1, p.cols - 2), near = side === at, energy = Math.max(...[-1, 0, 1].map(d => (p.open[c + d] ? 0 : e[(c + d) * WALL_ROWS + 7])));
+    if (energy < WORN || (!near && energy < 2 * WORN)) continue;
+    const k = Math.min(0.6, energy / 100), R = grown(near ? 0.36 : 0.26, k); out.push({ u: (c + 0.5) * U, v: 1 + 0.6 * h1(seed, 4, 92), k, near: false, R, long: (near ? 0.35 : 0.2) + 0.7 * k, seed });
+  }
+  return out;
+}
+const WORN = 25, flakes = (ruin, side, p) => [...dents(ruin.marks[p.id], side, p), ...shaken(ruin, p, side)];
+/** Torn wood, or loose bricks, around the place that is hit again and again: from a third of the way on. */
+function chewed(face, m, brick, detail) {
+  if (!m.near || m.k < 0.3) return; const { g } = face, n = detail > 1 ? 9 : 5, wide = 0.5 + 1.1 * (m.k - 0.3);
+  for (let i = 0; i < n; i++) {
+    const a = Math.round((i + h1(i, m.seed, 51)) * 64 / n), c = COS[a & 63], s = SIN[a & 63], l = (0.1 + 0.13 * h1(i, m.seed, 52)) * wide, w = 0.016 + 0.014 * h1(i, m.seed, 53), u = m.u + c * 0.03, v = m.v + s * 0.05;
+    if (brick) { g.paint(BRICKS[i & 3]); const x = m.u + c * l * 1.3, y = m.v + s * l * 1.3; face.poly([[x - 0.055, y - 0.025], [x + 0.055, y - 0.03], [x + 0.05, y + 0.03], [x - 0.05, y + 0.025]], SKIN - 0.012); continue; }
+    g.paint(i % 3 ? TORN : DARK, i % 3 ? L.GRAIN : undefined); face.poly([[u - s * w, v + c * w], [u + s * w, v - c * w], [u + c * l * 0.7, v + s * l * 1.5]], SKIN - 0.006 - 0.004 * (i % 3));
+  }
+}
 
 // ---- walls ----------------------------------------------------------------------------------------------------------
+/** Has the post at the lower and at the higher end of a wall fallen? There it has been torn off, otherwise two clean edges would frame a slit. */
+export const tornEnds = (p, ruin) => [-1, 1].map(e => { const q = ruin.frame.postAt[(e < 0 ? p.cells[0] : p.cells.at(-1)) + e * (p.axis === 'x' ? 1 : N)] ?? -1; return q >= 0 && !!ruin.postGone[q]; });
 function buildWall(p, ruin, geo, look, detail) {
   const len = p.cols * U, dead = ruin.dead[p.id], T = p.t, seed = p.id * 31 + 7, core = geo[2];
-  const inside = (c, r) => c >= 0 && r >= 0 && c < p.cols && r < WALL_ROWS, is = (c, r) => inside(c, r) && !(dead[c] >> r & 1), wall = (c, r) => inside(c, r) && !(p.open[c] >> r & 1), lost = (c, r) => wall(c, r) && !is(c, r);
-  const damaged = !!ruin.marks[p.id] || dead.some((d, c) => d !== p.open[c]), fr = frameOf(p, geo[0], geo[1]), holed = dead.some((d, c) => d !== p.open[c]), fields = [];
+  const inside = (c, r) => c >= 0 && r >= 0 && c < p.cols && r < WALL_ROWS, torn = tornEnds(p, ruin), gap = torn[0] || torn[1];
+  const is = (c, r) => inside(c, r) && !(dead[c] >> r & 1), wall = (c, r) => inside(c, r) && !(p.open[c] >> r & 1), beyond = (c, r) => wall(c, r) || (r >= 0 && r < WALL_ROWS && ((c === -1 && torn[0]) || (c === p.cols && torn[1]))), lost = (c, r) => wall(c, r) && !is(c, r);
+  const holed = gap || dead.some((d, c) => d !== p.open[c]), damaged = !!ruin.marks[p.id] || holed, fr = frameOf(p, geo[0], geo[1]), fields = [];
   for (const side of [0, 1]) {
-    const face = fr.faces[side], { g } = face, paint = look.sides[side], marks = flakes(ruin.marks[p.id], side), out = p.sides[side] < 0;
-    if (out && detail && damaged) { const f = fields[side] = siding(face, p, { wall, is, lost, marks, paint, seed: seed + side, detail }); for (const c of [0, p.cols - 1]) seam(face, c ? len : 0, paint, r => f.on(c, r), sidingUV(fr, side)); continue; }
-    const field = fields[side] = skinField({ cols: p.cols, rows: WALL_ROWS, uw: U, vh: V, sub: detail > 1 ? 2 : 1, solid: wall, dead: lost, marks, seed: seed + side, reach: 0.16, eps: [0.1, 0.018, 0.006][detail] * (1 + coarse * 0.7) });
+    const face = fr.faces[side], { g } = face, paint = look.sides[side], marks = flakes(ruin, side, p), out = p.sides[side] < 0;
+    if (out && detail && damaged) { const f = fields[side] = siding(face, p, { wall: beyond, is, lost, marks, paint, seed: seed + side, detail }); for (const c of [0, p.cols - 1]) if (!torn[c ? 1 : 0]) seam(face, c ? len : 0, paint, r => f.on(c, r), sidingUV(fr, side)); continue; }
+    const field = fields[side] = skinField({ cols: p.cols, rows: WALL_ROWS, uw: U, vh: V, sub: detail > 1 ? 2 : 1, solid: wall, dead: lost, marks, seed: seed + side, reach: 0.16, eps: [0.1, 0.018, 0.006][detail] * (1 + coarse * 0.7), ends: torn });
     const paper = detail > 1 && damaged && !out ? field.behind(0.12, 0.5) : null;
     fillBands(face, (paper ?? field).tris, paint, 0, out ? sidingUV(fr, side) : undefined);
     if (paper) { g.paint(PLASTER, L.PLASTER); for (const t of field.tris) face.poly(t, 0.004); }
-    if (out) band(face, p, paint, (c, r) => wall(c, r) && field.value((c + 0.5) * U, (r + 0.5) * V) > 0 && field.value((c + 0.5) * U, r * V) > 0); else if (detail || coarse < 4) mouldings(face, p.cols, field, paint, wall, coarse < 3 ? detail : 0);
+    if (out) band(face, p, paint, (c, r) => wall(c, r) && field.value((c + 0.5) * U, (r + 0.5) * V) > 0 && field.value((c + 0.5) * U, r * V) > 0); else if (detail || coarse < 4) mouldings(face, p.cols, field, paint, beyond, coarse < 3 ? detail : 0);
     if (!damaged) continue;
     if (detail || !coarse) for (const c of [0, p.cols]) seam(face, c * U, paint, r => wall(c ? c - 1 : 0, r) && field.value(c * U, r * V) > 0 && field.value(c * U, (r + 1) * V) > 0, out ? sidingUV(fr, side) : undefined);
     if (!detail) continue;
@@ -177,7 +216,7 @@ function buildWall(p, ruin, geo, look, detail) {
     if (paper || out) for (const s of field.rim) face.rim(...s, 0, SKIN);
     if (!paper && coarse < 5) for (const [u0, v0, u1, v1] of field.rim) { const l = Math.hypot(u1 - u0, v1 - v0) || 1, k = 0.02 + 0.03 * h1(u0 * 90 | 0, v0 * 90 | 0, seed), nu = (v1 - v0) / l * k, nv = -(u1 - u0) / l * k; if (l > 0.03) face.poly([[u0, v0], [u0 + nu, v0 + nv], [u1 + nu, v1 + nv], [u1, v1]], 0.004); }
     if (paper) tongues(face, paper.rim, bandsOf(paint), seed);
-    if (!holed || detail > 1) for (const m of marks) cracks(face, field, m, (u, v) => u > 0 && u < len && v > 0 && v < WALL_H && wall(Math.floor(u / U), Math.floor(v / V)), detail);
+    if (!holed || detail > 1) for (const m of marks) if (!m.chip) cracks(face, field, m, (u, v) => u > 0 && u < len && v > 0 && v < WALL_H && wall(Math.floor(u / U), Math.floor(v / V)), detail);
   }
   // reveals of openings, painted like the frame, as long as the wall is there; a little wider than the wall, so that no light shines between them and the frame
   const LAP = 0.012, f0 = plane(core, fr.at, fr.a ? [0, 0, -1] : [-1, 0, 0]);
@@ -187,8 +226,9 @@ function buildWall(p, ruin, geo, look, detail) {
     const flat = (r, v, dir) => { for (let c = q.c0; c < q.c1;) { if (!is(c, r)) { c++; continue; } const c0 = c; while (c < q.c1 && is(c, r)) c++; dir > 0 ? f0.rim(c * U, v, c0 * U, v, -LAP, T + LAP) : f0.rim(c0 * U, v, c * U, v, -LAP, T + LAP); } };
     jamb(q.c0 - 1, q.c0 * U, 1); jamb(q.c1, q.c1 * U, -1); flat(q.r1, q.r1 * V, -1); if (q.r0) flat(q.r0 - 1, q.r0 * V, 1);
   }
-  if (!holed) { if (damaged && detail) underSkin(core, p, fr, { is, bare: (s, c, r) => fields[s].bare(c, r) }); return; }
-  const bare = (s, c, r) => inside(c, r) && fields[s].bare(c, r), ctx = { fr, is, lost, wall, bare, detail, seed, T, big: dead.reduce((n, d, c) => { for (let m = d & ~p.open[c]; m; m &= m - 1) n++; return n; }, 0) > 110 };
+  if (p.storey) carried(core, p, ruin, fr, is, T, detail);
+  if (!holed) { if (damaged && detail) { underSkin(core, p, fr, { is, bare: (s, c, r) => fields[s].bare(c, r) }); for (const s of [0, 1]) for (const m of flakes(ruin, s, p)) chewed(fr.face(core, s), m, p.core === 'brick' && p.sides[s] < 0, detail); } return; }
+  const bare = (s, c, r) => inside(c, r) && fields[s].bare(c, r), below = c => holdsBeam(ruin, p, c, 0), above = c => holdsBeam(ruin, p, c, 1), ctx = { fr, is, lost, wall, torn, below, above, bare, detail, seed, T, big: dead.reduce((n, d, c) => { for (let m = d & ~p.open[c]; m; m &= m - 1) n++; return n; }, 0) > 110 };
   frame(core, p, ctx);
   ends(core, p, ctx);
   if (detail && coarse < 4) hanging(core, p, ctx);
@@ -218,9 +258,10 @@ function boxesOf(C, R, on) {
   return out;
 }
 /** Outline of one layer of the core around a hole: it follows the units, but tears where it likes. wild = how much of a unit it may be off. */
-function layerOf(p, { is, wall, detail }, seed, wild) {
+function layerOf(p, { is, wall, torn, detail }, seed, wild) {
   const C = p.cols, W = C + 1, f = new Float32Array(W * (WALL_ROWS + 1));
   for (let r = 0; r <= WALL_ROWS; r++) for (let c = 0; c < W; c++) { let all = 0, left = 0; for (const [x, y] of [[c, r], [c - 1, r], [c, r - 1], [c - 1, r - 1]]) if (wall(x, y)) { all++; if (is(x, y)) left++; } f[c + r * W] = all ? left / all - 0.5 + (left === all || !left ? 0 : (h1(c, r, seed + 40) - 0.5) * wild) : 1; }
+  for (let r = 0; r <= WALL_ROWS; r++) for (const e of [0, 1]) if (torn[e]) f[e * C + r * W] = Math.min(f[e * C + r * W], -0.15 - 0.3 * h1(r, e, seed + 43));
   const pos = (c, r) => { const k = c > 0 && c < C && r > 0 && r < WALL_ROWS && wall(c, r) && wall(c - 1, r) && wall(c, r - 1) && wall(c - 1, r - 1) ? 0.6 : 0; return [(c + (h1(c, r, seed + 41) - 0.5) * k) * U, (r + (h1(c, r, seed + 42) - 0.5) * k) * V]; };
   return contour(C, WALL_ROWS, f, wall, pos, [0.1, 0.05, 0.02][detail] + 0.09 * coarse);
 }
@@ -232,7 +273,9 @@ function frame(g, p, ctx) {
   const { fr, is, lost, bare, detail, seed, T } = ctx, high = detail > 1, C = p.cols, B = p.box, f0 = fr.face(g, 0), sheet = [0, 1].map(s => p.core === 'brick' && p.sides[s] < 0), body = p.core === 'plank' ? [SHEATHING, L.PLANKS] : [BATT, L.BATT];
   const deep = s => SKIN + (sheet[s] ? 0.016 : detail ? 0.02 : 0), { tris, rim } = layerOf(p, ctx, seed, 0.45);
   g.paint(...body); for (const s of [0, 1]) { const face = fr.face(g, s); if (sheet[s] && !detail) g.paint(SHEATHING, L.GRAIN); else g.paint(...body); for (const t of tris) face.poly(t, deep(s)); }
+  const gone = s => s[1] > WALL_H - 0.001 && s[3] > WALL_H - 0.001 && lost(Math.floor((s[0] + s[2]) / 2 / U), WALL_ROWS - 1);         // right under the beam, or in the air where it has fallen
   g.paint(...body); for (const s of rim) if (coarse < 3 || Math.hypot(s[2] - s[0], s[3] - s[1]) > 0.24) {
+    if (gone(s)) continue;
     const [a, b, c, d] = s, l = Math.hypot(c - a, d - b) || 1, i = Math.round(a * 60 + b * 90);
     if (!high || l < 0.05 || body[0] !== BATT) { f0.rim(a, b, c, d, deep(0), T - deep(1)); continue; }
     const k = (0.01 + 0.055 * h1(i, 1, seed)) / l, m = [(a + c) / 2 + (d - b) * k, (b + d) / 2 - (c - a) * k], half = lerp(0.3, 0.7, h1(i, 2, seed)) * T;                  // wool bulges out of the break
@@ -240,7 +283,7 @@ function frame(g, p, ctx) {
     for (let e = 0; e < 4; e++) { const A = P[e], E = P[(e + 1) % 4], x = [0, 1, 2].map(j => A[j] - M[j]), y = [0, 1, 2].map(j => E[j] - M[j]), w = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]], out = w[0] * n[0] + w[1] * n[1] + w[2] * n[2] > 0, L = Math.hypot(...w) || 1, soft = w.map((z, j) => (out ? z : -z) / L * 0.35 + n[j]), v = [M, A, E].map((q, j) => g.vert(...q, ...(j ? soft.map((z, i) => z + (q[i] - M[i]) * 2.4) : soft), (q[0] + q[2]) + j * 0.01, q[1])); out ? g.tri(...v) : g.tri(v[0], v[2], v[1]); }
   }
   if (detail) for (const s of [0, 1]) if (sheet[s]) {
-    const { tris, rim } = layerOf(p, ctx, seed + 300, 0.85), face = fr.face(g, s); g.paint(SHEATHING, L.GRAIN); for (const t of tris) { face.poly(t, SKIN); if (high) face.poly(t, SKIN + 0.014, true); } g.paint(TORN, L.GRAIN); if (coarse < 3) for (const e of rim) face.rim(...e, SKIN, SKIN + 0.014);
+    const { tris, rim } = layerOf(p, ctx, seed + 300, 0.85), face = fr.face(g, s); g.paint(SHEATHING, L.GRAIN); for (const t of tris) { face.poly(t, SKIN); if (high) face.poly(t, SKIN + 0.014, true); } g.paint(TORN, L.GRAIN); if (coarse < 3) for (const e of rim) if (!gone(e)) face.rim(...e, SKIN, SKIN + 0.014);
   }
   if (coarse > 4) return;
   const NEAR = high ? 2 : 1, near = (c, r) => { for (let q = r - NEAR; q <= r + NEAR; q++) for (let x = c - NEAR; x <= c + NEAR; x++) if (bare(0, x, q) || bare(1, x, q)) return true; return false; };
@@ -257,9 +300,24 @@ function frame(g, p, ctx) {
     }
   }
 }
-/** Under the beam and on the floor, where the wall used to stand: nobody has painted that. */
-function ends(g, p, { fr, lost, detail, seed, T }) {
-  const run = (r, fn) => { for (let c = 0; c < p.cols;) { if (!lost(c, r)) { c++; continue; } const c0 = c; while (c < p.cols && lost(c, r)) c++; fn(c0 * U, c * U, c0); } }, { at, sign } = fr;
+/** Is the beam over (up = 1) or under (0) column c of a wall still there? Where there never was one, nothing can have fallen. */
+export const holdsBeam = (ruin, p, c, up) => { const i = p.cells[Math.floor(c / 3)] + up * N * N; return i < N * N || !ruin.frame.base[i] || ruin.floorCell(i) > 0; };
+/**
+ * A wall or a door that has stayed where the floor beam under it is counted as fallen: the studs hang from the beam above, but nobody sees that. So the timber
+ * it stands on is still drawn under it, broken off where the wall ends.
+ */
+function carried(g, p, ruin, fr, is, T, detail) {
+  const C = p.cols, on = Array.from({ length: C }, (_, c) => is(c, 0)), bare = c => !holdsBeam(ruin, p, c, 0);
+  for (const id of p.holes) { const q = ruin.pieces[id]; if (q.r0 === 0 && (!ruin.isGone(id) || (on[q.c0 - 1] ?? true) && (on[q.c1] ?? true))) on.fill(true, q.c0, q.c1); }
+  for (let c = 0; c < C;) {
+    if (!on[c] || !bare(c)) { c++; continue; } const c0 = c; while (c < C && on[c] && bare(c)) c++;
+    g.paint(JOIST, L.PLANKS); block(g, fr.at, fr.sign, corners(c0 * U, 0.012 - SLAB_H, 0, c * U, -0.002, T), 'lrdfbu', () => false);
+    if (detail) for (const [e, dir] of [[c0, -1], [c, 1]]) if (e > 0 && e < C && !on[dir > 0 ? e : e - 1]) { const [x, y, z] = fr.at(e * U, -SLAB_H / 2, T / 2); g.at(x, y, z, fr.a ? { rz: -dir * Math.PI / 2 } : { rx: dir * Math.PI / 2 }, () => splinters(g, 0, 0, 0, fr.a ? SLAB_H - 0.04 : T, fr.a ? T : SLAB_H - 0.04, 1, p.id + e, detail > 1 ? 7 : 3)); }
+  }
+}
+/** Under the beam and on the floor, where the wall used to stand: nobody has painted that. Where the beam itself has fallen there is nothing left to see. */
+function ends(g, p, { fr, lost, below, above, detail, seed, T }) {
+  const run = (r, fn) => { const on = r ? above : below, bare = c => lost(c, r) && on(c); for (let c = 0; c < p.cols;) { if (!bare(c)) { c++; continue; } const c0 = c; while (c < p.cols && bare(c)) c++; fn(c0 * U, c * U, c0); } }, { at, sign } = fr;
   const flat = (u0, u1, v, up) => block(g, at, sign, corners(u0, v, 0, u1, v, T), up ? 'u' : 'd', () => false);
   run(WALL_ROWS - 1, (u0, u1, c) => {
     g.paint(STUD, L.GRAIN); flat(u0, u1, WALL_H - 0.004, false);
@@ -295,14 +353,14 @@ function dangling(face, u, v, dir, len, w, d, seed) {
   if (pts.some(p => p[1] < 0.03)) return;
   face.poly(pts, d - 0.012); face.poly(pts, d, true); for (let i = 0; i < pts.length; i++) face.rim(...pts[i], ...pts[(i + 1) % pts.length], d - 0.012, d);
 }
-const WIRE = ['#ece7da', '#dcb23e', '#ece7da', '#3a3a40'];                      // house cable: white, yellow, now and then black
+const WIRE = ['#ece7da', '#dcb23e', '#ece7da', '#a9a49a'];                      // house cable: white, yellow, now and then grey; a black one looks like a crack in the air
 /** Wires that come out of the ceiling, and a pipe that ends in the air. They hang at the edges of a hole, never in the middle of the way. */
-function hanging(g, p, { fr, is, lost, detail, seed, T }) {
+function hanging(g, p, { fr, is, lost, below, above, detail, seed, T }) {
   const at = (u, v, d) => fr.at(u, v, d); let wires = detail > 1 ? 3 : 1, pipes = p.cols > 5 ? 1 : 0;
   for (let c = 0; c < p.cols && wires + pipes; c++) {
     const side = lost(c + 1, 14) && !lost(c - 1, 14) ? 1 : lost(c - 1, 14) && !lost(c + 1, 14) ? -1 : 0;
-    if (!lost(c, 14) || !lost(c, 15) || (!side && h1(c, 5, seed) > 0.12)) continue;
-    if (pipes && side && lost(c, 9) && lost(c, 5) && h1(c, 6, seed) < 0.55 && lost(c, 2)) {
+    if (!lost(c, 14) || !lost(c, 15) || !above(c) || (!side && h1(c, 5, seed) > 0.12)) continue;
+    if (pipes && side && below(c) && lost(c, 9) && lost(c, 5) && h1(c, 6, seed) < 0.55 && lost(c, 2)) {
       pipes = 0; const u = (c + 0.5) * U, d = T * 0.5, bend = 0.05 + 0.06 * h1(c, 7, seed), low = 0.45 + 0.6 * h1(c, 8, seed), seg = detail > 1 ? 6 : 4; g.paint('#b9784f');
       g.tube([at(u, 0, d), at(u, low, d), at(u - side * bend, low + 0.14, d + 0.05)], 0.024, seg); g.paint('#8f98a0'); g.tube([at(u, low - 0.05, d), at(u, low + 0.01, d)], 0.034, seg); g.paint('#b9784f'); g.tube([at(u, WALL_H, d), at(u, WALL_H - 0.2 - 0.3 * h1(c, 9, seed), d)], 0.024, seg);
     } else if (wires && h1(c, 11, seed) < 0.75) {
@@ -322,7 +380,7 @@ function siding(face, p, { wall, is, lost, marks, paint, seed, detail }) {
     if (!has[c + r * C]) { c++; continue; }
     const c0 = c; while (c < C && has[c + r * C]) c++;
     const back = (from, dir, k) => { const n = Math.floor(3.4 * h1(r, k, seed) ** 2.2); for (let i = 0; i < n && i < c - c0; i++) has[from + dir * i + r * C] = 0; };
-    if (c0 > 0 && wall(c0 - 1, r)) back(c0, 1, c0); if (c < C && wall(c, r)) back(c - 1, -1, c + 50);
+    if (wall(c0 - 1, r)) back(c0, 1, c0); if (wall(c, r)) back(c - 1, -1, c + 50);
   }
   const on = (c, r) => c >= 0 && r >= 0 && c < C && r < WALL_ROWS && has[c + r * C] === 1, broken = (c, r) => wall(c, r) && !on(c, r), some = (c0, c1, r) => { for (let c = c0; c < c1; c++) if (broken(c, r)) return true; return false; }, all = (c0, c1, r) => { for (let c = c0; c < c1; c++) if (!on(c, r)) return false; return true; };
   const band = r => bands.findIndex(b => (r + 0.5) * V <= b[0]), done = new Uint8Array(C * WALL_ROWS), base = p.axis === 'x' ? p.box.x0 : p.box.z0, dir = face.normal[0] + face.normal[2] > 0 ? 1 : -1, us = dir * (p.axis === 'x' ? 1 : -1);
@@ -355,7 +413,7 @@ function bandRail(face, C, paint, on) {
 /** Skirting, chair rail and cornice, wherever the skin behind them is whole; their ends are torn, not sawn. */
 function mouldings(face, C, field, paint, wall, detail) {
   const { g } = face, strip = (y, h, t) => {
-    const r = Math.min(WALL_ROWS - 1, Math.floor((y + h / 2) / V)), ok = c => c >= 0 && c < C && wall(c, r) && field.value((c + 0.5) * U, y + h / 2) > 0 && field.value((c + 0.5) * U, y) > 0;
+    const r = Math.min(WALL_ROWS - 1, Math.floor((y + h / 2) / V)), ok = c => c >= 0 && c < C && wall(c, r) && field.value((c + 0.5) * U, y + h / 2) > 0 && field.value((c + 0.5) * U, y) > 0 && (y < 0.05 || y > 2 || [-0.12, h + 0.12].some(e => field.value((c + 0.5) * U, y + e) > 0));
     for (let c = 0; c < C;) {
       if (!ok(c)) { c++; continue; }
       const c0 = c; while (ok(c)) c++;
@@ -363,7 +421,7 @@ function mouldings(face, C, field, paint, wall, detail) {
       face.poly([[u0, y], [u1 + k1, y], [u1, y + h], [u0 - k0, y + h]], -t);
       if (!detail) continue;
       face.rim(u1, y + h, u0 - k0, y + h, -t, 0); if (y > 0.05) face.rim(u0, y, u1 + k1, y, -t, 0);
-      { if (c0 > 0) face.rim(u0 - k0, y + h, u0, y, -t, 0); if (c < C) face.rim(u1 + k1, y, u1, y + h, -t, 0); }
+      { if (c0 > 0 || k0) face.rim(u0 - k0, y + h, u0, y, -t, 0); if (c < C || k1) face.rim(u1 + k1, y, u1, y + h, -t, 0); }
     }
   };
   g.paint(paint.trim ?? TRIM); strip(0, 0.13, 0.022); if (railOf(paint)) strip(railOf(paint), 0.05, 0.03); strip(WALL_H - 0.09, 0.09, 0.05);
@@ -399,7 +457,7 @@ export function buildPost(o, ruin, g, paintAt, detail) {
     const n = side[i];
     if (n || wallish([dx, dz])) {                                                    // a wall was keyed in here
       if (!n?.lost) return;
-      for (let r = 0; r < WALL_ROWS;) { if (!(n.lost >> r & 1)) { r++; continue; } const r0 = r; while (r < WALL_ROWS && n.lost >> r & 1) r++; g.paint(STUD, L.GRAIN); for (const [a, b, d] of detail ? [[0, 0.24, 0.004], [0.26, 0.5, 0.004], [0.24, 0.26, 0.012]] : [[0, 0.5, 0.004]]) { if (d > 0.01) g.paint(DARK); face.rect(U + a, r0 * V, U + b, r * V, d); } }          // a pair of timbers
+      { const r0 = Math.max(0, Math.log2(n.lost & -n.lost) - 1), r = Math.min(WALL_ROWS, 33 - Math.clz32(n.lost)); g.paint(STUD, L.GRAIN); for (const [a, b, d] of detail ? [[0, 0.24, 0.004], [0.26, 0.5, 0.004], [0.24, 0.26, 0.012]] : [[0, 0.5, 0.004]]) { if (d > 0.01) g.paint(DARK); face.rect(U + a, r0 * V, U + b, r * V, d); } }          // a pair of timbers, in one go: where a scrap of the wall is left between two holes its torn skin does not cover them
       return;
     }
     const space = roomId[cell(dx, dz)], paint = paintAt(space, o.storey), near = [DIR.findIndex(d => (dx ? d[1] : d[0]) === -1), DIR.findIndex(d => (dx ? d[1] : d[0]) === 1)].map(q => side[q]?.lost ?? 0), marks = [];
@@ -483,7 +541,7 @@ function buildSlab(p, ruin, [under_, over, g], look, detail) {
   const had = (x, z) => get(ruin.floor0, x, z) === 1, is = (x, z) => get(ruin.floor, x, z) >= 1, lost = (x, z) => had(x, z) && !is(x, z), own = (x, z) => x >= 0 && z >= 0 && x < n && z < n && had(x, z);
   const damaged = !!ruin.marks[p.id] || ruin.ver[p.id] > 0, lap = t => (t < 1e-6 ? t - 0.002 : t > n * F - 1e-6 ? t + 0.002 : t), wx = u => X * F + u, wz = v => Z * F + v, looks = new Map(), sideOf = (x, z, s) => { const c = p.bx + (x >> 1) + (p.bz + (z >> 1)) * N; let q = looks.get(c); if (!q) looks.set(c, q = (look.cell?.(c) ?? look).sides); return q[s]; };
   const top = plane(over, (u, v, d) => [wx(lap(u)), y1 - d, wz(lap(v))], [0, 1, 0], 1, (u, v) => [wx(u), -wz(v)]), low = plane(g, top.at, [0, 1, 0]), under = plane(under_, (u, v, d) => [wx(lap(u)), yc + d, wz(lap(v))], [0, -1, 0], 1, (u, v) => [wx(u), wz(v)]);
-  const marks = (ruin.marks[p.id] ?? []).filter(m => !m.slam).map(m => ({ u: m.x / 1000 - X * F, v: m.z / 1000 - Z * F, R: 0.5, seed: m.n }));
+  const marks = (ruin.marks[p.id] ?? []).filter(m => !m.slam).map(m => { const k = shareOf(m, p); return { u: m.x / 1000 - X * F, v: m.z / 1000 - Z * F, R: grown(0.52, k), long: 0.25 + 0.6 * k, seed: m.n }; });
   const lit = k => { for (const q of [under_, over, g]) q.storey = Math.max(0, k); }, BELOW = p.storey - 1, ABOVE = p.storey;      // whose light falls on what follows: the ceiling belongs to the room under it
   // ceiling: one outline per paint
   lit(BELOW);
@@ -503,7 +561,7 @@ function buildSlab(p, ruin, [under_, over, g], look, detail) {
   const covers = [];
   if (damaged && detail) for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) {
     if (!own(x, z)) continue; const paint = sideOf(x, z, 1); if (paint.layer === L.FLOORBOARDS || paint.layer === L.PLANKS || covers.some(c => same(c.paint, paint))) continue;
-    const mine = (a, b) => own(a, b) && same(sideOf(a, b, 1), paint); covers.push({ paint, mine, ...skinField({ cols: n, rows: n, uw: F, vh: F, sub: detail > 1 ? 2 : 1, solid: mine, dead: (a, b) => mine(a, b) && lost(a, b), marks: marks.map(m => ({ ...m, R: 0.3 })), seed: seed + 60, reach: 0.12, eps: [0.06, 0.014, 0.006][detail] }) });
+    const mine = (a, b) => own(a, b) && same(sideOf(a, b, 1), paint); covers.push({ paint, mine, ...skinField({ cols: n, rows: n, uw: F, vh: F, sub: detail > 1 ? 2 : 1, solid: mine, dead: (a, b) => mine(a, b) && lost(a, b), marks: marks.map(m => ({ ...m, R: m.R * 0.6 })), seed: seed + 60, reach: 0.12, eps: [0.06, 0.014, 0.006][detail] }) });
   }
   const coverAt = (x, z) => covers.find(c => c.mine(x, z)); lit(ABOVE);
   for (const c of covers) { over.paint(c.paint.color, c.paint.layer); for (const t of c.tris) top.poly(t); if (detail > 1 || !coarse) { over.paint(over.c.map(v => v * 0.72), L.FLAT); for (const s of c.rim) top.rim(...s, 0, LAID); } }

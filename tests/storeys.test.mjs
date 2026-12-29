@@ -5,7 +5,7 @@ import { Sim, moveMods } from '../public/js/shared/sim.js';
 import { encodeSnapshot, decodeSnapshot, encodeClient, decodeClient } from '../public/js/shared/protocol.js';
 import { SLAM, CALL, TAUNT, BOARD, STOREY_H, WALL_H, GRID, angDiff, rng } from '../public/js/shared/constants.js';
 import { makeWorld, applyChange, createActor, stepActor, overlaps, floorUnder } from '../public/js/shared/physics.js';
-import { hitCode, slamCode, MAX_LOG } from '../public/js/shared/fracture.js';
+import { hitCode, slamCode, needOf, THINGS, MAX_LOG } from '../public/js/shared/fracture.js';
 import { getOpenings } from '../public/js/shared/breakables.js';
 import { randomReachable, connected, distanceField } from '../public/js/shared/nav.js';
 import { generateLevel } from '../public/js/shared/level.js';
@@ -42,7 +42,7 @@ function stacked(sim, storey, want = 1e9) {
 }
 /** Blows on the floor from above until it has gone at (x, z). */
 function openFloor(sim, { x, z, piece }) {
-  for (let n = 0; n < 4 && floorUnder(sim.world, x, piece.box.y1 + 0.01, z, 0.3) > piece.box.y1 - 0.1; n++) sim.wreck(sim.world.ruin.hit(hitCode(piece, x, piece.box.y1, z, x, piece.box.y1 + 1.4, z)));
+  for (let n = 0; n < 13 && floorUnder(sim.world, x, piece.box.y1 + 0.01, z, 0.3) > piece.box.y1 - 0.1; n++) sim.wreck(sim.world.ruin.hit(hitCode(piece, x, piece.box.y1, z, x, piece.box.y1 + 1.4, z)));
   assert.ok(floorUnder(sim.world, x, piece.box.y1 + 0.01, z, 0.3) < piece.box.y1 - 1, 'a hole');
 }
 
@@ -70,16 +70,17 @@ test('looking up or down, Sahur breaks the ceiling or the floor; whoever stands 
     for (const [y, pitch] of [[3, -1.3], [0, 1.3]]) {
       const g = hunt(seed), swing = () => { g.act('s', 'swing', 0, pitch, g.sim.t); g.run(1100); };
       g.put('s', at.x, y, at.z); g.put('a', at.x + 0.9, 3, at.z);
-      for (let n = 0; n < 4; n++) { g.put('s', at.x, y, at.z); swing(); }
-      const open = floorUnder(g.sim.world, at.x, 3.01, at.z - 0.4, 0.15) < 2;
+      const isOpen = () => floorUnder(g.sim.world, at.x, 3.01, at.z - 0.4, 0.15) < 2;
+      for (let n = 0; n < 16; n++) { if (n === 10) assert.ok(!isOpen(), 'not that fast'); g.put('s', at.x, y, at.z); swing(); }
+      const open = isOpen();
       if (y) floors += open; else ceilings += open;
     }
   }
-  assert.ok(floors >= places * 0.75 && ceilings >= places * 0.75, `${floors} floors and ${ceilings} ceilings of ${places} within four blows`);
+  assert.ok(floors >= places * 0.85 && ceilings >= places * 0.85, `${floors} floors and ${ceilings} ceilings of ${places} within sixteen blows`);
 });
 
-test('two smacks open a wall at (nearly) every place, on every floor', () => {
-  const rnd = rng(7), need = { 1: 0, 2: 0, more: 0 };
+test('eight, twelve or four smacks open a wall at (nearly) every place, on every floor, and never fewer', () => {
+  const rnd = rng(7), need = { fewer: 0, right: 0, more: 0 };
   for (const seed of [3, 4, 7, 13]) for (const wall of new Sim({ seed: 1, getLevel: () => house(seed) }).pieces.filter(p => p.kind === 'wall' || p.kind === 'window')) {
     const level = house(seed), sim = new Sim({ seed: 1, getLevel: () => level }), { world } = sim, along = wall.axis === 'x' ? 'x' : 'z', across = along === 'x' ? 'z' : 'x', y = wall.storey * STOREY_H;
     const lo = wall.box[`${along}0`], hi = wall.box[`${along}1`], u = wall.kind === 'window' ? (lo + hi) / 2 : lo + 0.4 + rnd() * Math.max(0, hi - lo - 0.8), side = rnd() < 0.5 ? 1 : -1;
@@ -91,14 +92,14 @@ test('two smacks open a wall at (nearly) every place, on every floor', () => {
       for (let i = 0; i < 90; i++) { stepActor(world, a, { mx: Math.floor(i / 15) % 3 - 1, mz: 1, yaw: Math.atan2(a.x - to.x, a.z - to.z) }, 1 / 30); if ((a[across] - wall[across]) * side < -0.5) return true; }
       return false;
     };
-    if (through()) continue;
+    world.doors.fill(true); if (through()) continue;
     let n = 0;
-    do { sim.strike(me, { rewind: 0 }); n++; } while (n < 3 && !through());
-    need[n < 3 ? n : 'more']++;
+    do { sim.strike(me, { rewind: 0 }); n++; } while (n < 20 && !through());
+    const due = needOf(wall.kind === 'window' ? sim.pieces[wall.host] : wall); need[n < due ? 'fewer' : n <= due + 1 ? 'right' : 'more']++;
   }
-  const all = need[1] + need[2] + need.more;
-  console.log(`walls and windows opened by one smack ${need[1]}, two ${need[2]}, more ${need.more}`);
-  assert.ok(all > 80 && need.more <= all * 0.05, JSON.stringify(need));
+  const all = need.fewer + need.right + need.more;
+  console.log(`walls and windows: ${JSON.stringify(need)}`);
+  assert.ok(all > 55 && need.fewer === 0 && need.more <= all * 0.05, JSON.stringify(need));
 });
 
 test('hands stay on their own floor: doors, spots and boards above or below are out of reach', () => {
@@ -137,7 +138,7 @@ test('every kind of hiding place gives up whoever is in it after one smack, even
   const kinds = {};
   for (let seed = 1; seed <= 13; seed++) for (const full of [false, true]) {
     const g = hunt(seed, ['a', 'b']), { sim, level } = g;
-    if (full) for (const w of sim.pieces) if (w.kind === 'wall') for (let i = 0; i < 6 && sim.world.ruin.log.length < MAX_LOG - 60; i++) sim.world.ruin.log.push(hitCode(w, w.box.x0 + i / 9, w.y, w.box.z0 + i / 9, w.x + 1, 0, w.z + 1));
+    if (full) for (const w of sim.pieces) if (w.kind === 'wall') for (let i = 0; i < 6 && sim.world.ruin.log.length < THINGS - 40; i++) sim.world.ruin.log.push(hitCode(w, w.box.x0 + i / 9, w.y, w.box.z0 + i / 9, w.x + 1, 0, w.z + 1));
     const seen = new Set();
     for (const s of level.spots) {
       if (seen.has(s.type)) continue;
@@ -211,10 +212,10 @@ test('a new host in the middle of a slam upstairs comes to the same ruin, and no
       for (const p of sim.freeHiders) { const q = randomReachable(level, rnd, { x: bedroom.x, y: 3, z: bedroom.z }, 4, { storey: 1 }); sim.place(p, q.x, q.y, q.z); }
       still();
       sim.act(sim.seeker, [0, 'slam']);
-      for (let i = 0; i < 90; i++) {
+      for (let i = 0; i < 400; i++) {                                                  // three seconds of moving house, then the floors that hang come down
         sim.step(100 / 3);
         for (const p of sim.players) { assert.ok(!(p.y - last.get(p.id) > 1.6), 'back up'); last.set(p.id, p.y); }
-        if (every && i % every === every - 1) { const S = decodeSnapshot(wire(encodeSnapshot(sim.snapshot()))); sim = Sim.restore(S, { term: S.term + 1, getLevel, peers: new Set() }); still(); }
+        if (every && i < 90 && i % every === every - 1) { const S = decodeSnapshot(wire(encodeSnapshot(sim.snapshot()))); sim = Sim.restore(S, { term: S.term + 1, getLevel, peers: new Set() }); still(); }
       }
       return sim;
     };
@@ -237,7 +238,8 @@ test('whoever falls through a floor on a bad connection is never put back', () =
     let a = null, ep = -1, S = null, t = 0, stun = 0, corrections = 0, down = [], up = [];          // at the end he stands still: the host is a few steps behind
     const link = (list, data) => { if (r() > loss) list.push([sim.t + delay * (0.7 + 0.6 * r()), JSON.stringify(data)]); };
     const latest = list => { let m = null; while (list.length && list[0][0] <= sim.t) m = list.shift()[1]; return m && JSON.parse(m); };
-    for (let f = 0; f < 240; f++) {
+    for (let f = 0, calm = 0; f < 240 || (f < 900 && calm < 30); f++) {
+      calm = sim.collapse.due.size || sim.collapse.landings.length ? 0 : calm + 1;           // until the last floor has come down
       if (f === 40) g.act('s', 'slam');
       sim.step(tick);
       link(down, encodeSnapshot(sim.snapshot()));
@@ -248,7 +250,7 @@ test('whoever falls through a floor on a bad connection is never put back', () =
         applyChange(world, world.ruin.sync(S.log));
         const q = S.players.find(p => p.id === 'c');
         if (q.ep !== ep) { if (ep >= 0) corrections++; a = Object.assign(createActor('hider', q.x, q.z, q.yaw), { y: q.y }); ep = q.ep; }
-        if (q.stunUntil > stun) { const dx = q.x - S.slam.x, dz = q.z - S.slam.z, d = Math.hypot(dx, dz) || 1; Object.assign(a, { vx: dx / d * SLAM.knockOut, vz: dz / d * SLAM.knockOut, vy: SLAM.knockUp, grounded: false }); }
+        if (q.stunUntil > stun && S.slam) { const dx = q.x - S.slam.x, dz = q.z - S.slam.z, d = Math.hypot(dx, dz) || 1; Object.assign(a, { vx: dx / d * SLAM.knockOut, vz: dz / d * SLAM.knockOut, vy: SLAM.knockUp, grounded: false }); }
         stun = q.stunUntil;
       }
       if (!S) continue;

@@ -14,6 +14,8 @@ const PORTION = 30;                                  // m2 of ground looked at a
 const STEP = STEP_UP + 0.02, HOP = 0.95;             // the height bodies clear jumping: over rails and sills
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
   .map(([x, z]) => ({ x, z, step: x + z * N, a: x, b: z * N, diag: x && z, len: H * Math.hypot(x, z) }));
+// The same as plain numbers for the searches: with the objects V8 at times throws its compiled code away again and again, and a search takes five times as long.
+const TO = Int32Array.from(DIRS, d => d.step), LEN = Float64Array.from(DIRS, d => d.len), SIDE_A = Int32Array.from(DIRS, d => d.a ?? 0), SIDE_B = Int32Array.from(DIRS, d => d.b ?? 0);
 const px = i => (i % NN % N) * H, pz = i => Math.floor(i % NN / N) * H, layerOf = i => Math.floor(i / NN);
 const at = (x, z, k) => Math.round(x / H) + Math.round(z / H) * N + k * NN;
 const layerAt = y => clamp(Math.floor((y + 0.15) / STOREY_H), 0, LAYERS - 1);
@@ -102,6 +104,11 @@ function applyDamage(nav) {
     }
     nav.seen[piece.id] = state;
   }
+  const { fallen } = ruin;                                                     // posts and beams have no piece of their own
+  const take = o => { if (o.storey < nav.level.storeys) { room--; touched.push(o); } };
+  if (nav.fallen !== fallen) { nav.fallen?.slice(0, nav.felled).forEach(take); nav.fallen = fallen; nav.felled = 0; }
+  for (; room > 0 && nav.felled < fallen.length; nav.felled++) take(fallen[nav.felled]);
+  if (nav.felled < fallen.length) done = false;
   nav.at = now;
   if (done) nav.version = ruin.version;
   const around = ({ box, storey }, reach, fn) => {
@@ -144,7 +151,7 @@ function applyBoards(nav) {
 }
 
 /** What belongs to one world: which pieces and boards the lattice knows about. */
-const blank = (level, world) => ({ level, world, areas: null, openAreas: null, version: 0, at: undefined, seen: new Uint32Array(world.ruin.ver.length), boards: new Uint8Array(world.boards.length), nailed: new Uint8Array(ALL) });
+const blank = (level, world) => ({ level, world, areas: null, openAreas: null, version: 0, at: undefined, seen: new Uint32Array(world.ruin.ver.length), boards: new Uint8Array(world.boards.length), nailed: new Uint8Array(ALL), fallen: null, felled: 0 });
 
 /** The lattice of an untouched level as plain data, which a worker can send to the page: { free, high, cost, links, linked, vaults }. */
 export function prepareNav(level) {
@@ -179,28 +186,34 @@ function buildNav(level, world = makeWorld(level)) {
   return nav;
 }
 
-/** Connected areas on foot, stairs included: { of: area id per lattice point, main: id of the largest, members: its points }. Boards divide them unless `open`. */
+const todo = new Int32Array(ALL);                     // of areasOf: points still to look at
+/** Connected areas on foot, stairs included: { of: area id per lattice point or -1, sizes, main: id of the largest, lists: see pointsOf }. Boards divide them unless `open`. */
 function areasOf(nav, open) {
   const key = open ? 'openAreas' : 'areas';
   if (nav[key]) return nav[key];
-  const { high, links } = nav, free = open ? nav.free : nav.free.map((f, i) => (nav.nailed[i] ? 0 : f)), of = new Int16Array(ALL).fill(-1), sizes = [], members = [];
+  const { free, high, links, linked, nailed } = nav, of = new Int16Array(ALL).fill(-1), sizes = [];
+  for (let i = 0; i < ALL; i++) if (!free[i] || (nailed[i] && !open)) of[i] = -2;
   for (let i = 0; i < ALL; i++) {
-    if (!free[i] || of[i] >= 0) continue;
-    const id = sizes.length, stack = [i];
-    let n = 0;
-    of[i] = id;
-    const visit = m => { if (free[m] && of[m] < 0) { of[m] = id; stack.push(m); } };
-    while (stack.length) {
-      const j = stack.pop();
+    if (of[i] !== -1) continue;
+    const id = sizes.length;
+    let n = 0, left = 1;
+    todo[0] = i; of[i] = id;
+    while (left) {
+      const j = todo[--left];
       n++;
-      for (let k = 0; k < 4; k++) { const m = j + DIRS[k].step; if (Math.abs(high[m] - high[j]) <= STEP) visit(m); }
-      for (const l of links.get(j) ?? []) if (l.kind === 'stair') visit(l.to);
+      for (let k = 0; k < 4; k++) { const m = j + TO[k]; if (of[m] === -1 && Math.abs(high[m] - high[j]) <= STEP) { of[m] = id; todo[left++] = m; } }
+      if (linked[j]) for (const l of links.get(j)) if (l.kind === 'stair' && of[l.to] === -1) { of[l.to] = id; todo[left++] = l.to; }
     }
     sizes.push(n);
   }
-  const main = sizes.indexOf(Math.max(...sizes));
-  for (let i = 0; i < ALL; i++) if (of[i] === main) members.push(i);
-  return nav[key] = { of, main, members };
+  for (let i = 0; i < ALL; i++) if (of[i] === -2) of[i] = -1;
+  return nav[key] = { of, sizes, main: sizes.indexOf(Math.max(...sizes)), lists: new Map() };
+}
+/** All points of one area. Made once: bots who have nailed themselves in ask again and again. */
+function pointsOf({ of, sizes, lists }, area) {
+  let list = lists.get(area);
+  if (!list) { list = new Int32Array(sizes[area]); for (let i = 0, n = 0; i < ALL; i++) if (of[i] === area) list[n++] = i; lists.set(area, list); }
+  return list;
 }
 
 /** Closest standable lattice point on the same storey, or -1. Points on the other side of a wall only count if `anySide`. */
@@ -290,10 +303,10 @@ function search(nav, start, goal, { windows = false, drops = false, avoid, board
     if (i === goal) return true;
     if (key > g[i] + h(i) + 1e-4) continue;                       // superseded entry
     stats.popped++;
-    for (const d of DIRS) {
-      const j = i + d.step;
-      if (!free[j] || (d.diag && !(free[i + d.a] && free[i + d.b])) || Math.abs(high[j] - high[i]) > STEP) continue;
-      relax(i, j, d.len * (cost[j] + (avoid ? danger(j) : 0)) + (nailed[j] ? toll(i, j) : 0));
+    for (let n = 0; n < 8; n++) {
+      const j = i + TO[n];
+      if (!free[j] || (n > 3 && !(free[i + SIDE_A[n]] && free[i + SIDE_B[n]])) || Math.abs(high[j] - high[i]) > STEP) continue;
+      relax(i, j, LEN[n] * (cost[j] + (avoid ? danger(j) : 0)) + (nailed[j] ? toll(i, j) : 0));
     }
     if (linked[i]) for (const l of links.get(i)) if (l.kind === 'stair' || drops === true || (drops && l.tall)) relax(i, l.to, l.len);
     if (windows) for (const l of vaults.get(i) ?? []) if (layerOf(l.to) === layerOf(i) || drops) relax(i, l.to, l.len + toll(i, l.nail));
@@ -383,7 +396,7 @@ export const fieldAt = (field, p) => field[at(p.x, p.z, layerAt(p.y ?? 0))];
 const point = (nav, i) => ({ x: px(i), y: nav.high[i], z: pz(i) });
 /** A random standable point connected to `near` (default: the main area), at most `radius` metres from it; opts.storey: only there. opts.boards: see findPath. */
 export function randomReachable(place, rnd, near, radius = Infinity, { boards, storey } = {}) {
-  const nav = getNav(place), { of, main, members } = areasOf(nav, !!boards);
+  const nav = getNav(place), areas = areasOf(nav, !!boards), { of, main } = areas;
   const s = near ? attach(nav, near) : -1, area = s < 0 ? main : of[s];
   if (near && radius < WORLD) {
     for (let t = 0; t < 60; t++) {
@@ -392,7 +405,7 @@ export function randomReachable(place, rnd, near, radius = Infinity, { boards, s
     }
     return s < 0 ? { x: near.x, y: near.y ?? 0, z: near.z } : point(nav, s);
   }
-  const list = area === main ? members : [...of.keys()].filter(i => of[i] === area);
+  const list = pointsOf(areas, area);
   return point(nav, list[Math.floor(rnd() * list.length)]);
 }
 

@@ -37,8 +37,8 @@ export function buildSlabEdges(g, level, survey, tags) {
     g.storey = k - 1;
     rims((i, dx, dz) => {
       if (!on[i]) return null;
-      const j = i + dx + dz * N, tag = tags.tag(tags.under(i, k));
-      if (on[j]) return !tag && tags.under(j, k) >= 0 ? id({ kind: 'beam', tag: 0, space: uniq([room(j), above(j)]) }) : null;
+      const j = i + dx + dz * N, own = tags.under(i, k), tag = tags.tag(tags.run(i, k));
+      if (on[j]) return (own < 0 || tags.isBeam(own)) && tags.under(j, k) >= 0 && !tags.isBeam(tags.under(j, k)) ? id({ kind: 'beam', tag, space: uniq([room(j), above(j)]) }) : null;
       if (room(j) >= 0) return id({ kind: 'well', tag, space: uniq([room(j), above(j)]) });
       const shed = k === 1 && survey.storeys[0].shed(i), deck = room(i) < 0 && !isWallish(struct[i + o]);
       return id({ kind: shed ? 'shed' : deck ? 'deck' : cover[i + o] === 2 ? 'eaves' : 'band', tag, space: [-1] });
@@ -47,7 +47,7 @@ export function buildSlabEdges(g, level, survey, tags) {
       const plate = (a, b, d, color, layer = L.FLAT, v = y => y) => { const [p, q] = out(d), u = t => (nx ? t[1] * -nx : t[0] * nz); g.paint(color, layer); facing(g, [[p[0], a, p[1]], [q[0], a, q[1]], [q[0], b, q[1]], [p[0], b, p[1]]], n, [[u(p), v(a)], [u(q), v(a)], [u(q), v(b)], [u(p), v(b)]]); };
       const shelf = (y, up, d) => { const [p, q] = out(d); facing(g, [[P[0], y, P[1]], [Q[0], y, Q[1]], [q[0], y, q[1]], [p[0], y, p[1]]], [0, up, 0]); };
       g.tag = tag; g.space = space.length > 1 ? space : space[0];
-      if (kind === 'beam') plate(y0, y1, 0, WALL_CORE.joist, L.PLANKS);
+      if (kind === 'beam') plate(y0 + 0.012, y1 - 0.004, 0, WALL_CORE.joist, L.PLANKS);       // flush with the ceiling it would show through it as a dotted line
       else if (kind === 'well') { plate(y0 - 0.02, y1 + 0.005, 0.02, TRIM); shelf(y1 + 0.005, 1, 0.02); shelf(y0 - 0.02, -1, 0.02); }
       else if (kind === 'deck') plate(y0, y1 + 0.005, 0, TRIM);
       else if (kind === 'shed') plate(y0, y1, 0, SHED.wall, L.PLANKS, y => sidingV(WALL_H + (y - y0) * 1.125));

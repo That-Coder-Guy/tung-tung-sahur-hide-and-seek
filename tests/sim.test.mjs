@@ -8,7 +8,7 @@ import {
 import { applyChange, createActor, stepActor, floorUnder, overlaps } from '../public/js/shared/physics.js';
 import { ARMS, ITEM, JOB, WOOD, JUMP_REST_MS, getBoxes, woodFor } from '../public/js/shared/arms.js';
 import { getOpenings, breakDistance } from '../public/js/shared/breakables.js';
-import { hitCode, slamCode } from '../public/js/shared/fracture.js';
+import { needOf, hitCode, slamCode } from '../public/js/shared/fracture.js';
 import { SimClock } from '../public/js/net/timer.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { miniLevel } from './helpers/house.mjs';
@@ -70,7 +70,7 @@ const smash = (g, id) => { const b = g.sim.pieces[id]; g.sim.wreck(g.sim.world.r
 /** Tears down the wall around an opening: blows left and right of it until the frame is gone. */
 const tearDown = (g, o, sides = [-1, 1]) => {
   const q = g.sim.pieces[o.piece], host = g.sim.pieces[q.host], along = o.axis === 'x' ? 'x' : 'z', w = (q.box[`${along}1`] - q.box[`${along}0`]) / 2;
-  for (const side of sides) for (const y of [0.4, 1.2, 2]) for (let i = 0; i < 3; i++) {
+  for (const side of sides) for (const y of [0.4, 1.2, 2]) for (let i = 0; i < 13; i++) {
     const at = { x: o.x, z: o.z, [along]: o[along] + side * (w + 0.15) };
     g.sim.wreck(g.sim.world.ruin.hit(hitCode(host, at.x, y, at.z, at.x + 1, y, at.z + 1)));
   }
@@ -628,13 +628,17 @@ test('walls crack, then open: bodies and bats get through, the hole lasts until 
   swing(g, 'a', Math.PI);
   g.step(500);
   assert.equal(ruin.log.length, 1, 'one swing, one impact');
-  assert.ok(ruin.ver[wall.id] > 0 && !g.types().includes('whiff'), 'hitting a wall is no whiff');
+  assert.ok(ruin.marks[wall.id].length === 1 && !g.types().includes('whiff'), 'hitting a wall is no whiff');
   assert.deepEqual(g.sim.log.filter(e => ['crack', 'break'].includes(e.type)).map(e => [e.piece, e.by]), [[wall.id, 'a']]);
   g.step(500);
-  swing(g, 'a', Math.PI);
-  g.step(500);
-  assert.equal(ruin.log.length, 2);
-  assert.equal(g.p('b').status, 'alive', 'the wall took that swing');
+  const need = needOf(wall); assert.ok(need >= 8);
+  for (let n = 2; n <= need; n++) {
+    swing(g, 'a', Math.PI);
+    g.step(500);
+    assert.equal(ruin.log.length, 1, 'one place, one entry'); assert.equal(ruin.progress(wall.id)[0].blows, n);
+    assert.equal(g.p('b').status, 'alive', 'the wall took that swing');
+    if (n < need) g.step(600);
+  }
   g.step(600);
   swing(g, 'a', Math.PI);
   g.step(500);
@@ -868,8 +872,9 @@ test('slam: the wave breaks everything it reaches, in order of distance, and not
   }
   const gone = kind => pieces.filter(b => b.kind === kind && ruin.isGone(b.id)).length;
   for (const kind of ['window', 'door', 'prop']) assert.ok(gone(kind) > 0 && gone(kind) < pieces.filter(b => b.kind === kind).length, kind);
-  const walls = pieces.filter(b => b.kind === 'wall' && dist(b) < 5);
-  assert.ok(walls.filter(b => ruin.ver[b.id]).length > walls.length * 0.7, 'walls near him are holed');
+  const walls = r => pieces.filter(b => b.kind === 'wall' && dist(b) < r), near = walls(4), wide = walls(5), holed = near.filter(b => ruin.ver[b.id]).length, worn = wide.filter(b => ruin.ver[b.id] || ruin.energy[b.id].some(e => e >= 25)).length;
+  assert.ok(near.length > 3 && holed >= near.length * 0.9, `walls near him are holed: ${holed} of ${near.length}`); assert.ok(worn >= wide.length * 0.95, `farther out they are cracked: ${worn} of ${wide.length}`);
+  const through = near.reduce((n, b) => n + ruin.dead[b.id].filter((d, c) => !b.open[c] && (d & 0x1ffe) === 0x1ffe).length, 0), all = near.reduce((n, b) => n + b.open.filter(o => !o).length, 0); assert.ok(through > 0 && through < all / 3, `most of the wall stands: ${through} of ${all} columns are open`);
   for (const d of g.sim.level.doors) if (g.sim.isBroken(g.sim.doorPiece[d.id])) assert.equal(world.doors[d.id], true);
   assert.deepEqual(g.types('break', 'crack'), [], 'no event per piece');
   assert.equal(clocks(g).length, 0, 'an alarm clock within its reach goes, too');
@@ -1309,7 +1314,7 @@ test('boards: Sahur smacks them down from either side, the last hit takes the do
     swing(g, 'a', yaw).step(300);
     assert.equal(g.p('b').status, 'caught', 'the next one goes through');
     g.step(1000);
-    if (op === WINDOW0) swing(g, 'a', yaw).step(1000);                              // the wall under the window takes one more
+    if (op === WINDOW0) for (let i = 0; i < 16; i++) swing(g, 'a', yaw).step(1300);                     // the wall under the window takes many more
     g.put('a', x, z).step(700).uplink('a', { z: 2 * o.z - z });
     assert.equal(g.p('a').z, 2 * o.z - z, 'and so does he');
   }
@@ -1893,16 +1898,18 @@ for (const get of [getLevel, getHouse]) test(`random clients cannot break the ru
   assert.ok(g.sim.term > 5 && raised > 0 && fell > 0 && looted, `term ${g.sim.term}, ${raised} boarded up, ${fell} falls, looted: ${looted}`);
 });
 
+/** The time from one blow to the next; the round never ends over it. */
+const beat = sim => { for (let i = 0; i < 19; i++) { sim.phaseEnd = sim.t + 1e6; sim.step(50); } };
 test('floor: nobody is left standing on the last splinters around the hole he has beaten', () => {
   for (const [seed, x, z, k, pitch, yaw] of [[1, 22.89, 22.54, 2, -1.3, 3.4], [4, 24.57, 15.48, 1, -1.5, 1], [4, 24.16, 15.21, 1, -0.8, 3.7], [7, 27.09, 18.45, 1, -1.5, 0.5], [7, 26.22, 18.56, 1, -1.1, 4], [9, 14.75, 23.25, 2, -1.5, 3.9]]) {
     const sim = new Sim({ seed, getLevel: generateLevel }); for (const id of ['a', 'b']) sim.addPlayer(id, { name: id, color: 0 });
     sim.settings.bots = 0; sim.act(sim.players[0], [0, 'start']); sim.startSeeking(); sim.place(sim.players.find(p => p.role === 'hider'), 1, 0, 1); sim.step(50);
     const { seeker, world } = sim, stands = () => floorUnder(world, x, k * 3 + 0.05, z, ROLE.seeker.radius) > k * 3 - 0.1; sim.place(seeker, x, k * 3, z); Object.assign(seeker, { yaw, pitch }); assert.ok(stands(), `seed ${seed}: a floor to stand on`);
-    let n = 0; while (n < 12 && stands()) { sim.strike(seeker, { rewind: 0 }); n++; } assert.ok(!stands(), `seed ${seed}, ${x}, ${z}: still up there after ${n} blows`);
+    let n = 0; while (n < 45 && stands()) { sim.strike(seeker, { rewind: 0 }); n++; if (stands()) beat(sim); Object.assign(seeker, { yaw, pitch }); } assert.ok(!stands(), `seed ${seed}, ${x}, ${z}: still up there after ${n} blows`);
   }
 });
 
-test('floor: whoever beats it goes through after a few blows, wherever he stands', () => {
+test('floor: whoever beats it goes through in the end, wherever he stands, but never in fewer than 12 blows', () => {
   const falls = [];
   for (const seed of [1, 5, 7]) {
     const sim = new Sim({ seed, getLevel: generateLevel });
@@ -1912,10 +1919,11 @@ test('floor: whoever beats it goes through after a few blows, wherever he stands
     sim.place(kid, 1, 0, 1); sim.step(50);
     for (const { x, z } of rooms) for (const pitch of [-1, -1.3]) {
       applyChange(world, world.ruin.sync([])); sim.place(seeker, x, 3, z); Object.assign(seeker, { yaw: x, pitch });
-      let n = 0; while (n < 20 && floorUnder(world, x, 3.05, z, 0.32) > 2.9) { sim.strike(seeker, { rewind: 0 }); n++; }
+      let n = 0; const up = () => floorUnder(world, x, 3.05, z, 0.32) > 2.9; sim.collapse.reset();
+      while (n < 45 && up()) { sim.strike(seeker, { rewind: 0 }); n++; if (up()) beat(sim); }
       falls.push(n);
     }
   }
   falls.sort((a, b) => a - b);
-  assert.ok(falls[falls.length >> 1] <= 5, falls.join(' ')); assert.ok(falls.filter(n => n > 9).length <= falls.length * 0.15, falls.join(' '));          // the landings of the stairs hold
+  assert.ok(falls[0] >= 12 && falls[falls.length >> 1] <= 16, falls.join(' ')); assert.ok(falls.at(-1) <= 40, falls.join(' '));          // around the stairs nothing snaps: there he must beat a hole as wide as himself
 });

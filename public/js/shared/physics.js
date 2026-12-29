@@ -5,6 +5,7 @@ import {
 } from './constants.js';
 import { getOpenings } from './breakables.js';
 import { Ruin } from './fracture.js';
+import { rubbleOf } from './structure.js';
 
 const EPS = 1e-4;
 const SUBSTEP = 1 / 120;            // longest integration step, seconds
@@ -23,23 +24,52 @@ export const JUMP_REACH = ROLE.hider.jump ** 2 / (2 * GRAVITY) + AIR_STEP;    //
  * Collision world. `world.doors[i] === true` means door i is open (no collision), `world.boards[i] > 0` that opening i (see getOpenings)
  * is boarded up from the floor to the ceiling: change them freely. `world.ruin` (fracture.js) says what is left of walls, floors and things;
  * after every ruin.sync / hit / slamTo its Change must go through applyChange().
+ * `world.rubble`: the pieces of floors that have come down, kind 'rubble', never higher than a step; bats, eyes and cheat checks pass them by.
  * Entries of the hash: { kind, door, brk, prop, board, x0 ... z1, top }; brk = id of the piece they belong to, or -1.
  */
 export function makeWorld(level) {
-  const openings = getOpenings(level), hash = Array.from({ length: BUCKETS * BUCKETS }, () => []), ruin = new Ruin(level), { pieces } = ruin, N = GRID, A = N * N;
-  const world = { level, ruin, doors: level.doors.map(() => false), boards: new Uint8Array(openings.length), hash, stamp: 0, owned: pieces.map(() => []) };
+  const openings = getOpenings(level), hash = Array.from({ length: BUCKETS * BUCKETS }, () => []), ruin = new Ruin(level), { pieces } = ruin;
+  const world = { level, ruin, doors: level.doors.map(() => false), boards: new Uint8Array(openings.length), hash, stamp: 0, owned: pieces.map(() => []), rubble: [], frame: null };
   for (const o of openings) insert(world, { ...o.box, kind: 'boards', board: o.index });                    // first: rays hit them before the wall
-  // what never breaks: fence, stairs, posts and the beams along the walls; caps are the roofs nobody may stand on
+  // what never breaks: fence and stairs; caps are the roofs nobody may stand on
   for (const s of level.solids) if (s.kind === 'fence' || s.kind === 'cap' || s.kind === 'stair') insert(world, s);
-  for (const { cx, cz, storey } of pieces.posts) insert(world, { kind: 'wall', x0: cx * CELL, x1: (cx + 1) * CELL, z0: cz * CELL, z1: (cz + 1) * CELL, y0: storey * STOREY_H, y1: storey * STOREY_H + WALL_H });
-  for (let k = 1; k < level.storeys; k++) for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
-    const x0 = x;
-    while (x < N && pieces.beam[x + z * N + k * A]) x++;
-    if (x > x0) insert(world, { kind: 'slab', x0: x0 * CELL, x1: x * CELL, z0: z * CELL, z1: (z + 1) * CELL, y0: k * STOREY_H - SLAB_H, y1: k * STOREY_H });
-  }
+  raiseFrame(world);
   // everything else belongs to a piece; the top roof is only a picture
   for (const p of pieces) if (p.storey < level.storeys) setBoxes(world, p.id, intact(world, p));
   return world;
+}
+/** Posts and the beams along the walls: one box for a run of beam cells. They go one cell at a time, when `ruin.fallen` says so. */
+function raiseFrame(world) {
+  const { level, ruin: { pieces } } = world, frame = world.frame = { fallen: null, n: 0, parts: new Map() };             // cell -> its box; posts under 'p' + cell
+  for (const { cx, cz, storey } of pieces.posts) frame.parts.set(`p${cx + cz * GRID + storey * GRID * GRID}`, insert(world, { kind: 'wall', x0: cx * CELL, x1: (cx + 1) * CELL, z0: cz * CELL, z1: (cz + 1) * CELL, y0: storey * STOREY_H, y1: storey * STOREY_H + WALL_H }));
+  for (let k = 1; k < level.storeys; k++) for (let z = 0; z < GRID; z++) for (let x = 0; x < GRID; x++) {
+    const x0 = x;
+    while (x < GRID && pieces.beam[x + z * GRID + k * GRID * GRID]) x++;
+    if (x > x0) layBeam(world, x0, x, z, k);
+  }
+}
+function layBeam(world, x0, x1, z, k) {
+  if (x1 <= x0) return;
+  const it = insert(world, { kind: 'slab', x0: x0 * CELL, x1: x1 * CELL, z0: z * CELL, z1: (z + 1) * CELL, y0: k * STOREY_H - SLAB_H, y1: k * STOREY_H });
+  for (let x = x0; x < x1; x++) world.frame.parts.set(x + z * GRID + k * GRID * GRID, it);
+}
+function remove(world, it) { eachBucket(it, list => { const i = list.indexOf(it); if (i >= 0) list.splice(i, 1); }, world); }
+/** Takes out the beams and posts that have fallen since the last look; a ruin that has started afresh gets all of them back first. */
+function fellFrame(world) {
+  const { ruin: { fallen }, level, frame } = world;
+  if (frame.fallen !== fallen) { if (frame.n) { for (const it of new Set(frame.parts.values())) remove(world, it); raiseFrame(world); } world.frame.fallen = fallen; }
+  const { parts } = world.frame;
+  for (; world.frame.n < fallen.length; world.frame.n++) {
+    const { kind, storey: k, cx, cz } = fallen[world.frame.n], cell = cx + cz * GRID + k * GRID * GRID, key = kind === 'post' ? `p${cell}` : cell, it = parts.get(key);
+    if (!it || k >= level.storeys) continue;
+    remove(world, it); parts.delete(key);
+    if (kind === 'beam') { layBeam(world, Math.round(it.x0 / CELL), cx, cz, k); layBeam(world, cx + 1, Math.round(it.x1 / CELL), cz, k); }
+  }
+}
+/** The pieces of fallen floors, low enough to step on. Where they lie depends on what is left of the house now. */
+function layRubble(world) {
+  for (const it of world.rubble) remove(world, it);
+  world.rubble = rubbleOf(world.ruin).filter(p => p.box).map(p => insert(world, { ...p.box, kind: 'rubble' }));
 }
 /** The boxes of a piece nobody has touched yet. A window is open. */
 function intact({ level, ruin }, p) {
@@ -52,6 +82,8 @@ function intact({ level, ruin }, p) {
 export function applyChange(world, change) {
   const { ruin } = world;
   for (const id of change.touched) if (ruin.pieces[id].storey < world.level.storeys) setBoxes(world, id, ruin.boxes(id) ?? intact(world, ruin.pieces[id]));
+  if (world.frame.fallen !== ruin.fallen || world.frame.n < ruin.fallen.length) fellFrame(world);
+  if (world.rubble.length || ruin.snapped.some(Boolean)) layRubble(world);
   return change;
 }
 /** Adds a box to the hash. The fence and the caps on the roofs are endlessly tall, so no chain of furniture leads out of the map or onto a roof. */
@@ -59,6 +91,7 @@ function insert(world, { kind, x0, y0, z0, x1, y1, z1, prop = -1, door = -1, brk
   const it = { x0, y0, z0, x1, y1, z1, top: kind === 'fence' || kind === 'cap' ? Infinity : y1, seen: 0, brk, door, board, prop, kind };      // one shape for all: twice as fast
   if (it.brk >= 0) world.owned[it.brk].push(it);
   eachBucket(it, list => list.push(it), world);
+  return it;
 }
 function eachBucket(it, fn, { hash }) {
   const [x0, x1] = [bucket(it.x0), bucket(it.x1)], [z0, z1] = [bucket(it.z0), bucket(it.z1)];
@@ -67,7 +100,7 @@ function eachBucket(it, fn, { hash }) {
 /** What is left of a wounded piece: replaces its boxes for bodies and rays. */
 export function setBoxes(world, piece, boxes) {
   const like = world.ruin.pieces[piece];
-  for (const it of world.owned[piece]) eachBucket(it, list => list.splice(list.indexOf(it), 1), world);
+  for (const it of world.owned[piece]) remove(world, it);
   world.owned[piece] = [];
   for (const b of boxes) insert(world, { kind: like.kind, prop: like.prop ?? -1, door: -1, board: -1, brk: piece, ...b });
 }
@@ -166,7 +199,7 @@ function substep(world, a, input, dt, speedMod, frozen, rest) {
   let speed = (a.sprinting ? R.sprint : a.crouch ? R.crouch : R.walk) * speedMod;
   if (a.y < 0.05 && floorAt(world.level, a.x, a.z) === FLOOR.WATER) speed *= WATER_SLOW;
   const sin = Math.sin(a.yaw), cos = Math.cos(a.yaw);
-  const dvx = (mx * cos - mz * sin) * speed - a.vx, dvz = (-mx * sin - mz * cos) * speed - a.vz;
+  const wx = mx * cos - mz * sin, wz = -mx * sin - mz * cos, dvx = wx * speed - a.vx, dvz = wz * speed - a.vz;
   const dv = Math.hypot(dvx, dvz), k = Math.min(1, (a.grounded ? ACCEL : AIR_ACCEL) * dt / (dv || 1));
   a.vx += dvx * k; a.vz += dvz * k;
 
@@ -179,7 +212,7 @@ function substep(world, a, input, dt, speedMod, frozen, rest) {
   } else a.bufferT = Math.max(0, a.bufferT - dt);
 
   if (a.grounded && a.y > 1 && !a.moving && !frozen && a.vx * a.vx + a.vz * a.vz < 0.01) slipOff(world, a, R.radius, dt);
-  moveHorizontal(world, a, R.radius, dt);
+  moveHorizontal(world, a, R.radius, dt, wx, wz);
   moveVertical(world, a, R.radius, dt);
 
   a.wedgedT = overlaps(world, a.x, a.y, a.z, R.radius - 0.02, a.height) ? a.wedgedT + dt : 0;
@@ -187,14 +220,16 @@ function substep(world, a, input, dt, speedMod, frozen, rest) {
 }
 
 /**
- * Beams never break. Who stands still at a hole and hangs on with nothing but the rim of his body on a beam slides off it,
- * otherwise a floor beaten to pieces would not let him fall. Walking along a beam, or standing with the centre over it, is safe.
+ * Beams never break. Who stands still at a hole and hangs on with nothing but the rim of his body on a beam slides off it, and where the
+ * floor under his centre has gone also off the edge of the floor that is left: otherwise a floor beaten to pieces, or a bay that comes down,
+ * would not let him fall. Walking along a beam, or standing with the centre over it, is safe.
  */
 function slipOff(world, a, r, dt) {
+  const { ruin } = world, unit = Math.floor(a.x * 4) + Math.floor(a.z * 4) * 2 * GRID + Math.round(a.y / STOREY_H) * 4 * GRID * GRID, hole = ruin.floor0[unit] > 0 && !ruin.floor[unit];
   let nx = 0, nz = 0;
   for (const s of gather(world, a.x, a.z, r - EPS)) {
     if (s.top > a.y + EPS || s.top < a.y - (s.kind === 'stair' ? SNAP : EPS)) continue;            // beside him, or below
-    if (s.kind !== 'slab' || s.brk >= 0) return;
+    if (s.kind !== 'slab' || (s.brk >= 0 && !hole)) return;
     const dx = a.x - clamp(a.x, s.x0, s.x1), dz = a.z - clamp(a.z, s.z0, s.z1), d = Math.hypot(dx, dz);
     if (d < 1e-6) return;
     nx += dx / d; nz += dz / d;
@@ -203,7 +238,7 @@ function slipOff(world, a, r, dt) {
   if (d > 0.1) { a.x += nx / d * SLIP * dt; a.z += nz / d * SLIP * dt; }
 }
 
-function moveHorizontal(world, a, r, dt) {
+function moveHorizontal(world, a, r, dt, wx, wz) {
   const x0 = a.x, z0 = a.z;
   a.x = clamp(a.x + a.vx * dt, r, WORLD - r);
   a.z = clamp(a.z + a.vz * dt, r, WORLD - r);
@@ -220,20 +255,35 @@ function moveHorizontal(world, a, r, dt) {
     let nx = a.x - clamp(a.x, hit.x0, hit.x1), nz = a.z - clamp(a.z, hit.z0, hit.z1);
     const d = Math.hypot(nx, nz);
     if (d > 1e-9) { nx /= d; nz /= d; } else ({ nx, nz, depth } = exitFace(world, a, r, hit));
-    const rise = hit.top - a.y, into = a.vx * nx + a.vz * nz;
-    if (into < 0 && rise <= (a.grounded ? STEP_UP : AIR_STEP) + EPS && !overlaps(world, a.x, hit.top, a.z, r, a.height)) {
-      land(a, hit.top);
-      continue;
-    }
+    const into = a.vx * nx + a.vz * nz, step = into < 0 || hit.kind === 'rubble' ? stepOnto(world, a, r, hit) : -1;
+    if (step >= 0) { land(a, step); continue; }
     const push = Math.min(depth, budget);
     budget -= push;
     a.x += nx * push; a.z += nz * push;
+    if (into < 0 && hit.board >= 0 && a.role === 'seeker') holdAt(a, hit, nx, nz, wx, wz, x0, z0);
     if (into < 0) { a.vx -= into * nx; a.vz -= into * nz; }
   }
   // Not settled: squeezed between two solids. Do not creep into gaps narrower than the body.
   if (overlaps(world, a.x, a.y, a.z, r - 0.002, a.height) && !overlaps(world, x0, a.y, z0, r - 0.002, a.height)) {
     a.x = x0; a.z = z0; a.vx = a.vz = 0;
   }
+}
+
+/**
+ * Tung Tung pressing on boards, more or less straight, does not slide off along them, only towards their middle: otherwise his second
+ * blow would land on the wall beside the door. (wx, wz) = where he wants to go.
+ */
+function holdAt(a, s, nx, nz, wx, wz, x0, z0) {
+  const along = s.x1 - s.x0 > s.z1 - s.z0, off = along ? x0 - (s.x0 + s.x1) / 2 : z0 - (s.z0 + s.z1) / 2, half = (along ? s.x1 - s.x0 : s.z1 - s.z0) / 2;
+  if (Math.abs(off) >= half || Math.abs(wx * nz - wz * nx) > -(wx * nx + wz * nz) || (along ? a.vx : a.vz) * off < 0) return;
+  if (along) { a.x = x0; a.vx = 0; } else { a.z = z0; a.vz = 0; }
+}
+
+/** The height on which he stands when he steps onto `hit` (and onto what lies beside it, a stub of wall next to the rubble); -1 if that is too high or there is no room. */
+function stepOnto(world, a, r, hit) {
+  const most = a.y + (a.grounded ? STEP_UP : AIR_STEP) + EPS;
+  for (let y = hit.top, n = 0; y <= most && n < 4; n++) { const s = overlaps(world, a.x, y, a.z, r, a.height); if (!s) return y; if (s.top <= y) return -1; y = s.top; }
+  return -1;
 }
 
 /** The centre is inside a box: leave through the nearest face that has room behind it. */
@@ -289,6 +339,26 @@ export function wallBetween(world, x0, z0, x1, z1, y) {
 }
 const inMap = (x, z, r) => x >= r - EPS && z >= r - EPS && x <= WORLD - r + EPS && z <= WORLD - r + EPS;
 
+// ---- doors that give way ------------------------------------------------------------------------------------------
+
+const SHOVE = 0.9;                  // metres before him at which a leaf flies open: at a sprint it is out of the way in time
+/**
+ * Tung Tung runs through shut doors: opens every one without boards that his body meets within 0.9 m along (dirX, dirZ), or touches already, whichever way
+ * he goes. `reach`: how far he has come or is about to get beyond that. Returns the ids. Call it before stepActor; the host does so before it checks his step.
+ */
+export function shoveDoors(world, { x, y, z, role = 'seeker' }, dirX, dirZ, reach = 0) {
+  const out = [], r = ROLE[role].radius, d = Math.hypot(dirX, dirZ), dx = d > 1e-6 ? dirX / d : 0, dz = d > 1e-6 ? dirZ / d : 0, far = d > 1e-6 ? SHOVE + reach : 0;
+  for (const o of getOpenings(world.level)) {
+    if (o.door < 0 || world.doors[o.door] || world.boards[o.index] || Math.abs(o.y - y) > 1.6) continue;
+    const { box } = world.level.doors[o.door], x0 = box.x0 - r - 0.03, x1 = box.x1 + r + 0.03, z0 = box.z0 - r - 0.03, z1 = box.z1 + r + 0.03;
+    if (x < x0 - far || x > x1 + far || z < z0 - far || z > z1 + far) continue;
+    let t0 = 0, t1 = far;
+    for (const [p, v, lo, hi] of [[x, dx, x0, x1], [z, dz, z0, z1]]) { if (Math.abs(v) < 1e-9) { if (p < lo || p > hi) t1 = -1; } else { const a = (lo - p) / v, b = (hi - p) / v; t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b)); } }
+    if (t0 <= t1) { world.doors[o.door] = true; out.push(o.door); }
+  }
+  return out;
+}
+
 // ---- rays ----------------------------------------------------------------------------------------------------
 
 /**
@@ -309,7 +379,7 @@ export function raycast(world, ox, oy, oz, dx, dy, dz, maxDist, opts) {
       for (const s of world.hash[bx + bz * BUCKETS]) {
         if (s.seen === stamp) continue;
         s.seen = stamp;
-        if (s.kind === 'cap' || s.kind === skip || isGone(world, s, doors, true)) continue;
+        if (s.kind === 'cap' || s.kind === 'rubble' || s.kind === skip || isGone(world, s, doors, true)) continue;
         const d = raySlab(s, ox, oy, oz, dx, dy, dz, ix, iy, iz);
         if (d < best) { best = d; solid = s; }
       }
@@ -369,7 +439,7 @@ export function checkMove(world, role, from, to, dtMs, credit, opts) {
     const out = [];
     columns.set(key, out);
     let lo = 0;
-    for (const s of gather(world, x, z, r, doors).filter(s => !blockers.has(s)).sort((a, b) => a.y0 - b.y0)) {
+    for (const s of gather(world, x, z, r, doors).filter(s => s.kind !== 'rubble' && !blockers.has(s)).sort((a, b) => a.y0 - b.y0)) {
       if (s.y0 - h > lo - 0.06) out.push([lo, Math.max(lo, s.y0 - h)]);
       lo = Math.max(lo, s.top);
     }

@@ -27,7 +27,7 @@ void main() {
   }
   vec4 mv = viewMatrix * vec4(p, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = min(uScale * size / -mv.z, ${low ? '190.0' : '420.0'});
   vec3 lamp = ${lampAt('p')}, light = lamp * 0.40 + vec3(0.25, 0.25, 0.28);
-  float fade = grit ? 1.0 : thick * smoothstep(0.0, 0.07, k) * (1.0 - k) * (1.0 - k * k) * clamp((-mv.z - 0.5) * 0.9, 0.0, 1.0);
+  float fade = grit ? 1.0 : thick * smoothstep(0.0, 0.07, k) * (1.0 - k) * (1.0 - k * k) * clamp((-mv.z - 0.7) * 0.5, 0.0, 1.0);
   vC = vec4(light * abs(aLook.y) * (aLook.y < 0.0 ? vec3(0.42, 0.75, 0.3) : vec3(1.0, 0.95, 0.88)), fade); vKind = vec2(grit ? 1.0 : 0.0, seed);
 }`,
     fragmentShader: `precision mediump float; varying vec4 vC; varying vec2 vKind;
@@ -63,6 +63,7 @@ void main() {
   const veil = new THREE.Mesh(vg, vm); veil.frustumCulled = false; veil.renderOrder = 5; veil.visible = false; veil.name = 'haze'; const slams = [];
   /** The haze of a slam at (x, floor, z): comes with the wave (metres per second), stands for a second and sinks. reach = where the wave ends. */
   const slam = (x, y, z, reach, speed = 12) => { slams.push({ x, y, z, reach, speed, t: u.uTime.value }); if (slams.length > 4) slams.shift(); };
+  let air = 1;                                             // 0 = the camera is outdoors: there the curtains would cut the walls of the house in hard lines, and the wind takes the dust away
   function haze(eye) {
     let most = 0, sunk = 0, floor = 0;
     for (let i = slams.length - 1; i >= 0; i--) {
@@ -70,7 +71,7 @@ void main() {
       const dy = eye.y - s.y, near = Math.min(1, Math.max(0, (s.reach + 1.5 - d) / 3)) * (dy > -0.2 && dy < STOREY_H ? 1 : dy > -STOREY_H && dy < STOREY_H * 2 ? 0.45 : 0), rise = Math.min(1, t / 0.22), fall = t < 0.95 ? 1 : Math.max(0, 1 - (t - 0.95) / 2.6), a = near * rise * fall * fall * (3 - 2 * fall);
       if (a > most) { most = a; sunk = Math.min(1, Math.max(0, (t - 0.7) / 1.4)); floor = Math.max(0, Math.floor((eye.y + 0.1) / STOREY_H)) * STOREY_H; }
     }
-    veil.visible = most > 0.01; v.uThick.value = most * (low ? 0.54 : 0.48); v.uLow.value = sunk; v.uFloor.value = floor; return most;
+    veil.visible = most * air > 0.01; v.uThick.value = most * air * (low ? 0.54 : 0.48); v.uLow.value = sunk; v.uFloor.value = floor; return most;
   }
   const size = new THREE.Vector2(); points.onBeforeRender = (r, s, camera) => { u.uScale.value = r.getDrawingBufferSize(size).y / 2 * camera.projectionMatrix.elements[5]; };
   let next = 0, until = 0, dirty = false;
@@ -79,5 +80,5 @@ void main() {
     const i = next * 4; next = (next + 1) % capacity; a[i] = x; a[i + 1] = y; a[i + 2] = z; a[i + 3] = u.uTime.value + delay; b[i] = vx; b[i + 1] = vy; b[i + 2] = vz; b[i + 3] = life; c[i] = size; c[i + 1] = grey; c[i + 2] = floor; c[i + 3] = 2 * Math.floor(thick * 20) + next * 0.618 % 1;
     dirty = true; until = Math.max(until, u.uTime.value + delay + life);
   };
-  return { points, veil, put, slam, clear() { slams.length = 0; a.fill(-99); dirty = true; until = 0; }, update(dt, eye) { u.uTime.value += dt; if (slams.length && eye) haze(eye); else veil.visible = false; if (dirty) { dirty = false; A.needsUpdate = B.needsUpdate = C.needsUpdate = true; } points.visible = u.uTime.value < until; }, dispose() { g.dispose(); m.dispose(); vg.dispose(); vm.dispose(); } };
+  return { points, veil, put, slam, clear() { slams.length = 0; a.fill(-99); dirty = true; until = 0; }, update(dt, eye, indoors = true) { u.uTime.value += dt; air = Math.min(1, Math.max(0, air + (indoors ? dt : -dt) * 5)); if (slams.length && eye) haze(eye); else veil.visible = false; if (dirty) { dirty = false; A.needsUpdate = B.needsUpdate = C.needsUpdate = true; } points.visible = u.uTime.value < until; }, dispose() { g.dispose(); m.dispose(); vg.dispose(); vm.dispose(); } };
 }

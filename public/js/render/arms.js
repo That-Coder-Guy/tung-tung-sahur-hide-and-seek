@@ -99,14 +99,19 @@ export function createArms(THREE, scene, { simple = false, lightGrid = null, fx 
   }
   const place = (x, y, z, yaw, pitch = 0, roll = 0, s = 1) => m.compose(pos.set(x, y, z), q.setFromEuler(e.set(pitch, yaw, roll)), size.setScalar(Math.max(1e-4, s)));
 
+  const FALL = 11.5, STILL = { x: 0, y: 0, z: 0 }, bent = (x, y, z) => api.bend?.(x, y, z) ?? STILL;
   function thing(d, dt) {
     const kid = api.side !== 'seeker', arm = ARMS[d.item]; let s = seen.get(d.id);
     if (!s || s.item !== d.item || s.mode !== d.mode) {
       // it is thrown from where the kid had it in his hand
       const by = held.get(d.by), from = !first && by && d.mode === MODE.SET && (d.item === ITEM.FLASH || d.item === ITEM.CLOCK) ? V().setFromMatrixPosition(by.last) : null;
-      seen.set(d.id, s = { item: d.item, mode: d.mode, age: first ? 9 : 0, from, x: d.x, y: d.y, z: d.z, spark: 0, word: 0.1, puff: 0, dir: V(), fresh: null });
+      seen.set(d.id, s = { item: d.item, mode: d.mode, age: first ? 9 : 0, from, x: d.x, y: d.y, z: d.z, v: 0, spark: 0, word: 0.1, puff: 0, dir: V(), fresh: null });
     }
     s.age += dt; s.live = true;
+    if (d.mode !== MODE.FLYING) {                                                                 // it lies on a floor that may hang through, or be gone all of a sudden
+      if (s.y > d.y + 1e-3 && s.at === d.id) { s.v += FALL * dt; s.y = Math.max(d.y, s.y - s.v * dt); if (s.y === d.y) { if (s.v > 2) api.onLand?.(d.x, d.y, d.z); s.v = 0; } } else { s.y = d.y; s.v = 0; }
+      s.at = d.id; const q = bent(d.x, s.y, d.z); d = { ...d, x: d.x + q.x, y: s.y + q.y, z: d.z + q.z };
+    }
     const pop = s.age < 0.3 ? mix(0.3, 1, easeOut(s.age / 0.3)) + 0.25 * Math.sin(Math.PI * s.age / 0.3) : 1, wave = clock * 2.6 + d.id;
     if (d.mode === MODE.LYING) {
       const [y, rx, rz, k] = LIE[d.item] ?? [0.3, 0, 0, 1], up = y + 0.05 * Math.sin(wave) + 0.5 * Math.sin(Math.PI * clamp01(s.age / 0.35)) * (s.age < 0.35 ? 1 : 0);
@@ -160,6 +165,8 @@ export function createArms(THREE, scene, { simple = false, lightGrid = null, fx 
   const api = {
     /** 'hider' or 'seeker': who looks. Kids see marks around their traps. */
     side,
+    /** (x, y, z) -> how far the drawn house has moved there (sag.js); and what to do when something lands on the floor below. */
+    bend: null, onLand: null,
     /** Something in somebody's hands. matrix4 = where its grip is, null = nothing. form: see arms-models.js. */
     hold(id, item, matrix4, form = 0) {
       let h = held.get(id);
@@ -188,7 +195,7 @@ export function createArms(THREE, scene, { simple = false, lightGrid = null, fx 
       for (const [id, s] of seen) if (!s.live) seen.delete(id);
       first = false;
       for (let i = pops.length - 1; i >= 0; i--) if (!popping(pops[i], dt)) pops.splice(i, 1);
-      if (ring) { const fan = ring.item === ITEM.CLAYMORE; marks.add(fan ? 3 : 0, ring.x, ring.y, ring.z, fan ? 1.2 : ARMS[ring.item]?.radius ?? 0.45, ring.yaw ?? 0, ring.ok ? '#8dff6a' : '#ff3044', 0.9, clock); }
+      if (ring) { const fan = ring.item === ITEM.CLAYMORE, q = bent(ring.x, ring.y, ring.z); marks.add(fan ? 3 : 0, ring.x + q.x, ring.y + q.y, ring.z + q.z, fan ? 1.2 : ARMS[ring.item]?.radius ?? 0.45, ring.yaw ?? 0, ring.ok ? '#8dff6a' : '#ff3044', 0.9, clock); }
       for (const { mesh, form, n } of kinds.values()) { mesh.count = n; mesh.visible = n > 0; if (n) mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = form.needsUpdate = true; }
       if (frames++ < 2) { for (const { mesh } of kinds.values()) if (!mesh.count) { mesh.setMatrixAt(0, nowhere); mesh.count = 1; mesh.visible = mesh.instanceMatrix.needsUpdate = true; } marks.add(0, 0, -60, 0, 0, 0, '#000000', 0, 0); }       // drawn once, empty, so the shaders are ready before the first shot
       marks.show();

@@ -1,6 +1,6 @@
 // The kids' arsenal: what lies in the furniture, what it does to Tung Tung, and which furniture can be searched.
 // Pure data and geometry for host, client, bots and renderer. Slapstick numbers: nothing in here ever hurts a kid.
-import { PROPS, angDiff, clamp } from './constants.js';
+import { CALL, PROPS, angDiff, clamp } from './constants.js';
 import { raycast } from './physics.js';
 import { getBreakables, panesBetween } from './breakables.js';
 
@@ -15,23 +15,32 @@ export const ARMS = [null,
   { id: 'beartrap', n: 1, max: 2,  cool: 500,  armMs: 800, radius: 0.45, dmg: 14, holdMs: 2500, slow: [0.75, 4000], noise: 15, trap: true },
   { id: 'bricks',   n: 1, max: 3,  cool: 500,  armMs: 300, radius: 1.1, dmg: 6, uses: 3, gapMs: 2500, slow: [0.4, 1800], noise: 14, trap: true },
   { id: 'clock',    n: 1, max: 2,  cool: 700,  fuseMs: 3000, ringMs: 9000 }];
-export const WOOD = { base: 12, perKid: 8, falls: 3, downMs: 5000, guardMs: 2000, calmMs: 3000, least: 44, clockShare: 0.2, timberMs: 2500, graceMs: 400 };
-export const woodFor = kids => Math.max(WOOD.least, WOOD.base + WOOD.perKid * kids);      // one ring: 44 with up to four kids (a claymore takes 40 of it), 84 with nine
-/** What a fall takes off the clock, in ms: a share of the time to seek. */
-export const clockCut = seekSec => Math.round(seekSec * WOOD.clockShare) * 1000;
+export const WOOD = { perKid: 12, falls: 3, downMs: 5000, guardMs: 2000, calmMs: 3000, least: 56, clockStep: 0.09, timberMs: 2500, graceMs: 400 };
+export const woodFor = kids => Math.max(WOOD.least, WOOD.perKid * kids);      // one ring: 56 with up to four kids (a claymore takes 40 of it), 108 with nine
 export const GOAL = [0, 1, 2, 3, 3, 3, 4, 4, 5, 5];                             // by the number of kids: bonks Tung Tung needs
 export const goalFor = kids => GOAL[Math.min(kids, 9)];
+/**
+ * What a fall takes off the clock, in ms. "More than half of the kids" is one kid more than half when their number is even and only half a kid more when it is odd:
+ * so a fall costs him 18 % of the time to seek with 4, 6 and 8 kids, 27 % with 5, 7 and 9, and 9 % with up to three, of whom he needs every one.
+ */
+export const clockCut = (seekSec, kids) => Math.round(seekSec * WOOD.clockStep * (kids <= 3 ? 1 : kids - 2 * goalFor(kids) + 4)) * 1000;
+/** Until he can knock again. With up to three kids he needs every one of them, and the last is hard to find. */
+export const callRest = kids => (kids <= 3 ? CALL.fewMs : CALL.cooldownMs);
 export const GUN = { rewindMs: 600, slackMs: 350 };
 export const TRAP = { over: 0.5, blastRestMs: 2500 };                          // feet this high above a floor trap pass it
 export const JUMP_REST_MS = 700;                                               // Tung Tung, after landing
 export const SEARCH = { ms: 1200, reach: 1.7, noise: 7, maxBoxes: 72 };
-export const HOLD_MS = 280, PANIC_R = 10;        // E held this long = the slow action; he is this near and in sight = quick action only
+export const PANIC_R = 10;                       // metres: he is this near and in sight = furniture is for hiding
 export const THINGS = { set: 14, lying: 10, pickR: 0.7, pickMs: 300 };
 export const BLAST_TUMBLE = { r: 2, ms: 1000 };
 export const JOLT = [{ v: 5, up: 1.5, ms: 350 }, { v: 7, up: 4, ms: 1100 }, { v: 9, up: 4.5, ms: 1300 }];   // shotgun, claymore, rocket
 export const RARE = { bazooka: kids => Math.min(2, Math.ceil(kids / 4)), shotgun: () => 3 };
 
 // ---- state -------------------------------------------------------------------------------
+/** player.stunKind: what took a kid off his feet; his own shotgun and the spin of a rocket do not lay him flat. CRUSH also tells Tung Tung that it was a ceiling. */
+export const STUN = { SLAM: 0, BLAST: 1, KICK: 2, SPIN: 3, CRUSH: 4 };
+export const isFloored = p => p.stunKind !== STUN.KICK && p.stunKind !== STUN.SPIN;
+export const CRUSH = { under: 20, ride: 6 };                      // wood that a ceiling on his head costs Tung Tung, and going down with a floor
 export const THING = { LYING: 0, SET: 1, FLYING: 2 };            // Snapshot.things[].mode
 export const PICKED_UP = 127;                                    // event loot: `box` of something that lay on the floor
 export const JOB = { NONE: 0, SEARCH: 1, BOARD: 2 };              // player.job

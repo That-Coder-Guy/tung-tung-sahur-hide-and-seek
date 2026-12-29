@@ -43,8 +43,8 @@ export function createBursts(debris, dust, { lookOf, low }) {
     return [[x, y, z], turnY(a ? (side ? 0 : Math.PI) : (side ? Math.PI / 2 : -Math.PI / 2)), a ? [pv[0], pv[1] * 0.4, s * out + off(0.3)] : [s * out, pv[1] * 0.4, pv[2]], spin(big ? 3.5 : 9)];
   }
   /** Slow cloud that fills the room and sinks for some seconds. */
-  function haze(x, y, z, foot, n, wide = 1.6, dx = 0, dz = 0) {
-    for (let i = 0; i < n; i++) dust.put(x + off(wide), y + off(1), z + off(wide), dx * (0.6 + rnd()) + off(1.5), 0.25 * rnd(), dz * (0.6 + rnd()) + off(1.5), 5 + rnd() * 2.5, 1.7 + rnd() * 1.1, 0.95 + 0.1 * rnd(), foot, 0.1 + rnd() * 0.4, low ? 0.5 : 0.42);
+  function haze(x, y, z, foot, n, wide = 1.6, dx = 0, dz = 0, life = 5) {
+    for (let i = 0; i < n; i++) dust.put(x + off(wide), y + off(1), z + off(wide), dx * (0.6 + rnd()) + off(1.5), 0.25 * rnd(), dz * (0.6 + rnd()) + off(1.5), life * (1 + 0.5 * rnd()), 1.7 + rnd() * 1.1, 0.95 + 0.1 * rnd(), foot, 0.1 + rnd() * 0.4, low ? 0.5 : 0.42);
   }
   return {
     haze, plasterAt, push,
@@ -83,6 +83,8 @@ export function createBursts(debris, dust, { lookOf, low }) {
         for (let i = 0; i < (low ? 3 : 6); i++) dust.put(at.x, at.y + off(0.4), at.z, -at.dx * (0.5 + rnd()) + off(1.5), 0.4 * rnd(), -at.dz * (0.5 + rnd()) + off(1.5), 0.9 + rnd(), 0.5 + rnd() * 0.6, 1.15, p.box.y0);
       }
     },
+    /** A flake of ceiling that comes loose under a tired floor. */
+    crumb(p, x, y, z) { const [{ color }] = lookOf(p).sides; debris.add(some(`c${color}`, low ? 3 : 7, () => shardShape(rnd, 0.1 + 0.2 * rnd(), 0.026, [color, L.PLASTER], [PLASTER, L.PLASTER])), [x, y, z], FLAT, [off(0.3), 0, off(0.3)], spin(2.5)); },
     /** Chunks of a model: [{ shape, at }]. */
     scatter(list, h, delay = 0) {
       for (const c of list) {

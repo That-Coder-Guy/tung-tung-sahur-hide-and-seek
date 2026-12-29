@@ -1,4 +1,4 @@
-// Aiming, and a little help with it on touch screens, where a thumb is not a mouse. It only knows whom the player can see on his screen.
+// Aiming, and a little help with it on touch screens and gamepads, where a thumb is not a mouse. It only knows whom the player can see on his screen.
 import { SWING, WALL_H, angDiff, clamp, storeyAt } from '../shared/constants.js';
 import { ITEM, isGun } from '../shared/arms.js';
 import { aimFrom, chestOf, dirVec, lookAt, muzzle, castShot } from '../shared/ballistics.js';
@@ -6,35 +6,35 @@ import { raycast } from '../shared/physics.js';
 import { sameFloor } from './floors.js';
 
 const REACH = 7, NEAR = 0.16, WIDE = 0.45;                   // metres; radians off the middle: where looking gets slower, how far help goes
-const FOLLOW = 0.5, STRIKE = 5;                              // radians a second: while a thumb is steering, and just after a swing
+const FOLLOW = 0.5;                                          // radians a second, while a thumb is steering
 
 /**
- * kids = [{ x, y, z }] in plain sight. steering = a thumb looks around or walks, striking = the bat is on its way.
+ * kids = [{ x, y, z }] in plain sight. steering = a thumb looks around or walks.
  * @returns { slow: factor for the thumb's turning, turn: radians to add to the yaw now }
  */
-export function assist({ x, y, z, yaw }, kids, { dt, steering, striking }) {
+export function assist({ x, y, z, yaw }, kids, { dt, steering }) {
   let best = null;
   for (const k of kids) {
     if (!sameFloor({ y }, k)) continue;
-    const d = Math.hypot(k.x - x, k.z - z), off = angDiff(Math.atan2(-(k.x - x), -(k.z - z)), yaw), wide = striking ? WIDE * 1.8 : WIDE;
-    if (d > REACH || d < 0.3 || Math.abs(off) > wide || (striking && d > SWING.range + 1.2)) continue;
+    const d = Math.hypot(k.x - x, k.z - z), off = angDiff(Math.atan2(-(k.x - x), -(k.z - z)), yaw);
+    if (d > REACH || d < 0.3 || Math.abs(off) > WIDE) continue;
     const score = Math.abs(off) + d * 0.05;
     if (!best || score < best.score) best = { score, off, d };
   }
   if (!best) return { slow: 1, turn: 0 };
-  const { off } = best, near = clamp(1 - Math.abs(off) / NEAR, 0, 1), speed = striking ? STRIKE : steering ? FOLLOW * (1 - Math.abs(off) / WIDE) : 0;
+  const { off } = best, near = clamp(1 - Math.abs(off) / NEAR, 0, 1), speed = steering ? FOLLOW * (1 - Math.abs(off) / WIDE) : 0;
   return { slow: 1 - 0.45 * near, turn: clamp(off, -speed * dt, speed * dt) };
 }
 
 const DEG = Math.PI / 180;
-const STEADY = { near: 5 * DEG, reach: 18, slow: 0.55 }, SNAP = { touch: 4 * DEG, pad: 2.5 * DEG, mouse: 0 };
+const STEADY = { near: 5 * DEG, reach: 18, slow: 0.55 }, SNAP = { pad: 2.5 * DEG, mouse: 0 };
 /** Radians between the middle of the picture and his chest. */
 const offChest = (cam, foe) => { const [x, y, z] = dirVec(cam.yaw, cam.pitch), c = chestOf(foe), dx = c.x - cam.x, dy = c.y - cam.y, dz = c.z - cam.z; return Math.acos(clamp((x * dx + y * dy + z * dz) / (Math.hypot(dx, dy, dz) || 1), -1, 1)); };
-/** Factor for a thumb's turning while a kid with a gun has Tung Tung (foe, in plain sight, or null) near the cross. cam = { x, y, z, yaw, pitch }. */
+/** Factor for a thumb's turning on a gamepad while a kid with a gun has Tung Tung (foe, in plain sight, or null) near the cross. cam = { x, y, z, yaw, pitch }. */
 export const steady = (cam, foe) => (foe && Math.hypot(foe.x - cam.x, foe.z - cam.z) <= STEADY.reach && offChest(cam, foe) <= STEADY.near ? STEADY.slow : 1);
 /**
- * Where a kid at `a` shoots: at what the middle of the picture shows, or at the chest of Tung Tung if a thumb is nearly there.
- * cam = the picture as it really is, over either shoulder; device = 'touch' | 'pad' | 'mouse'. -> like aimFrom, for `use`, plus snapped.
+ * Where a kid at `a` shoots: at what the middle of the picture shows, or at the chest of Tung Tung if a thumb on a gamepad is nearly there.
+ * cam = the picture as it really is, over either shoulder; device = 'pad' | 'mouse'. -> like aimFrom, for `use`, plus snapped.
  */
 export function shotAim(world, cam, a, foe, device, item = ITEM.GLOCK) {
   const aim = aimFrom(world, cam, a, foe);

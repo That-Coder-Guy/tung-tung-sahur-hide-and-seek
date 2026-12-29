@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { ITEM, ARMS, WOOD, SEARCH, THINGS, JOB, THING, RARE, PICKED_UP, getBoxes, reachesBox, boxDistance, thingNear, woodFor, isTrap } from '../public/js/shared/arms.js';
 import { rollLoot } from '../public/js/shared/loot.js';
 import { SCORE, SWING, rng } from '../public/js/shared/constants.js';
-import { hitCode, slamCode, MAX_LOG, KEPT } from '../public/js/shared/fracture.js';
+import { hitCode, slamCode, MAX_LOG, KEPT, BAYS_KEPT, PLACES } from '../public/js/shared/fracture.js';
 import { getBreakables, getOpenings } from '../public/js/shared/breakables.js';
 import { moveMods } from '../public/js/shared/sim.js';
 import { Game, YARD, LANE, getMini } from './helpers/game.mjs';
@@ -360,13 +360,13 @@ test('guns never touch a kid: everybody is still awake, unhurt and where he was'
 
 test('a full list of impacts refuses blasts, keeps room for furniture and still fits the wire', () => {
   const g = new Game(1).hunt(), { ruin, level } = g.sim.world, walls = getBreakables(level).filter(b => b.kind === 'wall');
-  const log = []; for (const w of walls) for (let i = 0; i < 12 && log.length < MAX_LOG - KEPT; i++) log.push(w.code0 + i * 3);
+  const log = []; for (const w of walls) for (let i = 0; i < 12 && log.length < PLACES; i++) log.push(w.code0 + i * 3);
   g.sim.wreck(ruin.sync(log));
-  assert.equal(ruin.log.length, MAX_LOG - KEPT);
-  g.sim.defence.blast({ x: 15, y: 0, z: 15 }, 4); assert.equal(ruin.log.length, MAX_LOG - KEPT);
-  smash(g, boxes[0].piece, true); assert.equal(ruin.log.length, MAX_LOG - KEPT + 1);
+  assert.equal(ruin.log.length, PLACES);
+  g.sim.defence.blast({ x: 15, y: 0, z: 15 }, 4); assert.equal(ruin.log.length, PLACES);
+  smash(g, boxes[0].piece, true); assert.equal(ruin.log.length, PLACES + 1);
   ruin.sync([...ruin.log, ...Array.from({ length: KEPT - 1 }, (_, i) => walls.at(-1).code0 + 50 + i)]);
   assert.equal(ruin.slamTo(slamCode(getBreakables(level), 3, 3, 0), 9).touched.size, 0);
-  assert.equal(ruin.log.length, MAX_LOG);
+  assert.equal(ruin.log.length, MAX_LOG - BAYS_KEPT, 'what is left is for bays that come down');
   assert.ok(g.S);
 });

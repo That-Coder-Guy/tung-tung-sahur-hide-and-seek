@@ -4,7 +4,7 @@ import * as THREE from '../public/vendor/three.module.min.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { Ruin, hitCode, slamCode, decodeImpact, CODES } from '../public/js/shared/fracture.js';
 import { Geo, STRIDE } from '../public/js/render/world-geo.js';
-import { buildPiece, buildPost, buildHeap, heapOf, postHurt } from '../public/js/render/wound.js';
+import { buildPiece, buildPost, buildHeap, heapOf, postHurt, tornEnds } from '../public/js/render/wound.js';
 import { createWreck, LIMITS } from '../public/js/render/wreck.js';
 import { paints } from './wreck/looks.js';
 import { testLevel } from './wreck/room.js';
@@ -28,7 +28,7 @@ test('every piece can be drawn whole and wounded at every detail, numbers are so
       const g = geos(d < 2); buildPiece(p, ruin, g, lookOf(looks, p), d); g.forEach(q => sound(q, `${p.kind} ${p.id} detail ${d}`)); worst[d] = Math.max(worst[d], sum(g)); all[d].push(sum(g));
       if (p.kind === 'wall' && heapOf(p, ruin) > 0.12) { const h = new Geo(512, true); buildHeap(p, ruin, h, lookOf(looks, p), d); sound(h, 'heap'); if (d < 2 && p.cols > 3) perMetre = Math.max(perMetre, h.ni / 3 / (p.cols / 6)); }
     }
-    pieces.posts.forEach(o => { if (postHurt(ruin, o)) for (const d of [0, 1, 2]) { const g = new Geo(512, true); buildPost(o, ruin, g, looks.postPaint, d); sound(g, 'post'); assert.ok(g.ni > 0); } });
+    pieces.posts.forEach(o => { if (postHurt(ruin, o)) for (const d of [0, 1, 2]) { const g = new Geo(512, true); buildPost(o, ruin, g, looks.postPaint, d); sound(g, 'post'); assert.ok(g.ni > 0 || [1, -1, 80, -80].every(d => [1, 2, 3].includes(level.struct[o.cx + o.cz * 80 + o.storey * 6400 + d])), 'only a post with walls on all four sides shows nothing'); } });
   }
   const mean = all.map(a => Math.round(a.reduce((x, y) => x + y, 0) / a.length)); console.log('triangles per wounded piece, mean', mean, 'worst', worst, 'heap per metre, phone', perMetre.toFixed(0));
   const usual = all.map(a => a.sort((x, y) => x - y)[Math.floor(a.length * 0.97)]);      // a long wall with two windows torn right between them may cost more, the caps of the next test hold all the same
@@ -77,6 +77,24 @@ test('every new blow on a wall or floor is reported, so that a picture or a lamp
   }
 });
 
+test('where a post has fallen the whole walls beside it are drawn torn, and a broken rail loses its stumps with the floor under them', () => {
+  let ends = 0, stumps = 0;
+  for (const seed of [3105, 3107, 2201]) {
+    const level = generateLevel(seed), { ruin, wreck, looks } = setup(level, 'low'), { pieces } = ruin, eye = { x: 20, y: 1.6, z: 20 }, settle = () => { for (let i = 0; i < 400 && (wreck.busy || i < 5); i++) wreck.update(1 / 30, { eye }); };
+    const low = level.rooms.filter(r => r.kind !== 'shed' && !r.storey), mx = low.reduce((a, r) => a + r.x / low.length, 0), mz = low.reduce((a, r) => a + r.z / low.length, 0); low.sort((a, b) => Math.hypot(a.x - mx, a.z - mz) - Math.hypot(b.x - mx, b.z - mz));
+    for (const p of pieces) if (p.kind === 'rail' && p.storey) wreck.change(ruin, ruin.hit(p.code0)); settle();
+    const rails = pieces.filter(p => p.kind === 'rail' && p.storey), before = rails.map(p => wreck.piece(p.id).tris);
+    for (const r of [low[0], low[low.length >> 1], low.at(-1)]) { wreck.change(ruin, ruin.slamTo(slamCode(pieces, r.x, r.z, 0), 9)); for (let due; (due = ruin.overdue()).length;) wreck.change(ruin, ruin.snap(due[0])); settle(); }
+    for (const p of pieces) if (p.kind === 'wall' && tornEnds(p, ruin).some(Boolean) && ruin.dead[p.id].every((d, c) => d === p.open[c])) {
+      ends++; assert.ok(wreck.isDrawn(p.id), `seed ${seed}: wall ${p.id} beside a fallen post is still the clean copy`);
+      const g = geos(false), sound = new Ruin(level), h = geos(false); buildPiece(p, ruin, g, lookOf(looks, p), 1); buildPiece(p, sound, h, lookOf(looks, p), 1); assert.ok(sum(g) > sum(h) + 8, `${sum(g)} against ${sum(h)}`);
+    }
+    rails.forEach((p, i) => { const M = 160, a = p.axis === 'x', n = Math.round((a ? p.box.x1 - p.box.x0 : p.box.z1 - p.box.z0) * 4), left = Array.from({ length: n }, (_, t) => ruin.floor[Math.floor((a ? p.box.x0 + (t + 0.5) / 4 : p.x) * 4) + Math.floor((a ? p.z : p.box.z0 + (t + 0.5) / 4) * 4) * M + p.storey * M * M]).filter(Boolean).length; if (!left && before[i]) { stumps++; assert.equal(wreck.piece(p.id).tris, 0, `seed ${seed}: stumps of rail ${p.id} in the air`); } });
+    wreck.dispose();
+  }
+  assert.ok(ends > 4 && stumps > 0, `${ends} ends, ${stumps} rails`);
+});
+
 test('buffers are used again: a hundred changes do not leak triangles', () => {
   const { ruin, wreck } = setup(testLevel(), 'high'), walls = ruin.pieces.filter(p => p.kind === 'wall' && !p.storey), eye = { x: 18, y: 1.6, z: 20 }; let codes = new Set();
   for (let i = 0; i < 60; i++) { const p = walls[i % walls.length], n = p.code0 + (i * 977) % p.codes; if (codes.has(n)) continue; codes.add(n); assert.equal(decodeImpact(ruin.pieces, n % CODES).piece, p); wreck.change(ruin, ruin.hit(n)); for (let k = 0; k < 6; k++) wreck.update(1 / 60, { eye }); }
@@ -113,4 +131,13 @@ test('the ceiling side of a wounded floor belongs to the room below, its top to 
     for (let i = 0; i < g.n; i++) { const o = i * STRIDE, y = g.v[o + 1], up = g.v[o + 4], storey = Math.floor((g.v[o + 13] + 0.5) / 4096); if (up < -0.9 && y < p.box.y0 + 0.004) { ceilings++; assert.equal(storey, p.storey - 1); } if (up > 0.9 && y > p.box.y1 - 0.004) { floors++; assert.equal(storey, p.storey); } }
   }
   assert.ok(ceilings > 100 && floors > 100, `${ceilings} ${floors}`);
+});
+
+test('a floor that falls is drawn as a hole in the very next frame, however much else there is to draw', () => {
+  const { ruin, wreck, level } = setup(generateLevel(4)), m = middle(level, 0), eye = { x: m.x, y: 1.6, z: m.z };
+  wreck.change(ruin, ruin.slamTo(slamCode(ruin.pieces, m.x, m.z, 0), 9)); wreck.update(0.016, { eye });
+  const bay = ruin.frame.bays.filter(b => !b.hall && !ruin.snapped[b.id])[0], change = ruin.snap(bay.id), ids = [...change.touched].filter(id => ruin.pieces[id].kind === 'slab' && ruin.pieces[id].storey === bay.storey);
+  assert.ok(ids.length); wreck.hurry(ids); wreck.change(ruin, change);                       // the order in which render/collapse.js and game.js say it
+  for (let i = 0; i < 4 && ids.some(id => wreck.waits(id)); i++) wreck.update(0.016, { eye });
+  assert.deepEqual(ids.filter(id => wreck.waits(id)), [], 'after four frames'); assert.ok(wreck.busy, 'the rest still waits');
 });

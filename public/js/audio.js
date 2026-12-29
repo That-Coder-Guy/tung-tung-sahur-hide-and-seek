@@ -274,6 +274,39 @@ const RECIPES = {
     RECIPES.land(a, out, t, { heavy: true });
     for (let i = 0; i < 5; i++) a.hiss(out, t + 0.05 + i * 0.06 + Math.random() * 0.04, { f: 700 + Math.random() * 1100, q: 5, dur: 0.05, gain: 0.7 - i * 0.1 });
   },
+  /** Timber under more than it was made for: one long complaint; deep = two of them, lower. */
+  creak(a, out, t, { deep = false }) {
+    const f = (deep ? 58 : 82) * (0.85 + 0.35 * Math.random()), one = (at, p, dur) => {
+      a.voice(out, at, [[0, p, p * 5, p * 13, 0], [dur * 0.15, p * 1.08, p * 6, p * 15, 0.7], [dur * 0.45, p * 0.92, p * 8, p * 19, 0.35], [dur * 0.7, p * 1.2, p * 10, p * 24, 0.8], [dur, p * 0.96, p * 7, p * 16, 0]], { gain: deep ? 1.5 : 1.1, vibrato: p * 0.16 });
+      for (let i = 0; i < 5; i++) a.hiss(out, at + dur * (0.1 + 0.8 * Math.random()), { f: 900 + Math.random() * 1200, q: 9, dur: 0.02, gain: 0.5 });
+    };
+    one(t, f, 0.8); if (deep) one(t + 0.95, f * 0.84, 0.6);
+  },
+  /** The last two seconds: it rises until something has to break. */
+  groan(a, out, t, { dur = 2 }) {
+    const keys = f => [[0, f, f * 5, f * 11, 0], [dur * 0.2, f * 1.1, f * 6, f * 13, 0.5], [dur * 0.6, f * 1.5, f * 8, f * 17, 0.8], [dur * 0.97, f * 2.4, f * 13, f * 26, 1], [dur, f * 2.5, f * 13, f * 26, 0]];
+    a.voice(out, t, keys(46), { gain: 1.5, vibrato: 7 }); a.voice(out, t, keys(61), { gain: 0.8, vibrato: 11 }); a.hiss(out, t, { type: 'lowpass', f: 90, f2: 420, dur, gain: 1.2, attack: dur * 0.85 });
+    for (let i = 0; i < 9; i++) a.hiss(out, t + dur * (1 - (i / 9) ** 1.7), { f: 1300 + Math.random() * 1500, q: 6, dur: 0.03, gain: 0.8 });
+  },
+  /** A joist breaks. */
+  joist(a, out, t) {
+    a.hiss(out, t, { type: 'highpass', f: 1500, dur: 0.05, gain: 1.4 }); a.tone(out, t, { type: 'triangle', f: 210 + Math.random() * 60, f2: 70, dur: 0.2, gain: 1 });
+    for (let i = 0; i < 4; i++) a.hiss(out, t + 0.02 + i * 0.03 * (1 + Math.random()), { f: 1200 + Math.random() * 1800, q: 3, dur: 0.04, gain: 0.9 - i * 0.18 });
+  },
+  /** A floor lets go: crack, roar, glass and what still trickles down after it. wide 0..1 = how big it is. */
+  cavein(a, out, t, { wide = 1 }) {
+    RECIPES.joist(a, out, t); a.tone(out, t + 0.05, { f: 70, f2: 24, dur: 1.5, gain: 1.1 + 0.5 * wide });
+    a.hiss(out, t + 0.05, { type: 'lowpass', f: 340, f2: 1100, dur: 0.6, gain: 1.6, attack: 0.45 }); a.hiss(out, t + 0.55, { type: 'lowpass', f: 1500, f2: 90, dur: 1.6 + wide, gain: 2.4, attack: 0.04 }); a.tone(out, t + 0.62, { f: 88, f2: 28, dur: 0.9, gain: 1.4 });
+    for (let i = 0; i < 5; i++) a.tone(out, t + 0.6 + Math.random() * 0.5, { f: 2200 + Math.random() * 3600, dur: 0.14, gain: 0.12 });
+    for (let i = 0, at = t + 0.9; i < 9 + 5 * wide; i++) { at += 0.06 + Math.random() * 0.05 * (i + 1) * 0.6; a.hiss(out, at, { f: 500 + Math.random() * 1700, q: 5, dur: 0.05, gain: 0.8 * (1 - i / 16) }); }
+  },
+  /** A piece of floor or wall lands. */
+  slab(a, out, t) { a.tone(out, t, { f: 92, f2: 32, dur: 0.3, gain: 1.2 }); a.hiss(out, t, { type: 'lowpass', f: 1300, f2: 220, dur: 0.24, gain: 1 }); a.hiss(out, t + 0.05, { f: 800 + Math.random() * 900, q: 4, dur: 0.06, gain: 0.6 }); },
+  /** A leaf flies open and hits the wall. */
+  bang(a, out, t) {
+    a.hiss(out, t, { type: 'lowpass', f: 900, dur: 0.09, gain: 1.2 }); a.tone(out, t, { f: 140, f2: 60, dur: 0.16, gain: 1.1 });
+    a.hiss(out, t + 0.12, { f: 1700, q: 1.4, dur: 0.05, gain: 1.5 }); a.tone(out, t + 0.12, { type: 'triangle', f: 230, f2: 88, dur: 0.24, gain: 1.3 }); a.tone(out, t + 0.17, { type: 'triangle', f: 310, f2: 250, dur: 0.1, gain: 0.3 });
+  },
   /** Sahur walks about upstairs: a dull thud in the ceiling, then one of four boards creaks. */
   stepAbove(a, out, t) {
     const creak = 300 + 62 * (Math.random() * 4 | 0), up = Math.random() < 0.5 ? 1.22 : 0.86, at = t + 0.09 + Math.random() * 0.05;

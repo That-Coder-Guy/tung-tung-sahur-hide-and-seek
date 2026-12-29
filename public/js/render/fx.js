@@ -408,6 +408,9 @@ export function createFx(THREE, scene, opts = {}) {
     marks.length = n; markDraw.show(n);
   }
 
+  /** Burns lie on floors, and floors fall: holds(x, y, z) = is there still one under it? */
+  const sweep = holds => { for (const p of marks) if (p.ny > 0.7 && p.age < p.life && !holds(p.x, p.y, p.z)) p.age = p.life; };
+
   // ---- pings: [ring, beam] for those seen through walls and those that are not ----
   const pings = [], pingDraw = [true, false].map(through => ['RING', 'BEAM'].map(kind => instancedQuad(MAX_PINGS, { iSpot: 4, iTint: 4, iBase: 2 }, new THREE.ShaderMaterial({
     defines: { [kind]: 1 }, uniforms: { uFloor }, vertexShader: PING_VERT, fragmentShader: PING_FRAG, transparent: true, depthWrite: false, depthTest: !through,
@@ -625,6 +628,7 @@ export function createFx(THREE, scene, opts = {}) {
     },
     /** A burnt patch where something went off (20 s), size in metres; or, with size < 0.1, the hole of a bullet. normal = away from the wall or the floor. */
     scorch(p, normal = { x: 0, y: 1, z: 0 }, size = 0.75) { mark(size < 0.1 ? 1 : 0, p, normal, size, 20); },
+    sweep,
     hole(p, normal) { mark(1, p, normal, 0.045, 20); for (let i = 0; i < 3; i++) sprite({ x: p.x, y: p.y, z: p.z, vx: normal.x * rand(0.5, 1.6) + rand(-0.5, 0.5), vy: rand(0, 1), vz: normal.z * rand(0.5, 1.6) + rand(-0.5, 0.5), life: rand(0.3, 0.55), size: 0.09, grow: 0.25, color: '#d8ccb8', alpha: 0.5, drag: 3 }); },
     /** Behind a rocket, every few hundredths of a second. */
     trail(x, y, z) {

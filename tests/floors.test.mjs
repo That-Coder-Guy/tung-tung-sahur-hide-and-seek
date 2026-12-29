@@ -82,7 +82,7 @@ test('a hole in the floor lets sound through and is missing in the mask', () => 
   const slab = world.ruin.pieces.find(p => p.kind === 'slab' && p.storey === 1 && p.cells.length === 16 && p.cells.every(c => level.roomId[c % 6400] >= 0 && level.struct[c % 6400] === 0));
   assert.ok(slab, 'a tile above a room');
   const code = hitCode(slab, slab.x, slab.y - 0.15, slab.z, slab.x, 1, slab.z), n = openings(world, 0).length;
-  applyChange(world, world.ruin.sync([code])); applyChange(world, world.ruin.sync([code, code + 1]));  applyChange(world, world.ruin.sync([code, code + 1, code + 10]));
+  for (let i = 0; i < 12; i++) applyChange(world, world.ruin.hit(code));
   assert.equal(openings(world, 0).length, n + 1);
   const after = floorMask(level, world.ruin);
   assert.ok(after.reduce((s, v) => s + (v ? 1 : 0), 0) < before.reduce((s, v) => s + (v ? 1 : 0), 0));

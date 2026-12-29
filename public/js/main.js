@@ -3,7 +3,7 @@ import { PLAYER_COLORS, SETTING_LIMITS, MAX_PLAYERS, PHASE, PLAY_URL } from './s
 import { h, ICONS } from './ui/icons.js';
 import { TUNG_FACE } from './ui/portraits.js';
 import { kidFace, kidName, shortName } from './ui/faces.js';
-import { goalText, lobbyHint, roundsText, thumbs } from './ui/copy.js';
+import { goalText, lobbyHint, roundsText, walkingThumb } from './ui/copy.js';
 import { Hud, keyList } from './hud.js';
 import { Input } from './input.js';
 import { AudioEngine } from './audio.js';
@@ -37,13 +37,12 @@ const captions = createCaptions($('captions'));
 const wake = new Wake();
 const hud = new Hud(hudRoot, {
   press: name => input.press(name),
-  hold: (pointerId, name) => input.holdWith(pointerId, name),
   finger: e => { buzz('tap', prefs); input.lookWith(e); },
   menu: () => openPause(),
 });
 
 function loadPrefs() {
-  const base = { name: '', color: Math.floor(Math.random() * PLAYER_COLORS.length), sensitivity: 1, volume: 0.7, invert: false, quality: 'auto', lefty: false, buzz: true, narrator: true, music: true, tips: [] };
+  const base = { name: '', color: Math.floor(Math.random() * PLAYER_COLORS.length), sensitivity: 1, volume: 0.7, invert: false, quality: 'auto', lefty: false, buzz: true, narrator: true, music: true, taught: [] };
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
     for (const k of Object.keys(base)) if (typeof saved[k] === typeof base[k] && Array.isArray(saved[k]) === Array.isArray(base[k])) base[k] = saved[k];
@@ -325,7 +324,7 @@ function buildDialogs() {
     canBuzz && touchOnly(choice('Vibration', 'buzz', [[true, 'On'], [false, 'Off']])),
     choice('Graphics', 'quality', [['auto', 'Automatic'], ['high', 'High'], ['low', 'Low']]),
     canFill() ? h('button.plank.small', { type: 'button', id: 'pref-full', onclick: fill }, 'Full screen')
-      : isPhoneApple && !navigator.standalone && self === top && h('p.note', {}, 'For full screen on an iPhone, open the Share menu, choose Add to Home Screen, and start the game from there.'),
+      : isPhoneApple && !navigator.standalone && h('p.note', { id: 'no-full' }, self === top ? 'For full screen on an iPhone, open the Share menu, choose Add to Home Screen, and start the game from there.' : 'Safari on iPhone has no full screen for web games: turn the phone sideways for the biggest picture.'),
   ].filter(Boolean));
   buildFull();
   $('btn-resume').addEventListener('click', () => { $('pause').close(); if (document.body.dataset.screen === 'game') input.lock(); });
@@ -361,9 +360,9 @@ function buildFull() {
 }
 
 function buildHow() {
-  const touch = touchHand(), hand = touch && thumbs(touch), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? TUNG_FACE : kidFace(2) }, h('span', {}, role === 'seeker' ? 'As Tung Tung' : 'As a kid')), h('p', {}, goalText(role, 0, 0).replaceAll('*', '')), keyList(role, touch));
+  const touch = touchHand(), column = role => h('section', {}, h('h3', { svg: role === 'seeker' ? TUNG_FACE : kidFace(2) }, h('span', {}, role === 'seeker' ? 'As Tung Tung' : 'As a kid')), h('p', {}, goalText(role, 0, 0).replaceAll('*', '')), keyList(role, touch));
   $('how-body').replaceChildren(h('div.roles', {}, column('hider'), column('seeker')),
-    h('p.how-foot', {}, touch ? `${hand.move} walks: put it down anywhere on that side, and push all the way to run. ${hand.look} looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. V switches to first person, Tab shows the scores, G fills the screen.'));
+    h('p.how-foot', {}, touch ? `${walkingThumb(prefs.lefty)} walks: put it down anywhere on that side. A little is sneaking, all the way is running. Any other finger looks around, also when it starts on a button.` : 'Move with W A S D, look with the mouse, Space jumps. Nothing has to be held down. V switches to first person, Tab shows the scores, G fills the screen.'));
 }
 
 /** Practice games really pause: for the menu, in the background, and while there is no picture. Online the round goes on without you. */
@@ -418,7 +417,7 @@ async function boot() {
   document.head.append(h('link', { rel: 'stylesheet', href: FONTS }));                 // nothing waits for these
   buildTitle(); buildLobby(); buildDialogs(); applyTouch();
   input.on('touchmode', applyTouch);
-  input.on('stick', s => hud.stick(s));
+  input.on('stick', (s, sneaking) => hud.stick(s, sneaking));
   // leaving pointer lock with Esc is how people ask for the menu
   input.on('unlocked', () => { if (document.body.dataset.screen === 'game' && input.enabled && document.hasFocus() && game?.phase !== PHASE.RESULTS) openPause(); });
   // a finger only counts as a gesture once it is lifted; iOS also stops the sound for phone calls until the next one

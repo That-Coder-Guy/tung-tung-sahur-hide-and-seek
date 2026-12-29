@@ -131,7 +131,7 @@ class RemotePlayer {
       this.ep = me.ep;
     }
     const thrown = (dir, v, up) => Object.assign(this.actor, { vx: -Math.sin(yawOf(dir)) * v, vz: -Math.cos(yawOf(dir)) * v, vy: up, grounded: false });
-    if (me.stunUntil > (this.stunUntil ?? 0) && me.stunKind < 3) thrown(me.stunDir, ...TUMBLES[me.stunKind]);        // knocked down: the client launches itself
+    if (me.stunUntil > (this.stunUntil ?? 0) && me.stunKind < TUMBLES.length) thrown(me.stunDir, ...TUMBLES[me.stunKind]);        // knocked down: the client launches itself
     if (this.S && role === 'seeker' && S.wood.jolt.n !== this.S.wood.jolt.n) { const { v, up } = JOLT[S.wood.jolt.kind]; thrown(S.wood.jolt.dir, v, up); }
     this.stunUntil = me.stunUntil;
     this.queue = this.queue.filter(a => a[0] > me.ack);
@@ -223,7 +223,7 @@ test('slams tear up the map mid-match: launched bots stay on it, a launched remo
   sim.addPlayer('remote', { name: 'Remote', color: 2 });
   sim.settings = { ...sim.settings, bots: 7, rounds: 1, seekerMode: 'bot', hideSec: 15, seekSec: 120 };
   sim.syncBots();
-  const player = new RemotePlayer('remote', sim, { delayMs: 60, loss: 0.2, rand: rng(8) }), ref = new Referee(sim);
+  const player = new RemotePlayer('remote', sim, { delayMs: 60, loss: 0.2, rand: rng(10) }), ref = new Referee(sim);
   sim.startMatch();
   let charged = 0, launched = 0;
   while (sim.phase === 'hiding' || sim.phase === 'seeking') {
@@ -237,10 +237,12 @@ test('slams tear up the map mid-match: launched bots stay on it, a launched remo
     }
     const was = me.stunUntil;
     ref.step();
-    launched += me.stunUntil > was;
+    launched += me.stunUntil > was && me.stunKind === 0;             // not a ceiling on his head
     player.frame(STEP);
   }
   const { ruin } = sim.world, share = sim.pieces.filter(p => ruin.isGone(p.id) || ruin.ver[p.id]).length / sim.pieces.length;
+  // the last blow may still be on its way, and a weak bay may fall after the round: until nothing new has come for 40 steps
+  for (let i = 0, n = 0, all = 0; i < 40; i++) { assert.ok(all++ < 400, 'the house comes to rest'); ref.step(); player.frame(STEP); if (ruin.log.length !== n) { n = ruin.log.length; i = 0; } }
   assert.equal(player.world.ruin.checksum(), ruin.checksum(), 'the same ruin on both sides');
   console.log(`slams: ${JSON.stringify(ref.kinds)}, ${Math.round(share * 100)} % of all pieces hit, remote launched ${launched} times, ${player.corrections} corrections, snapshot <= ${ref.maxBytes} B`);
   assert.ok(ref.kinds.impact >= 5 && ref.kinds.knock > 0 && launched > 0 && share > 0.2);

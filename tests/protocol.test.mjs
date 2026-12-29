@@ -5,7 +5,7 @@ import {
   SNAPSHOT_MAX_BYTES, CLIENT_MAX_BYTES, MAX_EVENTS, MAX_ACTIONS, VERSION,
 } from '../public/js/shared/protocol.js';
 import { rng, DEFAULT_SETTINGS } from '../public/js/shared/constants.js';
-import { MAX_LOG } from '../public/js/shared/fracture.js';
+import { MAX_LOG, BAYS_KEPT } from '../public/js/shared/fracture.js';
 import { ITEM, SEARCH, THINGS } from '../public/js/shared/arms.js';
 import { fakeArms } from './helpers/fake-arms.mjs';
 import { miniLevel } from './helpers/house.mjs';
@@ -101,12 +101,12 @@ test('worst-case snapshot stays within 3000 bytes', () => {
   const players = Array.from({ length: 10 }, (_, i) => makePlayer(i, {
     id: id(i), name: wide, ep: 123, x: 38.88, y: 7.23, z: 37.77, yaw: -3.01, pitch: -1.44, spot: i ? 20 + i : -1, breath: 0.77,
     swingAt: i ? 0 : T - 9999, swingReadyAt: i ? 0 : T + 1300, callReadyAt: i ? 0 : T + 27999, tauntReadyAt: i ? T + 8999 : 0, revealUntil: i ? T + 4499 : 0,
-    noSpotUntil: i ? T + 1499 : 0, score: 12345, roundScore: 1234, seeks: 10, catches: 45, caughtAt: i > 5 ? T - 299999 : 0, ack: 12345, ult: 0.99, slamAt: i ? 0 : T - 1999, stunUntil: i ? T + 1499 : 0, planks: 3, role: i ? 'hider' : 'seeker',
-    job: i ? 2 : 0, jobId: i ? 45 : 0, jobAt: i ? T - 1199 : 0, bag: i ? [[2, 6], [1, 15]] : [[0, 0], [0, 0]], useReadyAt: i ? T + 900 : 0, shotAt: i ? T - 900 : 0, shotItem: i ? 2 : 0, found: true, stunDir: i ? 44 : 0, stunKind: i ? 2 : 0,
+    noSpotUntil: i ? T + 1499 : 0, score: 12345, roundScore: 1234, seeks: 10, catches: 45, caughtAt: i > 5 ? T - 299999 : 0, ack: 12345, ult: 0.99, slamAt: i ? 0 : T - 1999, stunUntil: T + 1199, planks: 3, role: i ? 'hider' : 'seeker',
+    job: i ? 2 : 0, jobId: i ? 45 : 0, jobAt: i ? T - 1199 : 0, bag: i ? [[2, 6], [1, 15]] : [[0, 0], [0, 0]], useReadyAt: i ? T + 900 : 0, shotAt: i ? T - 900 : 0, shotItem: i ? 2 : 0, found: true, stunDir: 44, stunKind: i % 2 ? 4 : 2,
   }));
   const events = Array.from({ length: 16 }, (_, i) => ({ id: 123000 + i * 9, t: T - 1999, type: 'noise', x: 38.88, y: 6.45, z: 37.77, r: 14, kind: 'taunt', by: id(9) }));
   const S = makeSnapshot({
-    t: T, seq: 123456, players, events, eid: 123200, log: Array.from({ length: MAX_LOG }, (_, i) => 2 ** 18 - 1 - i + (i % 60 ? 0 : 36 * 2 ** 18)), boards: new Uint8Array(60).fill(2), slam: { at: T - 1000, x: 38.88, y: 6.45, z: 37.77, by: id(0) }, doors: Array(30).fill(true), seekerId: id(0), leaderId: id(9), settings: { hideSec: 60, seekSec: 420, rounds: 10, bots: 9, seekerMode: 'rotate' },
+    t: T, seq: 123456, players, events, eid: 123200, log: Array.from({ length: MAX_LOG }, (_, i) => 2 ** 18 - 1 - i + (i < BAYS_KEPT ? 0 : i % 60 ? 19 : 36) * 2 ** 18), boards: new Uint8Array(60).fill(2), slam: { at: T - 1000, x: 38.88, y: 6.45, z: 37.77, by: id(0) }, doors: Array(30).fill(true), seekerId: id(0), leaderId: id(9), settings: { hideSec: 60, seekSec: 420, rounds: 10, bots: 9, seekerMode: 'rotate' },
     things: [...Array.from({ length: THINGS.set }, (_, i) => ({ id: 200 + i, item: i < 4 ? ITEM.BAZOOKA : ITEM.BRICKS, mode: i < 4 ? 2 : 1, x: 38.8, y: 6.45, z: 37.7, yaw: 6, pitch: 1, by: id(9), n: 3, at: T - 299999 })),
       ...Array.from({ length: THINGS.lying }, (_, i) => ({ id: 100 + i, item: 3, mode: 0, x: 38.8, y: 6.45, z: 37.7, yaw: 6, pitch: 0, by: id(9), n: 3, at: 0 }))],
     opened: Array(SEARCH.maxBoxes).fill(true), drawn: [3, 2], wood: { kids: 9, hp: 84, falls: 2, foot: true, drag: 3, jolt: { n: 5, kind: 2, dir: 44 }, guardUntil: T + 7000, calmUntil: T + 8000, joltUntil: T + 1300, holdUntil: T + 2500, blindUntil: T + 3000, dragUntil: T + 6500 },

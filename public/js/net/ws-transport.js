@@ -7,11 +7,11 @@ import { netError } from './host.js';
 export const WS = {
   connectMs: 5000,         // give up on one attempt after this long
   silenceMs: 4000,         // snapshots arrive 15 times a second; silence means the connection is dead
-  backoffMs: 400, backoffMaxMs: 6000,
-  firstTryMs: 9000,        // createSession fails if there is no server for this long
+  backoffMs: 400, backoffMaxMs: 6000, busyMs: 1000,      // the last: when the server is there and has asked for a moment (1013)
+  firstTryMs: 20000,       // createSession fails if there is no server for this long: a small one that has just woken up needs its time
   giveUpMs: 120000,        // a running game is declared lost after this long
 };
-const FATAL_CLOSE = 4000;  // the server closes with 4000+ when trying again would be pointless
+const BUSY_CLOSE = 1013, FATAL_CLOSE = 4000;  // the server closes with 4000+ when trying again would be pointless
 
 /** ws(s)://.../ws next to the page, wherever it is served from. */
 export function defaultWsUrl(base = globalThis.document?.baseURI ?? 'http://localhost:3000/') {
@@ -21,12 +21,16 @@ export function defaultWsUrl(base = globalThis.document?.baseURI ?? 'http://loca
   return url.href;
 }
 
+function randomKey() { return [...globalThis.crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''); }
+
 export class WsTransport {
   /** handlers as in RoomTransport, plus identity(id) when the server gives this client a new player. storage may be null. */
   constructor({ url, code, name, color, clock, handlers, WebSocketClass = globalThis.WebSocket, storage = null }) {
     Object.assign(this, { url, code, name, color, clock, handlers, WebSocketClass, storage });
     this.key = `tung-token-${code}`;
     this.token = this.#stored();
+    this.seat = randomKey();      // sent with every attempt: if the answer to an earlier one was too late, this one gets the same player and not a second one
+    this.attempts = 0;
     this.selfId = null;
     this.isHost = false;
     this.ws = null;
@@ -60,7 +64,7 @@ export class WsTransport {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       ws.send(JSON.stringify({
-        t: 'hello', v: VERSION, code: this.code, name: this.name, color: this.color,
+        t: 'hello', v: VERSION, code: this.code, name: this.name, color: this.color, key: this.seat, n: ++this.attempts,
         ...(this.token && { token: this.token, again: this.selfId !== null }),
       }));
     };
@@ -70,7 +74,7 @@ export class WsTransport {
       if (this.ws !== ws) return;
       this.ws = null;
       if (e.code >= FATAL_CLOSE && e.code < 5000) this.#fail(netError(this.lastError?.code ?? 'closed', this.lastError?.message ?? 'The server closed the connection.'));
-      else this.#retry();
+      else this.#retry(e.code === BUSY_CLOSE);
     };
   }
 
@@ -115,14 +119,14 @@ export class WsTransport {
     }
   }
 
-  #retry() {
+  #retry(busy) {
     if (this.closed || this.cancelRetry) return;
     const now = this.clock.now();
     this.lostAt ??= now;
     if (this.settle && now - this.lostAt > WS.firstTryMs) { this.#fail(netError('unreachable', 'The game server did not answer.')); return; }
     if (now - this.lostAt > WS.giveUpMs) { this.#fail(netError('lost', 'The connection to the game server was lost.')); return; }
     if (!this.settle) this.handlers.status('reconnecting');
-    const wait = Math.min(WS.backoffMs * 2 ** this.failures++, WS.backoffMaxMs) * (0.7 + Math.random() * 0.6);
+    const wait = (busy ? WS.busyMs : Math.min(WS.backoffMs * 2 ** this.failures++, WS.backoffMaxMs)) * (0.7 + Math.random() * 0.6);
     this.cancelRetry = this.clock.after(wait, () => { this.cancelRetry = null; this.#open(); });
   }
 

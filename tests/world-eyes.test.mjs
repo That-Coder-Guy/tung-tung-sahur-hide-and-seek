@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import * as THREE from '../public/vendor/three.module.min.js';
 import { buildWorld } from '../public/js/render/world.js';
 import { generateLevel } from '../public/js/shared/level.js';
-import { Ruin, hitCode } from '../public/js/shared/fracture.js';
+import { Ruin, hitCode, slamCode } from '../public/js/shared/fracture.js';
 import { PROPS } from '../public/js/shared/constants.js';
 import { SPOT_SIGNS, SPOT_MODELS, SPOT_MOVERS } from '../public/js/render/props-spots.js';
 import { ICONS } from '../public/js/ui/icons.js';
@@ -43,4 +43,19 @@ test('nothing in the house or the garden has a face', () => {
   const dir = new URL('../public/js/render/', import.meta.url), files = readdirSync(dir).filter(f => /^(props|things)/.test(f)); assert.ok(files.length >= 6);
   for (const f of files) assert.doesNotMatch(readFileSync(new URL(f, dir), 'utf8'), /googly|eyeball|eyelid|moustache|tongue|sneaker|spaghetti|baguette|\bgrin\b/i, f);
   assert.doesNotMatch(readFileSync(new URL('../ui/copy.js', dir), 'utf8'), /has eyes/);
+});
+
+test('no light floats round a hiding place where the floor beside it has fallen', () => {
+  const level = generateLevel(3), w = buildWorld(THREE, level, 'low'); let mesh; w.group.traverse(o => { if (o.name === 'spots') mesh = o; });
+  const { aFoot, aFloor } = mesh.geometry.attributes, sides = i => [...aFloor.array.slice(i * 4, i * 4 + 4)], up = [...Array(aFoot.count).keys()].filter(i => aFoot.getY(i) > 1); assert.ok(up.length > 3);
+  const ruin = new Ruin(level); w.setRuin(ruin, ruin.sync([])); w.update(1 / 60, 0, {}); for (const i of up) assert.deepEqual(sides(i), [1, 1, 1, 1], 'a whole house');
+  let dark = 0, lit = 0; const at = level.spots.find(s => s.storey === 1);
+  w.setRuin(ruin, ruin.slamTo(slamCode(ruin.pieces, at.x, at.z, 0), 9)); for (let i = 0; i < 400; i++) w.update(1 / 30, 0, {});
+  for (const i of up) for (const [n, [ax, az]] of [[1, 0], [-1, 0], [0, 1], [0, -1]].entries()) {       // right beside the middle of this side
+    const p = level.props.find(q => q.spot >= 0 && Math.hypot(q.x - aFoot.getX(i), q.y - aFoot.getY(i), q.z - aFoot.getZ(i)) < 0.01), a = aFoot.getW(i), lx = ax * (PROPS[p.type].w / 2 + 0.06), lz = az * (PROPS[p.type].d / 2 + 0.06);
+    const x = p.x + Math.cos(a) * lx + Math.sin(a) * lz, z = p.z - Math.sin(a) * lx + Math.cos(a) * lz, k = Math.floor(x * 4) + Math.floor(z * 4) * 160 + p.storey * 25600, gone = ruin.floor0[k] && !ruin.floor[k];
+    if (gone) { dark++; assert.equal(sides(i)[n], 0); } else lit += sides(i)[n];
+  }
+  assert.ok(dark > 0 && lit > 0, `${dark} dark, ${lit} lit`);
+  w.setRuin(ruin, ruin.sync([])); w.update(1 / 60, 0, {}); for (const i of up) assert.deepEqual(sides(i), [1, 1, 1, 1], 'the next round'); w.dispose();
 });

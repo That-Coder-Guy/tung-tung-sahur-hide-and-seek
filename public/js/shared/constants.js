@@ -26,7 +26,7 @@ export const WATER_SLOW = 0.55, SWING_SLOW = 0.6, FINAL_SPEEDUP = 1.12;
 export const SWING = { windupMs: 220, activeMs: 120, cooldownMs: 950, whiffExtraMs: 350, range: 1.75, arcDeg: 105, vertical: 2.7, maxRewindMs: 350 };
 export const SPOT = { reach: 1.7, stuffyMs: 40000, coughEveryMs: 9000, rustleMinMs: 8000, rustleMaxMs: 14000, reenterMs: 1500 };
 export const DOOR = { reach: 1.8, toggleCooldownMs: 350 };
-export const CALL = { cooldownMs: 28000, beatMs: 520, beats: 3, radius: 16, answerFromMs: 0, answerWindowMs: 1300, revealMs: 4500, sight: 1 };       // sight = radians to either side: whom he looks at is not asked
+export const CALL = { cooldownMs: 22000, fewMs: 14000, beatMs: 520, beats: 3, radius: 16, answerFromMs: 0, answerWindowMs: 1300, revealMs: 4500, sight: 1 };       // sight = radians to either side: whom he looks at is not asked
 export const TAUNT = { cooldownMs: 9000, points: 15, radius: 14 };
 export const NOISE = { sprintEveryMs: 420, sprintRadius: 11, landRadius: 9, crashRadius: 15, doorRadius: 12 };
 export const FINAL = { lastMs: 30000, pingEveryMs: 10000 };     // "Sahur is near": seeker speeds up, hiders get pinged
@@ -106,6 +106,8 @@ export function rng(seed) {
 // What a blow does to walls and floors is in fracture.js; doors, windows, furniture, hedges and rails break at the first one. The map's outer
 // fence never breaks. DAMAGE: what the client shows of a whole piece.
 export const DAMAGE = { INTACT: 0, CRACKED: 1, BROKEN: 2 };
+// Blows until there is a way through: inner and outer walls, the shed, floors, roofs. A door costs none, boards BOARD.hp: whoever is in a hurry takes the door.
+export const BLOWS = { stud: 12, brick: 17, plank: 8, joist: 12, roof: 12 };
 // Sahur's ground slam: charges by itself while seeking, a little faster with every catch.
 export const SLAM = {
   chargeMs: 75000, catchCharge: 0.1,          // full bar = 1

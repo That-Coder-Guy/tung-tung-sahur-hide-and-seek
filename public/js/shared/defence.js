@@ -3,10 +3,11 @@
 // snapshot. What is kept here may be lost with the host. No weapon ever changes a kid's status: they tumble, that is all.
 import { PHASE, ROLE, SWING, SCORE, WORLD, STOREY_H, angDiff, clamp, rng, storeyAt } from './constants.js';
 import {
-  ITEM, ARMS, WOOD, GUN, TRAP, SEARCH, THINGS, BLAST_TUMBLE, JOLT, THING, JOB, DRAG, DRAG_SPEED, PICKED_UP,
+  ITEM, ARMS, WOOD, CRUSH, GUN, TRAP, SEARCH, THINGS, BLAST_TUMBLE, JOLT, THING, JOB, DRAG, DRAG_SPEED, PICKED_UP,
   getBoxes, canTake, reachesBox, newWood, woodFor, clockCut, emptyBag, isTrap, isDown, dirOf,
 } from './arms.js';
-import { hitCode, slamCode, MAX_LOG, KEPT, REACH_STEP } from './fracture.js';
+import { hitCode, slamCode, PLACES, REACH_STEP } from './fracture.js';
+import { COLLAPSE } from './collapse.js';
 import { floorUnder, lineOfSight } from './physics.js';
 import { breakDistance } from './breakables.js';
 import { rollLoot } from './loot.js';
@@ -16,7 +17,7 @@ const REACH_SLACK = 0.8, SAME_FLOOR = 1.6;
 const SWAP_MS = 250, SWAP_SLACK_MS = 80;                 // between two swaps, and between two things picked up
 const BAT_ARC = 140 * Math.PI / 360;                   // half the angle in front of him in which he bats bullets away
 const ROCKET_REACH = 2.2, ROCKET_TOUCH = 0.6;           // metres: how far the bat gets a rocket; how close it has to pass a kid on its way back
-const PUSH_PELLETS = 3, GLASS_ROOM = 240;
+const PUSH_PELLETS = 3, LIFT = 0.3;                      // metres: what lies there ends up on top of the rubble, not under it
 const SHOT_NOISE_MS = 1500, SPILL_BELOW = 10;
 const RING_EVERY_MS = 2250, FOOT = 0.1;                 // an alarm clock; metres of floor a thing needs under it
 const RECOIL = { v: ARMS[ITEM.SHOTGUN].kick, up: 1.5 };
@@ -242,7 +243,7 @@ export class Defence {
   breakGlass(p, panes) {
     const { sim } = this, { ruin } = sim.world;
     for (const id of panes) {
-      if (sim.isBroken(id) || ruin.log.length >= GLASS_ROOM) continue;
+      if (sim.isBroken(id) || ruin.entries >= PLACES) continue;
       const b = sim.pieces[id];
       sim.wreck(ruin.hit(hitCode(b, b.x, b.y, b.z, p.x, b.y, p.z)));
       sim.emit('break', { piece: id, by: p.id });
@@ -307,6 +308,18 @@ export class Defence {
     return taken;
   }
 
+  /**
+   * A floor has come down on him (how 'under') or with him ('ride'). It costs him wood, and he lies there for a moment, unless he has just been thrown,
+   * held or felled: then nobody takes his feet away again. A kid whose blast has brought that floor down gets the credit; most of the time it is his own work.
+   * @returns whether he lies down
+   */
+  crushed(him, bay, how) {
+    const { sim } = this, calm = sim.t < sim.wood.calmUntil, by = sim.player(sim.collapse.blame.get(bay));
+    if (!this.hurt(by?.role === 'hider' ? by : null, CRUSH[how], { kind: how }) || calm || isDown(sim.wood, sim.t)) return false;
+    this.control(him, COLLAPSE.stunMs);
+    return true;
+  }
+
   /** Soft control: the strongest counts, the same one again only lasts longer. */
   slow(drag, ms) {
     const { wood, t } = this.sim, running = t < wood.dragUntil;
@@ -355,7 +368,7 @@ export class Defence {
     if (wood.falls >= WOOD.falls) wood.guardUntil = t + WOOD.timberMs + WOOD.guardMs;
     else {
       wood.guardUntil = t + WOOD.downMs + WOOD.guardMs;
-      sim.phaseEnd = Math.max(sim.phaseEnd - clockCut(sim.settings.seekSec), Math.min(sim.phaseEnd, t + WOOD.downMs));
+      sim.phaseEnd = Math.max(sim.phaseEnd - clockCut(sim.settings.seekSec, wood.kids), Math.min(sim.phaseEnd, t + WOOD.downMs));
       sim.schedulePings();
     }
     sim.emit('timber', { by: by?.id ?? '', left: WOOD.falls - wood.falls });
@@ -367,7 +380,7 @@ export class Defence {
     const { sim } = this, { wood, t } = sim, seeking = sim.phase === PHASE.SEEKING;
     if (this.seenRuin !== sim.world.ruin.version) {                              // the floor or the table under a thing may be gone
       this.seenRuin = sim.world.ruin.version;
-      for (const d of sim.things) if (d.mode !== THING.FLYING) d.y = floorUnder(sim.world, d.x, d.y, d.z, FOOT);
+      for (const d of sim.things) if (d.mode !== THING.FLYING) d.y = floorUnder(sim.world, d.x, d.y + LIFT, d.z, FOOT);
     }
     for (const p of sim.freeHiders) {
       if (p.job === JOB.SEARCH) this.stepSearch(p);
@@ -433,7 +446,7 @@ export class Defence {
     this.remove(d);
     sim.emit('boom', { by: d.by, how: 1, x: at.x, y: at.y, z: at.z });
     sim.noise('boom', { id: d.by }, at.x, at.z, at.y, arm.noise);
-    this.blast(at, arm.reach);
+    this.blast(at, arm.reach, by);
     if (!him || d.by === him.id) return;
     const chest = chestOf(him), near = Math.hypot(chest.x - at.x, (chest.y - at.y) * 0.7, chest.z - at.z) <= arm.splashR && lineOfSight(sim.world, { x: at.x, y: at.y + 0.1, z: at.z }, chest);
     const [dx, , dz] = dirVec(d.yaw, 0);
@@ -441,14 +454,15 @@ export class Defence {
     else if (near) this.hurt(by, arm.splash, { kind: ITEM.BAZOOKA, dir: dirOf(him.x - at.x, him.z - at.z) });
   }
 
-  /** What a blast does to the house and to kids who stand too close. */
-  blast(at, reach) {
+  /** What a blast does to the house and to kids who stand too close. by = player or null: a floor that gives way because of it is his. */
+  blast(at, reach, by = null) {
     const { sim } = this, { t } = sim, storey = storeyAt(at.y), metres = reach * REACH_STEP, { ruin } = sim.world;
     this.quietUntil = t + TRAP.blastRestMs;
     const throwOff = q => this.blowOver(q, at);
     for (const p of sim.freeHiders) if (p.spot < 0 && Math.abs(p.y - at.y) < SAME_FLOOR && Math.hypot(p.x - at.x, p.z - at.z) <= BLAST_TUMBLE.r) throwOff(p);
     if (at.x < 0 || at.z < 0 || at.x > WORLD || at.z > WORLD || at.y > sim.level.storeys * STOREY_H) return;      // beyond the fence or over the roof there is nothing to break
-    const before = ruin.version, c = ruin.slamTo(slamCode(sim.pieces, at.x, at.z, storey), metres, MAX_LOG - KEPT);
+    const before = ruin.version, c = ruin.slamTo(slamCode(sim.pieces, at.x, at.z, storey), metres, PLACES);
+    if (ruin.version !== before) sim.collapse.cause = by?.id ?? '';                // what gives way now is his doing
     if (ruin.version !== before) for (const o of sim.openings) if (sim.world.boards[o.index] && o.storey === storey && breakDistance(o, at.x, at.z) <= metres) sim.setBoards(o.index, 0);
     sim.wreck(c, throwOff);
   }
@@ -482,7 +496,7 @@ export class Defence {
       sim.emit('boom', { by: d.by, how: 0, x: d.x, y: d.y, z: d.z });
       sim.noise('boom', { id: d.by }, d.x, d.z, d.y, arm.noise);
       this.hurt(by, arm.dmg, { kind: d.item, dir: dirOf(him.x - d.x, him.z - d.z) });
-      this.blast(d, arm.reach);
+      this.blast(d, arm.reach, by);
       return;
     }
     sim.emit('snap', { thing: d.id, how: d.item === ITEM.BRICKS ? 1 : 0, x: d.x, y: d.y, z: d.z });

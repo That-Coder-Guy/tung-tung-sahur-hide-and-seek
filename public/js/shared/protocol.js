@@ -15,7 +15,7 @@ const ROLES = ['none', 'hider', 'seeker'];
 const STATUS = ['alive', 'caught', 'spectating'];
 const WINNERS = ['seeker', 'hiders'];
 const REASONS = ['all_caught', 'time', 'seeker_left', 'no_hiders', 'timber'];
-const NOISES = ['step', 'land', 'cough', 'taunt', 'decoy', 'rustle', 'ping', 'hammer', 'crash', 'loot', 'shot', 'boom', 'snap', 'yell'];
+export const NOISES = ['step', 'land', 'cough', 'taunt', 'decoy', 'rustle', 'ping', 'hammer', 'crash', 'loot', 'shot', 'boom', 'snap', 'yell'];
 
 // ---- sanitising -------------------------------------------------------------------------
 
@@ -133,7 +133,7 @@ function packable(events) {
 }
 
 // ---- snapshot ---------------------------------------------------------------------------
-export const VERSION = 3;                     // part of the room name and of /api/info: other versions never meet
+export const VERSION = 7;                     // part of the room name and of /api/info: other versions never meet
 const G = Object.entries(SETTING_LIMITS);
 
 /** { v, i: [id, name, ...], n: [names in `left` events], b: everything else }. The order of the fields below IS the format. */
@@ -156,7 +156,7 @@ export function encodeSnapshot(S) {
     w.put(p.job, 2); if (p.job) { w.put(p.jobId, 7); w.maybe(age(p.jobAt, t)); }
     for (const [item, n] of p.bag) { w.put(item, 4); if (item) w.put(n, 4); }
     w.maybe(until(p.useReadyAt, t)); const shot = p.shotAt > 0 && t - p.shotAt < SHOT_MEMORY; w.maybe(shot ? age(p.shotAt, t) : 0); if (shot) w.put(p.shotItem, 3);
-    w.put(p.found ? 1 : 0, 1); const stun = until(p.stunUntil, t); w.maybe(stun); if (stun) { w.put(p.stunDir, 6); w.put(p.stunKind, 2); }
+    w.put(p.found ? 1 : 0, 1); const stun = until(p.stunUntil, t); w.maybe(stun); if (stun) { w.put(p.stunDir, 6); w.put(p.stunKind, 3); }
     w.put(Math.floor(p.ult * 100 + 1e-6), 7);                                   // rounds down: 1 means ready
     for (const at of [t - p.swingAt < SWING_MEMORY ? p.swingAt : 0, p.caughtAt, p.slamAt]) w.maybe(age(at, t));
     for (const at of [p.swingReadyAt, p.callReadyAt, p.tauntReadyAt, p.revealUntil, p.noSpotUntil]) w.maybe(until(at, t));
@@ -206,7 +206,7 @@ export function decodeSnapshot(o) {
       p.job = r.below(3, 2); p.jobId = p.job ? r.get(7) : 0; p.jobAt = p.job ? past(MAX_AGE) || fail() : 0;
       p.bag = [0, 1].map(() => { const item = r.below(ITEM.JUNK, 4); return [item, item ? int(r.get(4), 1, ARMS[item].max) : 0]; });
       p.useReadyAt = ahead(); p.shotAt = past(SHOT_MEMORY); p.shotItem = p.shotAt ? int(r.get(3), ITEM.GLOCK, ITEM.BAZOOKA) : 0;
-      p.found = r.get(1) === 1; p.stunUntil = ahead(); p.stunDir = p.stunUntil ? r.get(6) : 0; p.stunKind = p.stunUntil ? r.get(2) : 0;
+      p.found = r.get(1) === 1; p.stunUntil = ahead(); p.stunDir = p.stunUntil ? r.get(6) : 0; p.stunKind = p.stunUntil ? r.below(5, 3) : 0;
       p.ult = r.below(101, 7) / 100;
       for (const key of ['swingAt', 'caughtAt', 'slamAt']) p[key] = past(key === 'swingAt' ? SWING_MEMORY - 1 : MAX_AGE);
       for (const key of ['swingReadyAt', 'callReadyAt', 'tauntReadyAt', 'revealUntil', 'noSpotUntil']) p[key] = ahead();

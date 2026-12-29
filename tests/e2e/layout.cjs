@@ -6,17 +6,17 @@ const path = require('node:path');
 const { ROOT, sleep, until, openBrowser, openClient, inGame, see, photo } = require('./harness.cjs');
 
 const PORT = Number(process.env.PORT ?? 3924);
-const SIZES = { phone: [[320, 568], [360, 640], [390, 844], [640, 360], [844, 390], [768, 1024]], desk: [[1280, 720]] };
+const SIZES = { phone: [[320, 568], [360, 640], [390, 844], [640, 360], [800, 450], [844, 390], [768, 1024]], desk: [[1280, 720], [800, 450], [640, 360]] };
 const LONG = 'WWWWWWWWWWWWWWWW', problems = [];
 
-/** Every text and control that lies under the corner button, or [] if that is hidden. Runs in the page. */
+/** Every text and control that lies under the corner button, or [] if that is hidden. Signs that follow the world pass below it. Runs in the page. */
 function underCorner(atEnd) {
   const corner = document.getElementById('btn-full'), r = corner.getBoundingClientRect(), found = new Set();
   if (!r.width) return [];
   const hits = q => q.width > 0 && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top;
   const panel = ['fixed', 'sticky'].includes(getComputedStyle(corner.parentElement).position) ? corner.parentElement : document.body;       // what scrolls below a panel is covered by that
-  const seen = el => panel.contains(el) && !corner.contains(el) && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.closest('#loading, #full-note');
-  for (const el of document.querySelectorAll('button, input, label, svg, .mat')) if (seen(el) && hits(el.getBoundingClientRect())) found.add(el.id || el.className.baseVal || el.className || el.parentElement.className || el.tagName);
+  const seen = el => panel.contains(el) && !corner.contains(el) && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.closest('#loading, #full-note, .pointer, .markers');
+  for (const el of document.querySelectorAll('button, input, label, svg, .mat')) if (seen(el) && hits(el.getBoundingClientRect())) found.add(el.id || el.getAttribute('class') || `${el.tagName} in ${el.parentElement.closest('[class], [id]')?.outerHTML.slice(0, 90)}`);
   const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
   while (texts.nextNode()) {
     const { currentNode: node } = texts;
@@ -26,6 +26,34 @@ function underCorner(atEnd) {
   }
   if (!atEnd && (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight)) found.add('(outside the screen)');
   return [...found];
+}
+
+/** Everything that can be tapped is big enough and lies on nothing else. wanted = how many buttons there are. Runs in the page. */
+function buttons(wanted) {
+  const all = [...document.querySelectorAll('.ability:not(.used) .disc')].filter(el => el.checkVisibility({ visibilityProperty: true })).map(el => ({ id: el.parentElement.className, el: el.parentElement, r: el.getBoundingClientRect() })), bad = [];
+  const gap = (p, q) => Math.hypot(p.x + p.width / 2 - q.x - q.width / 2, p.y + p.height / 2 - q.y - q.height / 2) - (p.width + q.width) / 2;
+  all.forEach(({ id, el, r }, i) => {
+    if (r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) bad.push(`${id} is outside`);
+    if (!el.disabled && r.width < 44) bad.push(`${id} is too small`);
+    for (const q of all.slice(i + 1)) if (gap(r, q.r) < 0) bad.push(`${id} lies on ${q.id}`);
+    for (const other of document.querySelectorAll('.hint, .round-btn, .log, .kids, .stamina')) { const b = other.getBoundingClientRect(); if (b.width && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top) bad.push(`${id} lies on ${other.className}`); }
+  });
+  for (const q of document.querySelectorAll('.sign > i')) { const s = q.getBoundingClientRect(); for (const { id, r } of all) if (gap(s, r) < 0) bad.push(`a sign lies on ${id}`); if (s.left < -8 || s.right > innerWidth + 8) bad.push('a sign is outside'); }
+  if (all.length !== wanted) bad.push(`${all.length} buttons`);
+  return bad;
+}
+
+/** The ring over a job, wherever the furniture is on the screen, with a banner, a card and the buttons: it lies on none of them. Runs in the page, in one go, before the next frame hides it. */
+function ringClear(text) {
+  const { hud } = window.__tung, bad = [], hit = (r, q) => q.width && q.left < r.right - 1 && q.right > r.left + 1 && q.top < r.bottom - 1 && q.bottom > r.top + 1;
+  for (const [title, line] of [['', ''], ['The *door* is quicker', '12 blows for this wall']]) for (const [fx, fy] of [[0.5, 0.5], [0.5, 0.1], [0.95, 0.8], [0.05, 0.6], [0.7, 0.6]]) {
+    hud.banner(title, line, { ms: 1e5, rank: 3 }); hud.updateRing(null); hud.blocks = null;
+    hud.updateRing({ x: innerWidth * fx, y: innerHeight * fy, k: 0.5, icon: 'bat', text });
+    const parts = [...document.querySelectorAll('.work .disc, .work span')].map(el => el.getBoundingClientRect());
+    for (const el of document.querySelectorAll('.banner > div, .find > div, .ability:not(.used) .disc, .hud-top > *, .hint')) if (el.checkVisibility({ visibilityProperty: true }) && parts.some(r => hit(r, el.getBoundingClientRect()))) bad.push(`the ring for (${fx}, ${fy})${title && ' under a banner'} lies on ${el.className || el.parentElement.className}`);
+    if (parts.some(r => r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight)) bad.push('the ring is outside');
+  }
+  hud.bannerRank = 0; hud.banner(''); hud.updateRing(null); return bad;
 }
 
 async function layout(kind) {
@@ -85,12 +113,16 @@ async function layout(kind) {
     sim.settings.seekSec = 400;
     for (const deed of ['startSwing', 'startCall', 'startSlam', 'enterSpot']) sim[deed] = () => {};       // nobody gets caught in the meantime
     await step('seeking');
+    if (me.role !== 'seeker') { swap(); await see(page, v => v.me.role === 'seeker', 3000, 'to be Tung Tung'); await sleep(600); }
     await check('Tung Tung', () => {
-      window.__tung.hud.banner('Go and *bonk* them', 'Left thumb walks, right thumb looks.', { ms: 1e5 });
+      window.__tung.hud.banner('Go and *bonk* them', 'Left thumb walks. Tap what you want to smack.', { ms: 1e5 });
       const div = document.querySelector('.banner > div'), range = document.createRange(), lines = [...div.childNodes].map(n => (n.nodeName === 'SMALL' ? n.firstChild : n)).flatMap(text => { range.selectNode(text); return [...range.getClientRects()]; });
       return [...document.querySelectorAll('.feed li')].some(li => { const r = li.getBoundingClientRect(); return lines.some(l => r.left < l.right && r.right > l.left && r.top < l.bottom && r.bottom > l.top); }) ? ['the messages lie on the banner'] : [];
     });
     await page.evaluate(() => window.__tung.hud.banner(''));
+    me.ult = 1; await page.waitForFunction(() => document.querySelector('.hint') && document.querySelectorAll('.ability').length > 1);        // the slam is ready, and something is being said
+    await check('Tung Tung may slam', buttons, touch ? 3 : 2);
+    await check('ring of Tung Tung', ringClear, '12 to go');
     swap();
     sim.act(sim.seeker, [0, 'none']);
     await see(page, v => v.me.role === 'hider', 3000, 'the other role');
@@ -101,19 +133,10 @@ async function layout(kind) {
     Object.assign(me, { bag: [[1, 12], [5, 2]], useReadyAt: 0 });
     for (const lefty of touch ? [false, true] : [false]) {
       await page.evaluate(on => { document.body.classList.toggle('lefty', on); const { game } = window.__tung; game.hud.hideCard(); }, lefty);
-      await page.waitForFunction(() => document.querySelectorAll('.ability:not(.used)').length > 3);
-      await check(lefty ? 'armed left' : 'armed right', phone => {
-        const all = [...document.querySelectorAll('.ability:not(.used) .disc')].filter(el => el.checkVisibility({ visibilityProperty: true })).map(el => ({ id: el.parentElement.className, r: el.getBoundingClientRect() })), bad = [];
-        const gap = (p, q) => Math.hypot(p.x + p.width / 2 - q.x - q.width / 2, p.y + p.height / 2 - q.y - q.height / 2) - (p.width + q.width) / 2;
-        all.forEach(({ id, r }, i) => {
-          if (r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) bad.push(`${id} is outside`);
-          if (phone && r.width < 44) bad.push(`${id} is too small`);
-          for (const q of all.slice(i + 1)) if (gap(r, q.r) < 0) bad.push(`${id} lies on ${q.id}`);
-          for (const el of document.querySelectorAll('.hint, .round-btn, .log, .kids')) { const b = el.getBoundingClientRect(); if (b.width && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top) bad.push(`${id} lies on ${el.className}`); }
-        });
-        if (all.length < 5) bad.push(`only ${all.length} buttons`);
-        return bad;
-      }, touch);
+      await page.evaluate(on => { window.__tung.input.settings.lefty = on; }, lefty);
+      await page.waitForFunction(n => document.querySelectorAll('.ability:not(.used)').length === n, touch ? 2 : 5);
+      await check(lefty ? 'armed left' : 'armed right', buttons, touch ? 2 : 5);
+      await check(lefty ? 'ring left' : 'ring right', ringClear, 'Tap again: hide');
     }
     await page.evaluate(() => document.body.classList.remove('lefty'));
     // the name of the floor, while it is shown, lies on nothing else
@@ -125,10 +148,22 @@ async function layout(kind) {
       const mine = [...chip.children].map(el => el.getBoundingClientRect()), hit = q => boxes(q).some(r => mine.some(m => m.left < r.right && m.right > r.left && m.top < r.bottom && m.bottom > r.top));
       return ['.log', '.phase-label', '.kids > *', '.callout:not([hidden])', '.round-btn', '.feed li'].filter(hit).map(q => `the floor lies on ${q}`);
     });
+    // knocked down: the words lie on none of the buttons
+    me.stunUntil = sim.t + 1e6; await page.waitForFunction(() => document.querySelector('.callout.down:not([hidden])'));
+    await check('knocked down', () => {
+      const r = document.querySelector('.callout').getBoundingClientRect(), hit = el => { const q = el.getBoundingClientRect(); return q.width && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top; };
+      return [...document.querySelectorAll('.ability .disc, .ability kbd, .ability > em, .banner > div, .meter')].filter(el => el.checkVisibility() && hit(el)).map(el => `"Knocked down" lies on ${el.parentElement.className}`);
+    });
+    me.stunUntil = 0; await page.waitForFunction(() => document.querySelector('.callout').hidden);
     const spot = sim.level.spots.find(s => s.type === 'wardrobe') ?? sim.level.spots[0];
     Object.assign(me, { spot: spot.id }); sim.place(me, spot.x, spot.y, spot.z);
     await see(page, v => v.me.spot >= 0, 3000, 'to hide');
-    await check('hidden');
+    // right after finding something: the card lies neither on the sign that gets out nor on the air
+    await check('hidden', () => {
+      window.__tung.hud.find({ icon: '', title: 'Toy bricks', line: 'Stand well behind it when it goes off. Please.' });
+      const r = document.querySelector('.find > div').getBoundingClientRect(), hit = el => { const q = el.getBoundingClientRect(); return q.width && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top; };
+      return [...document.querySelectorAll('.sign > i, .meter, .kids, .round-btn')].filter(el => el.checkVisibility() && hit(el)).map(el => `what was found lies on ${el.parentElement.className}`);
+    });
     me.spot = -1;
     const friend = sim.players.find(p => p.role === 'hider' && p.bot);
     for (const p of sim.players) p.spot = -1;                     // two in one place is a snapshot nobody accepts

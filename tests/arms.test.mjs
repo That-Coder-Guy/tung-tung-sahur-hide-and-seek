@@ -88,7 +88,7 @@ test('thingNear, goals, wood, directions', () => {
   assert.equal(thingNear(S, { x: x + 20, y, z }), null);
   assert.equal(thingNear({ things: S.things.filter(d => d.mode) }, S.things[9], 0.2), null, 'set things stay where they are');
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map(goalFor), [1, 2, 3, 3, 3, 4, 4, 5, 5]);
-  assert.deepEqual([1, 2, 3, 4, 5, 9].map(woodFor), [44, 44, 44, 44, 52, 84]);
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map(woodFor), [56, 56, 56, 56, 60, 72, 84, 96, 108]);
   assert.ok(woodFor(1) > ARMS[ITEM.CLAYMORE].dmg, 'no single claymore fells him');
   for (let a = -3; a < 3; a += 0.37) assert.ok(Math.abs(angDiff(yawOf(dirOf(-Math.sin(a), -Math.cos(a))), a)) < 0.06);
   for (const [key, i] of Object.entries(ITEM)) if (i && i < 9) assert.equal(ARMS[i].id, key.toLowerCase());

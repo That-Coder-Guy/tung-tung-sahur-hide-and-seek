@@ -97,7 +97,7 @@ function installPilot() {
   const pilot = window.pilot = { mode: 'idle', goal: null, walked: 0, hosting: '' };
   const near = p => Math.hypot(p.x - last.x, p.z - last.z) + 3 * Math.abs(p.y - last.y);          // another floor is far away
   let tappedAt = -1e9;
-  const tapE = () => { const { input } = window.__tung, now = performance.now(); if (now < tappedAt + 500) return; tappedAt = now; input.hold('interact', true); input.press('interact'); setTimeout(() => input.hold('interact', false), 90); };
+  const pressE = () => { const now = performance.now(); if (now < tappedAt + 500) return; tappedAt = now; window.__tung.input.press('interact'); };
   let nav, planks, path = null, plannedAt = 0, last = null, still = 0;
   setInterval(async () => {
     const { input, game: g, session } = window.__tung ?? {};
@@ -127,7 +127,7 @@ function installPilot() {
       plannedAt = now;
     }
     if (me.role === 'seeker' && planks.boardsAhead(g.world, a, input.yaw) >= 0) input.press('primary');
-    if (g.target?.tap?.kind === 'door' && !g.world.doors[g.target.tap.id]) tapE();
+    if (g.tap.things[0]?.kind === 'door' && !g.world.doors[g.tap.things[0].id]) pressE();
     while (path?.length && Math.hypot(path[0].x - a.x, path[0].z - a.z) < 0.35 && Math.abs(path[0].y - a.y) < 1) path.shift();
     if (!path?.length) { input.setMove(0, 0); return; }
     input.yaw = Math.atan2(-(path[0].x - a.x), -(path[0].z - a.z));
@@ -228,7 +228,6 @@ const inGame = (page, screens = /lobby|game/, ms = 20000) => until(async () => {
 const see = (page, test, ms, what) => until(async () => { const v = await look(page); return v.phase && test(v) && v; }, ms, `${page.name}: ${what}`);
 const act = (page, ...action) => page.game.evaluate(a => window.__tung.session.action(...a), action);
 const press = (page, name) => page.game.evaluate(n => window.__tung.input.press(n), name);
-const hold = (page, name, on) => page.game.evaluate(([n, o]) => window.__tung.input.hold(n, o), [name, on]);
 const fly = (page, mode, goal = null) => page.game.evaluate(([m, g]) => Object.assign(window.pilot, { mode: m, goal: g }), [mode, goal]);
 
 /** A real picture of the page, taken after a few drawn frames. */
@@ -253,4 +252,4 @@ async function openCrowd(context, url, code, names, room) {
   return page;
 }
 
-module.exports = { ROOT, sleep, until, serveArtifact, spawnGameServer, openBrowser, openClient, openCrowd, look, inGame, see, act, press, hold, fly, photo };
+module.exports = { ROOT, sleep, until, serveArtifact, spawnGameServer, openBrowser, openClient, openCrowd, look, inGame, see, act, press, fly, photo };

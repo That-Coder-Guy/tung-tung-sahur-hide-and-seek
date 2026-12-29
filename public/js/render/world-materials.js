@@ -4,6 +4,7 @@ import { LAYER, LAYER_SIZE, createSurfaceTexture, createGlowTexture, createRippl
 import { applyLightGrid, MOON_DIR, NIGHT } from './lighting.js';
 import { applyTags } from './world-tags.js';
 import { leanMaterial, leanHead, TONE } from './lean.js';
+import { applySag, SAG_GLSL } from './sag.js';
 
 const PATH_SCALE = (LAYER_SIZE[LAYER.GRASS] / LAYER_SIZE[LAYER.PATH]).toFixed(1);
 const WIND = `
@@ -56,26 +57,31 @@ function surface(texture, time, tags, grid, variant = '', tagged = true) {
  * surface and leafy are for meshes, their moving twins for instanced meshes with a colour each: a material that is used
  * for both makes three.js look its shader up again every time the kind changes.
  */
-export function createMaterials(quality, grid, time, tags) {
-  const low = quality === 'low', texture = createSurfaceTexture(low ? 128 : 256, low ? 2 : 4), glowMap = createGlowTexture();
-  const mats = low ? leanSet(texture, time, tags, grid) : {
-    surface: surface(texture, time, tags, grid), moving: surface(texture, time, tags, grid, '', false),
-    leafy: surface(texture, time, tags, grid, 'LEAFY'), leaves: surface(texture, time, tags, grid, 'LEAFY', false),
+export function createMaterials(quality, grid, time, tags, sag = null) {
+  const low = quality === 'low', texture = createSurfaceTexture(low ? 128 : 256, low ? 2 : 4), glowMap = createGlowTexture(), bend = (m, lit) => applySag(m, sag, lit);
+  const mats = low ? leanSet(texture, time, tags, grid, sag) : {
+    surface: bend(surface(texture, time, tags, grid)), moving: bend(surface(texture, time, tags, grid, '', false)),
+    leafy: bend(surface(texture, time, tags, grid, 'LEAFY')), leaves: bend(surface(texture, time, tags, grid, 'LEAFY', false)),
     ground: surface(texture, time, tags, grid, 'GROUND'), grass: surface(texture, time, tags, grid, 'GRASS', false),
-    roof: surface(texture, time, tags, null),
-    glow: applyTags(new THREE.MeshBasicMaterial({ vertexColors: true }), tags),
-    depth: applyTags(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), tags),      // shadow pass of the static meshes
-    glass: applyTags(new THREE.MeshPhongMaterial({ color: '#7fa6d8', vertexColors: true, specular: '#dfe9ff', shininess: 90, transparent: true, opacity: 0.3, depthWrite: false }), tags),
+    roof: bend(surface(texture, time, tags, null)),
+    glow: bend(applyTags(new THREE.MeshBasicMaterial({ vertexColors: true }), tags), false),
+    depth: bend(applyTags(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), tags), false),      // shadow pass of the static meshes
+    glass: bend(applyTags(new THREE.MeshPhongMaterial({ color: '#7fa6d8', vertexColors: true, specular: '#dfe9ff', shininess: 90, transparent: true, opacity: 0.3, depthWrite: false }), tags), false),
   };
+  mats.cracks = Object.assign(low ? leanCracks(texture, time, tags, grid, sag) : bend(surface(texture, time, tags, grid)), CRACKS);
   const ripples = low ? createRippleTexture() : null;
-  Object.assign(mats, { water: low ? leanWater(time, grid, ripples) : water(time, grid), halo: halo(time, glowMap, tags, low) });
+  Object.assign(mats, { water: low ? leanWater(time, grid, ripples) : water(time, grid), halo: halo(time, glowMap, tags, low, sag) });
   return { ...mats, dispose() { for (const m of Object.values(mats)) m.dispose(); texture.dispose(); glowMap.dispose(); ripples?.dispose(); } };
 }
 
+/** Cracks lie a few millimetres before a ceiling that is not flat any more: they win over it by the depth buffer. */
+const CRACKS = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -600 };
+const leanCracks = (texture, time, tags, grid, sag) => leanMaterial(new THREE.MeshBasicMaterial({ vertexColors: true }), grid, { SURF: '', ...(sag && { SAG: '' }) }, { uSurf: { value: texture }, uTime: time, ...tags.uniforms, ...sag?.uniforms });
+
 /** The same set for phones, see lean.js. */
-function leanSet(texture, time, tags, grid) {
-  const uniforms = { uSurf: { value: texture }, uTime: time, ...tags.uniforms };
-  const make = (defines, opt) => leanMaterial(new THREE.MeshBasicMaterial({ vertexColors: true, ...opt }), 'OPEN' in defines || 'PLAIN' in defines ? null : grid, { SURF: '', ...defines }, uniforms);
+function leanSet(texture, time, tags, grid, sag) {
+  const uniforms = { uSurf: { value: texture }, uTime: time, ...tags.uniforms, ...sag?.uniforms }, bends = d => sag && !('GRASS' in d || 'GROUND' in d) && { SAG: '' };
+  const make = (own, opt, defines = { ...own, ...bends(own) }) => leanMaterial(new THREE.MeshBasicMaterial({ vertexColors: true, ...opt }), 'OPEN' in defines || 'PLAIN' in defines ? null : grid, { SURF: '', ...defines }, uniforms);
   const thin = { side: THREE.DoubleSide };
   return {
     surface: make({}), moving: make({}), leafy: make({}, thin), leaves: make({}, thin), ground: make({ GROUND: '', PATH: `${LAYER.PATH}.0`, PATH_SCALE }), grass: make({ GRASS: '' }, thin),
@@ -141,15 +147,16 @@ void main() {
  * Camera-facing glows; aWander = (roaming radius of a firefly or 0, damage tag). They must not hide what stands behind a lamp:
  * they are screened onto the picture, so several of them never add up to white, and close to the camera they shrink and dim.
  */
-function halo(time, map, tags, low) {
+function halo(time, map, tags, low, sag) {
   return new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-    uniforms: { uTime: time, uMap: { value: map }, ...tags.uniforms },
-    vertexShader: `attribute vec4 aAt; attribute vec3 aColor; attribute vec2 aWander; uniform sampler2D uDamage; uniform float uTime; varying vec2 vUv; varying vec3 vC;
+    uniforms: { uTime: time, uMap: { value: map }, ...tags.uniforms, ...sag?.uniforms },
+    vertexShader: `${sag ? SAG_GLSL : ''}attribute vec4 aAt; attribute vec3 aColor; attribute vec2 aWander; uniform sampler2D uDamage; uniform float uTime; varying vec2 vUv; varying vec3 vC;
 void main() {
   float s = aAt.x * 7.1 + aAt.z * 3.3, t = uTime * 0.4 + s;
   vec3 p = aAt.xyz + aWander.x * vec3(sin(t) + 0.5 * sin(t * 2.3), 0.35 * sin(t * 1.7), cos(t * 0.8) + 0.5 * sin(t * 1.9));
   float k = aWander.x > 0.0 ? pow(max(0.0, sin(uTime * 1.3 + s * 5.0)), 2.0) : 0.93 + 0.07 * sin(uTime * 7.0 + s) * sin(uTime * 4.3 + s * 2.0);
+  ${sag ? 'vec4 by = sagAt(p); p += by.xyz; k *= by.w;' : ''}
   vec4 mv = viewMatrix * vec4(p, 1.0); float near = clamp(-mv.z / (aAt.w * 2.5), 0.4, 1.0);
   vC = aColor * (k * sqrt(near)); vUv = position.xy + 0.5;
   mv.xy += position.xy * aAt.w * near; mv.z += min(0.3, aAt.w * 0.5);

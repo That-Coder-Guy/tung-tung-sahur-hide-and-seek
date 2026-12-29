@@ -72,7 +72,7 @@ export function buildFloors(g, level, survey, tags) {
   g.space = -1; g.paint(WALL_CORE.slab, LAYER.CONCRETE);            // bare screed under the walls, seen once they are smashed
   const spaces = new Map();                      // greedy compares keys, so lists of spaces get a number
   const listId = l => { const k = l.join(); let v = spaces.get(k); if (!v) spaces.set(k, v = { id: spaces.size, l }); return v.id; }, lists = () => [...spaces.values()];
-  greedy(i => (struct[i] === S.WALL ? listId(survey.beside(i)) : null), (x0, z0, x1, z1, k) => { g.tag = 0; g.space = lists()[k].l; slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, 0.005); });
+  greedy(i => (struct[i] === S.WALL ? listId(survey.beside(i)) * 8192 + (storey ? tags.tag(tags.run(i)) : 0) : null), (x0, z0, x1, z1, k) => { g.tag = k % 8192; g.space = lists()[Math.floor(k / 8192)].l; slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, 0.005); });
   greedy(i => {
     if (!on[i] || struct[i] === S.WALL || floor[i] === FLOOR.GRASS || floor[i] === FLOOR.PATH || !storey && survey.outdoor(i) && floor[i] !== FLOOR.PATIO && floor[i] !== FLOOR.DECK) return null;
     return (floor[i] * 1000 + roomAt(i) + 1) * 8192 + tag(i);
@@ -118,7 +118,7 @@ export function buildWalls(g, level, survey, tags) {
   }
   // tops of sills, undersides of lintels, and the beam over every wall that shows when the wall is gone
   const lists = [], known = new Map(), listId = l => { const k = l.join(); if (!known.has(k)) { known.set(k, lists.length); lists.push(l); } return known.get(k); };
-  const flat = (test, y, down, tagged) => greedy(i => (test(struct[i]) ? listId(survey.beside(i)) * 8192 + (tagged ? tags.tag(tags.at[i]) : 0) : null), (x0, z0, x1, z1, key) => { g.tag = key % 8192; g.space = lists[Math.floor(key / 8192)]; slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, y, down); });
+  const flat = (test, y, down, tagged) => greedy(i => (test(struct[i]) ? listId(survey.beside(i)) * 8192 + tags.tag(tagged ? tags.at[i] : tags.run(i, 1)) : null), (x0, z0, x1, z1, key) => { g.tag = key % 8192; g.space = lists[Math.floor(key / 8192)]; slab(g, x0 * CELL, z0 * CELL, x1 * CELL, z1 * CELL, y, down); });
   g.paint(TRIM); flat(s => s === S.WINDOW, SILL_H, false, true); flat(s => s === S.WINDOW, WINDOW_TOP, true, true); flat(s => s === S.DOOR, DOOR_H, true, true);
   g.paint(ATTIC, LAYER.GRAIN); flat(isWallish, WALL_H, true, false);
   g.space = -1; cornerBoards(g, level, survey, tags);

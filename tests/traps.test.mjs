@@ -55,8 +55,8 @@ test('rocket: one that leaves the map or goes off high over the roof breaks noth
     g.put('tung', 38, 38).put('kid1', x, z).give('kid1', BAZOOKA).use('kid1', { yaw, pitch }).step(1700);
     assert.deepEqual([g.events('boom').length, ruin.log.length, g.sim.opened.some(Boolean)], [1, 0, false], `${x} ${z}`);
   }
-  const pieces = getBreakables(getMini(1)), at = decodeImpact(pieces, slamCode(pieces, -14, -3, 1));
-  assert.deepEqual([at.storey, at.x < 300, at.z < 300], [1, true, true]);
+  const pieces = getBreakables(getMini(1)), at = decodeImpact(pieces, slamCode(pieces, -14, -3, getMini(1).storeys));
+  assert.deepEqual([at.slam, at.storey, at.x < 300, at.z < 300], [true, getMini(1).storeys - 1, true, true], 'never the number of a bay');
 });
 
 test('rocket: a bat in time sends it home, the shooter tumbles, and nothing ever happens to his health', () => {
@@ -352,7 +352,7 @@ test('a fall: points for all, the clock runs shorter, he lies, gets up whole and
   const g = new Game(4).hunt().duel(5).give('kid1', GLOCK, 15); g.wood.hp = 3;
   const end = g.sim.phaseEnd, { score } = g.p(), other = g.p('kid2').score, t0 = g.t, { ep } = g.him;
   g.use();
-  assert.deepEqual([g.wood.falls, g.sim.phaseEnd, g.p().score - score, g.p('kid2').score - other], [1, end - clockCut(210), 3 + SCORE.fall, SCORE.fallShare]);
+  assert.deepEqual([g.wood.falls, g.sim.phaseEnd, g.p().score - score, g.p('kid2').score - other], [1, end - clockCut(210, g.wood.kids), 3 + SCORE.fall, SCORE.fallShare]);
   assert.deepEqual(g.events('timber').map(e => [e.by, e.left]), [['kid1', 2]]);
   assert.ok(isDown(g.wood, g.t) && moveMods(g.sim, g.him).frozen && g.him.ep > ep);
   g.act('tung', 'swing', Math.PI, 0, g.t); assert.equal(g.him.swingAt, 0);
@@ -365,7 +365,7 @@ test('a fall leaves at least as much time as he needs to get up', () => {
   const g = new Game(4).hunt(); g.sim.phaseEnd = g.t + 12000;
   g.sim.defence.fall(g.p(), g.him); assert.equal(g.sim.phaseEnd, g.t + WOOD.downMs);
   const h = new Game(4).hunt(); h.sim.phaseEnd = h.t + 2000; h.sim.defence.fall(h.p(), h.him); assert.equal(h.sim.phaseEnd, h.t + 2000, 'never longer');
-  const k = new Game(4, { settings: { seekSec: 60 } }).hunt(), end = k.sim.phaseEnd; k.sim.defence.fall(k.p(), k.him); assert.equal(k.sim.phaseEnd, end - 12000, 'a short round loses less');
+  const k = new Game(4, { settings: { seekSec: 60 } }).hunt(), end = k.sim.phaseEnd; k.sim.defence.fall(k.p(), k.him); assert.equal(k.sim.phaseEnd, end - 11000, 'a short round loses less');
 });
 
 test('three falls: timber, also when the clock runs out or the host changes while he topples', () => {
@@ -387,6 +387,8 @@ test('leaving while he topples for the third time saves him nothing', () => {
 
 test('Tung Tung needs more than half of them, whoever leaves', () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map(goalFor), [1, 2, 3, 3, 3, 4, 4, 5, 5]);
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map(kids => clockCut(100, kids) / 1000), [9, 9, 9, 18, 27, 18, 27, 18, 27], 'a fall costs him more of the clock where he needs a smaller share of the kids');
+  for (const [kids, rest] of [[1, 14000], [3, 14000], [4, 22000], [9, 22000]]) { const q = new Game(kids).hunt(); q.act('tung', 'call'); assert.equal(q.him.callReadyAt - q.t, rest, `${kids} kids: he knocks again after ${rest} ms`); }
   const g = new Game(5).hunt();
   for (const id of ['kid1', 'kid2']) g.sim.catchHider(g.him, g.p(id));
   g.step(100); assert.equal(g.sim.phase, 'seeking');

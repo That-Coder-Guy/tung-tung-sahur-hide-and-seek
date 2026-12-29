@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PHASE, ROLE, STAMINA, WALL_H, WORLD, WATER_SLOW, FINAL_SPEEDUP, SILL_H, STOREY_H, CELL, GRID, RAIL_H, HEDGE_H, fwd, rng } from '../public/js/shared/constants.js';
+import { BLOWS, PHASE, ROLE, STAMINA, WALL_H, WORLD, WATER_SLOW, FINAL_SPEEDUP, SILL_H, STOREY_H, CELL, GRID, RAIL_H, HEDGE_H, fwd, rng } from '../public/js/shared/constants.js';
 import {
   makeWorld, setBoxes, createActor, stepActor, overlaps, raycast, lineOfSight, checkMove, floorAt, floorUnder, applyChange, JUMP_REACH, DETOUR_MS,
 } from '../public/js/shared/physics.js';
@@ -222,16 +222,17 @@ test('an actor placed anywhere inside geometry gets out', () => {
   }
 });
 
-test('two blows on one spot open a wall for bodies, rays and checkMove; one only makes a peephole', () => {
+test('seventeen blows on one spot open a brick wall for bodies, rays and checkMove; two before that there is a peephole', () => {
   const w = W(), pieces = getBreakables(level);
   const wall = pieces.find(p => p.kind === 'wall' && p.box.x0 <= 22.25 && p.box.x1 >= 22.25 && p.z > 25 && p.z < 25.5);
   const from = { x: wall.x, y: 0, z: 26.2 }, to = { x: wall.x, y: 0, z: 24.2 }, code = hitCode(wall, wall.x, 1.2, wall.z, from.x, 1.5, from.z);
   const through = role => run(w, actor(role, from, NORTH), { mz: 1, yaw: NORTH }, 1).z < 24.5, sees = y => lineOfSight(w, { ...from, y }, { ...to, y });
   const open = () => [through('seeker'), through('hider'), checkMove(w, 'seeker', from, to, 500, 0).ok];
   assert.deepEqual([...open(), sees(1.2)], [false, false, false, false]);
-  applyChange(w, w.ruin.hit(code));
+  for (let i = 0; i < 14; i++) { applyChange(w, w.ruin.hit(code)); assert.ok(!sees(1.2)); }
+  applyChange(w, w.ruin.hit(code)); assert.ok(w.ruin.dead[wall.id].some(Boolean), 'peephole');
   assert.deepEqual(open(), [false, false, false]);
-  for (const dx of [0, 0.1, -0.1]) applyChange(w, w.ruin.hit(hitCode(wall, wall.x + dx, 1.2, wall.z, from.x, 1.5, from.z)));
+  for (const dx of [0.1, -0.1]) applyChange(w, w.ruin.hit(hitCode(wall, wall.x + dx, 1.2, wall.z, from.x, 1.5, from.z)));
   assert.deepEqual([...open(), sees(1.2)], [true, true, true, true]);
   const crate = pieces.find(p => p.kind === 'prop' && p.x === 2.5), a = actor('hider', { x: 2.5, y: 0.9, z: crate.z });
   run(w, a, {}, 0.2); assert.equal(a.y, 0.9);
@@ -494,7 +495,7 @@ test('a floor beaten to pieces always lets him fall: nobody hangs on by the rim 
       while (sim.phase !== PHASE.SEEKING) sim.step(100);
       const p = sim.players.find(q => q.role === 'seeker'), yaw = r() * 6.28, body = Object.assign(createActor('seeker', x, z, yaw), { y: 3 });
       let blows = 0;
-      for (; blows < 25 && body.y > 2.6; blows++) {
+      for (; blows < 40 && body.y > 2.6; blows++) {
         sim.place(p, body.x, body.y, body.z);
         sim.startSwing(p, yaw, -1.1);
         for (let k = 0; k < 22; k++) { sim.step(50); stepActor(sim.world, body, { mx: 0, mz: 0, yaw }, 0.05); }
@@ -509,7 +510,7 @@ test('a floor beaten to pieces always lets him fall: nobody hangs on by the rim 
 test('beams: whoever stands over one or walks along it stays up, whoever only touches it with his side does not', () => {
   const level = generateLevel(1), world = makeWorld(level), { ruin } = world, { pieces } = ruin;
   // a beam in x direction with nothing left beside it
-  for (const b of pieces) if (b.kind === 'slab' && b.storey === 1) for (let x = b.box.x0 + 0.1; x < b.box.x1; x += 0.2) for (let z = b.box.z0 + 0.1; z < b.box.z1; z += 0.2) applyChange(world, ruin.hit(hitCode(b, x, 3, z, x, 4, z)));
+  for (const b of pieces) if (b.kind === 'slab' && b.storey === 1) for (let x = b.box.x0 + 0.1; x < b.box.x1; x += 0.2) for (let z = b.box.z0 + 0.1; z < b.box.z1; z += 0.2) for (let i = 0; i < BLOWS.joist; i++) applyChange(world, ruin.hit(hitCode(b, x, 3, z, x, 4, z)));
   for (const b of pieces) if (b.kind === 'wall' || b.kind === 'prop' || b.kind === 'rail') setBoxes(world, b.id, []);
   const N = 80, at = (x, z) => pieces.beam[x + z * N + N * N], on = [];
   for (let z = 4; z < 76; z++) for (let x = 6; x < 70; x++) if ([0, 1, 2, 3, 4, 5].every(i => at(x + i, z) && !at(x + i, z - 1) && !at(x + i, z + 1) && !ruin.floor[2 * (x + i) + (2 * z + 3) * 160 + 25600])) on.push([(x + 1) / 2, z / 2 + 0.25]);

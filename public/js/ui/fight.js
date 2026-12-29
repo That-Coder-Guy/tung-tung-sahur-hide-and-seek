@@ -2,8 +2,9 @@
 // throws he simulates himself, everybody's shots, what the traps do, and how he falls. The rules are the host's (shared/defence.js).
 import { INTERP_MS, PHASE, PLAYER_COLORS, SLAM, clamp, ears, fwd } from '../shared/constants.js';
 import {
-  ARMS, DRAG, DRAG_SPEED, ITEM, JOLT, PANIC_R, PICKED_UP, THING, WOOD, clockCut, getBoxes, isDown, isGun, isTrap, woodFor, yawOf,
+  ARMS, DRAG, DRAG_SPEED, ITEM, JOLT, PANIC_R, PICKED_UP, STUN, THING, WOOD, clockCut, getBoxes, isDown, isGun, isTrap, woodFor, yawOf,
 } from '../shared/arms.js';
+import { COLLAPSE } from '../shared/collapse.js';
 import { castShot, chestOf, muzzle, pelletDirs, placeTrap, throwArc } from '../shared/ballistics.js';
 import { lineOfSight, raycast } from '../shared/physics.js';
 import { createArms } from '../render/arms.js';
@@ -12,6 +13,7 @@ import { KICK_MS } from '../render/kid-poses.js';
 import { steady, shotAim } from './aim.js';
 import { ICONS } from './icons.js';
 import { ITEM_TEXT, JUNK_TEXT } from './copy.js';
+import { NOTES } from './intent.js';
 import { buzz } from './device.js';
 
 const CORAL = '#ff3d9a', HONEY = '#ffe11a', TEAL = '#17dccb';
@@ -93,7 +95,7 @@ export class Fight {
     this.stunSeen = me.stunUntil;
   }
 
-  /** Is Tung Tung so close that E should do quick things only? */
+  /** Is Tung Tung so close that furniture is for hiding, not for searching? */
   panic(S, a) {
     this.foe(S, this.game.now);                                                     // with empty hands nobody else asks where he is
     const him = this.foeAt;
@@ -116,24 +118,25 @@ export class Fight {
   }
   get lens() { const { camera, rig } = this.game; return { x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw: rig.yaw, pitch: rig.pitch }; }
   aim(S, t, item) { const { world, actor, input } = this.game; return shotAim(world, this.lens, actor, this.foe(S, t), input.device, item); }
-  /** Factor for the thumb while the cross is near him. */
+  /** Factor for the thumb on a gamepad while the cross is near him. */
   steadyHand(S, t) {
     const { arsenal, world } = this.game, foe = isGun(arsenal.hand) && S.phase === PHASE.SEEKING ? this.foe(S, t) : null, lens = this.lens;
     return foe && lineOfSight(world, lens, chestOf(foe)) ? steady(lens, foe) : 1;
   }
 
-  /** The button, or the left mouse button: pressed = just now, otherwise it is still held down. */
-  use(S, me, t, pressed) {
+  /** The left mouse button, or a tap: pressed = just now, otherwise it is still held down. given = { yaw, pitch } of what was tapped, instead of the middle of the picture. Returns whether it was used. */
+  use(S, me, t, pressed, given = null) {
     const { game } = this, { arsenal, audio, rig, actor: a, input } = game, item = arsenal.hand, arm = ARMS[item];
-    if (this.emptyAt !== null) { if (!pressed || t - this.emptyAt < EMPTY_MS) return; this.emptyAt = null; }
-    if (!item) { if (pressed) game.taunt(S, me, t); return; }
-    if (me.spot >= 0 || t < this.stunnedUntil(me) || (!pressed && !arm.auto)) return;
-    if (S.phase === PHASE.HIDING && !arm.trap) { if (pressed) this.refuse('Save it for Tung Tung'); return; }
-    if ((S.phase !== PHASE.HIDING && S.phase !== PHASE.SEEKING) || !arsenal.canUse(t)) return;
-    const place = arm.trap ? placeTrap(game.world, S, a, input.yaw, item) : null;
-    if (place && !place.ok) { if (pressed) this.refuse(place.start ? 'Not this close to him' : 'No room here'); return; }
-    const down = arm.trap || item === ITEM.CLOCK, aim = down ? { yaw: input.yaw, pitch: 0 } : this.aim(S, t, item), rec = game.chars.get(me.id), back = aim.yaw + Math.PI;
+    if (this.emptyAt !== null) { if (!pressed || t - this.emptyAt < EMPTY_MS) return false; this.emptyAt = null; }
+    if (!item) return pressed && game.taunt(S, me, t);
+    if (me.spot >= 0 || t < this.stunnedUntil(me) || (!pressed && !given && !arm.auto)) return false;
+    if (S.phase === PHASE.HIDING && !arm.trap) { if (pressed) this.refuse(NOTES.save); return false; }
+    if ((S.phase !== PHASE.HIDING && S.phase !== PHASE.SEEKING) || !arsenal.canUse(t)) return false;
+    const place = arm.trap ? placeTrap(game.world, S, a, given?.yaw ?? input.yaw, item) : null;
+    if (place && !place.ok) { if (pressed) this.refuse(place.start ? 'Not this close to him' : 'No room here'); return false; }
+    const down = arm.trap || item === ITEM.CLOCK, aim = given ?? (down ? { yaw: input.yaw, pitch: 0 } : this.aim(S, t, item)), rec = game.chars.get(me.id), back = aim.yaw + Math.PI;
     game.dropTools();
+    if (given) game.turnTo(aim.yaw, t);
     arsenal.use(t, { yaw: aim.yaw, pitch: aim.pitch, rt: t - INTERP_MS });
     if (arsenal.hand !== item) this.emptyAt = t;
     if (place) this.placedAt = t;
@@ -150,6 +153,7 @@ export class Fight {
       }
     }
     game.coach.learned(arm.trap ? 'trap' : 'shoot');
+    return true;
   }
   /** Says why not, at most once a second. */
   refuse(text) {
@@ -198,11 +202,11 @@ export class Fight {
   poseKid(p, rec, me, at, t) {
     const held = p.status === 'alive' ? this.heldBy(p, me) : 0, since = t - (rec.kickAt ?? -1e9), k = rec.kickItem ? since / (KICK_MS[rec.kickItem] ?? 1) : 1;
     const stunned = t < p.stunUntil, tumble = stunned && p.stunKind === 1 ? clamp(1 - (p.stunUntil - t) / TUMBLE_MS, 0, 1) : 0;
-    return { held, aim: at.sprint && since > GUN_UP_MS ? 0 : 1, kick: k >= 0 && k < 1 ? k : -1, shot: rec.kickItem ?? 0, loaded: held !== ITEM.BAZOOKA || since > 0, tumble, stun: stunned && p.stunKind === 0 };
+    return { held, aim: at.sprint && since > GUN_UP_MS ? 0 : 1, kick: k >= 0 && k < 1 ? k : -1, shot: rec.kickItem ?? 0, loaded: held !== ITEM.BAZOOKA || since > 0, tumble, stun: stunned && (p.stunKind === STUN.SLAM || p.stunKind === STUN.CRUSH) };
   }
 
   /** Is he out of action for the moment: down, stuck in a trap, or blind? Then nobody need be afraid. */
-  isHarmless(S, t) { const w = S.wood; return !!w && (isDown(w, t) || t < w.holdUntil || t < w.blindUntil); }
+  isHarmless(S, t) { const w = S.wood; return !!w && (isDown(w, t) || t < w.holdUntil || t < w.blindUntil || t < (S.players.find(p => p.role === 'seeker')?.stunUntil ?? 0)); }
   /** 0..1: how much the camera should look at the floor in front of the kid, because he has a trap in his hand or has just put one down, or because he has his head in low furniture. */
   plans(S, me, t) {
     const { arsenal, actor: a, hands } = this.game;
@@ -217,7 +221,7 @@ export class Fight {
   isLying(S, t) { return !!S.wood && isDown(S.wood, t); }
   /** Falling, lying, flying, limping. Drawn as it is now, not in the past, because his own page and the clock say the same. */
   poseSeeker(S, at, t) {
-    const w = S.wood, pose = { fall: 0, last: false, rise: 0, forward: false, jolt: -1, joltDir: 0, launched: false, hold: t < w.holdUntil, trap: w.foot, hop: t < w.dragUntil && w.drag === DRAG.HOP, blind: t < w.blindUntil, limp: t < w.dragUntil ? 1 - DRAG_SPEED[w.drag] : 0 };
+    const w = S.wood, stun = t < (S.players.find(p => p.role === 'seeker')?.stunUntil ?? 0), pose = { stun, fall: 0, last: false, rise: 0, forward: false, jolt: -1, joltDir: 0, launched: false, hold: t < w.holdUntil, trap: w.foot, hop: t < w.dragUntil && w.drag === DRAG.HOP, blind: t < w.blindUntil, limp: t < w.dragUntil ? 1 - DRAG_SPEED[w.drag] : 0 };
     if (isDown(w, t)) {
       const last = w.falls >= WOOD.falls, up = w.guardUntil - WOOD.guardMs, from = up - (last ? WOOD.timberMs : WOOD.downMs);
       if (this.falling?.from !== from) { const [fx, fz] = fwd(at.yaw); this.falling = { from, forward: !!raycast(this.game.world, at.x, at.y + 0.6, at.z, -fx, 0, -fz, 2.1) }; }
@@ -234,21 +238,22 @@ export class Fight {
   /** Once all figures stand where they stand and the hidden ones are out: things, marks and Tung Tung's wood. */
   draw(S, me, alive, t, dt) {
     const { game, arms } = this, { arsenal, actor: a, camera } = game, item = me?.role === 'hider' && alive ? arsenal.hand : 0;
-    arms.side = me?.role === 'seeker' ? 'seeker' : 'hider';
+    arms.side = me?.role === 'seeker' ? 'seeker' : 'hider'; arms.bend = this.bend ??= (x, y, z) => game.tremor.at(x, y, z); arms.onLand = this.landed ??= (x, y, z) => { this.fx.dust(x, y, z, 2); game.audio.play('knock', { at: { x, y: y + 0.2, z }, range: 14 }); };
     for (const [id, { char }] of game.chars) arms.carry(id, char);
     arms.things(S.things, t);
     const free = !!item && me.spot < 0 && !game.hands.job && t >= this.stunnedUntil(me) && (S.phase === PHASE.SEEKING || (S.phase === PHASE.HIDING && isTrap(item)));
-    this.place = free && isTrap(item) ? { ...placeTrap(game.world, S, a, game.input.yaw, item), item } : null;
-    if (free && item === ITEM.FLASH) this.showArc(S, t); else { this.points = null; this.arc.visible = false; }
+    const { points } = game.input, aim = !free || item !== ITEM.FLASH ? null : points ? game.tap.preview(S) : this.aim(S, t, item);       // whoever taps sees the arc while the finger rests, and says himself where a trap goes
+    this.place = free && isTrap(item) && !points ? { ...placeTrap(game.world, S, a, game.input.yaw, item), item } : null;
+    if (aim) this.showArc(aim, t); else { this.points = null; this.arc.visible = false; }
     arms.ring(this.place ?? (this.points ? { ...this.points.at(-1), yaw: game.input.yaw, ok: true, item: ITEM.NONE } : null));
     this.sounds(S, me, t);
     this.showWood(S, me, t);
     arms.update(dt, t, camera);
   }
 
-  showArc(S, t) {
+  showArc(aim, t) {
     if (!this.points || Math.abs(t - this.arcAt) > ARC_EVERY_MS) {
-      const { game } = this, aim = this.aim(S, t, ITEM.FLASH), all = throwArc(game.world, muzzle(game.actor), aim.yaw, aim.pitch).points, at = this.arc.geometry.attributes.position, n = Math.min(ARC_DOTS, all.length);
+      const { game } = this, all = throwArc(game.world, muzzle(game.actor), aim.yaw, aim.pitch).points, at = this.arc.geometry.attributes.position, n = Math.min(ARC_DOTS, all.length);
       this.arcAt = t; this.points = all;
       for (let i = 0; i < n; i++) at.setXYZ(i, all[i].x, all[i].y, all[i].z);
       at.needsUpdate = true;
@@ -300,10 +305,10 @@ export class Fight {
     if (until !== this.blindSeen) { this.blindSeen = until; if (until > t) { this.whiteFrom = t; this.game.audio.deafen(1500); buzz('blast', this.game.settings); } }
     return t < until ? clamp(Math.min((t - this.whiteFrom) / WHITE.in, (until - t) / WHITE.out), 0, 1) : 0;
   }
-  /** The cross in the middle: { hot, mark: 'hit' | 'clang' | null, blocked: { x, y, z } | null }, or null without a gun. */
+  /** The cross in the middle: { hot, mark: 'hit' | 'clang' | null, blocked: { x, y, z } | null }, or null without a gun, or where one taps what is to be hit. */
   cross(S, me, t) {
     const { arsenal, hands } = this.game, item = arsenal.hand;
-    if (!(isGun(item) || item === ITEM.FLASH) || me.spot >= 0 || hands.job) return null;
+    if (this.game.input.points || !(isGun(item) || item === ITEM.FLASH) || me.spot >= 0 || hands.job) return null;
     if (S.phase !== PHASE.SEEKING) return { hot: false, mark: null, blocked: null };
     const aim = this.aim(S, t, item);
     return { hot: aim.onFoe && item !== ITEM.FLASH, mark: this.mark && t < this.mark.until ? this.mark.kind : null, blocked: item === ITEM.FLASH ? null : aim.blocked };
@@ -312,8 +317,9 @@ export class Fight {
   woodLeft(S, t) { const w = S.wood; return w?.kids ? { left: Math.max(0, WOOD.falls - w.falls), k: w.hp / woodFor(w.kids), down: isDown(w, t) } : null; }
   /** The prompt for Tung Tung while he can do nothing about it. */
   callout(S, t) {
-    const w = S.wood, up = w.guardUntil - WOOD.guardMs;
+    const w = S.wood, crushed = S.players.find(p => p.role === 'seeker')?.stunUntil ?? 0, up = w.guardUntil - WOOD.guardMs;
     if (isDown(w, t)) return w.falls >= WOOD.falls ? { kind: 'down', title: '*TIMBER!*', button: 'Firewood', press: null, open: false, left: 1, beat: null } : { kind: 'down', title: 'Get *up...*', button: `${WOOD.falls - w.falls} of ${WOOD.falls} rings left`, press: null, open: false, left: (up - t) / WOOD.downMs, beat: null };
+    if (t < crushed) return { kind: 'down', title: 'That was the *ceiling*', button: 'Getting up', press: null, open: false, left: (crushed - t) / COLLAPSE.stunMs, beat: null };
     return t < w.holdUntil ? { kind: 'down', title: '*Stuck!*', button: 'Bear trap', press: null, open: false, left: (w.holdUntil - t) / ARMS[ITEM.BEARTRAP].holdMs, beat: null } : null;
   }
 
@@ -391,8 +397,8 @@ export class Fight {
         voice.say(last ? 'timber' : 'down', 0, last ? 1500 : 900);
         rig.shake(me2 ? 0.6 : 0.15, me2 ? 0.4 : 0.1); if (me2) buzz('caught', game.settings);
         if (by && by !== him) hud.feed(`${name} felled Tung Tung`, color);
-        if (!last) hud.jump(-clockCut(S.settings.seekSec) / 1000);
-        if (!me2) hud.banner('*TIMBER!*', last ? 'He will not get up again.' : 'Morning comes sooner.', { ms: last ? 2600 : 2200, delay: 900 });
+        if (!last) hud.jump(-clockCut(S.settings.seekSec, S.wood.kids) / 1000);
+        if (!me2) hud.banner('*TIMBER!*', last ? 'He will not get up again.' : 'Morning comes sooner.', { ms: last ? 2600 : 2200, delay: 900, rank: last ? 2 : 0 });
         return true;
       }
       default: return false;

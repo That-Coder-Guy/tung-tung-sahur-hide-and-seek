@@ -22,14 +22,15 @@ const SHAKE = { soft: { time: 0.7, amp: 0.45 }, strong: { time: 1.0, amp: 1.0 } 
  * time drives the light round the hiding places, which is brightest near focus = { x, y, z }.
  * Returns { group, cull(visible), update(dt, focus), shake(spotId, strong), open(spotId, bool), setBroken(propId, bool), dispose }.
  */
-export function buildProps(level, { g, glow, halo, tags, material, leafy, shadows, time, boxes = null }) {
+export function buildProps(level, { g, glow, halo, tags, material, leafy, shadows, time, boxes = null, sag = null }) {
   const group = new THREE.Group(), kinds = new Map(), bySpot = new Map(), byProp = new Map(), spots = [], styles = new Map();
   for (const p of level.props) {
     const rnd = rng(level.seed * 31 + p.id * 977 + 5), cell = Math.floor(p.x / 0.5) + Math.floor(p.z / 0.5) * level.size + p.storey * level.size ** 2, space = level.roomId[cell] ?? -1, room = level.rooms[space]?.kind;
     if (!styles.has(space)) styles.set(space, roomStyle(level, space)); const style = styles.get(space);
     const base = new THREE.Matrix4().makeRotationY(p.rot * Math.PI / 2).setPosition(p.x, p.y, p.z);
     const put = (x, y, z, size, color) => { const v = new THREE.Vector3(x, y, z).applyMatrix4(base); halo(v.x, v.y, v.z, size, color); };
-    tags.use(tags.tag(tags.prop[p.id])); g.stuff = true;
+    const loose = p.storey && tags.prop[p.id] < 0, { w, d } = PROPS[p.type], turn = p.rot & 1;                      // a rug is no piece that breaks: it goes with the floor it lies on
+    tags.use(loose ? tags.any([[0, 0], [1, 1], [1, -1], [-1, 1], [-1, -1]].map(([a, b]) => tags.slabPoint(p.x + a * 0.35 * (turn ? d : w), p.z + b * 0.35 * (turn ? w : d), p.storey))) : tags.tag(tags.prop[p.id])); g.stuff = true;
     for (const b of [g, glow]) { b.storey = p.storey; b.space = space; b.stack.push(b.m); b.m = base; }
     g.cast = !room && p.type !== 'flowers';
     MODELS[p.type](g, { rnd, room, style, glow, halo: put, outdoor: !room, hue: lampHue(p.id), ...around(level, p), ...(boxes?.kit(p, g, space) ?? closedKit(g)) });
@@ -55,7 +56,7 @@ export function buildProps(level, { g, glow, halo, tags, material, leafy, shadow
     kind.items.forEach((it, i) => { kind.mesh.setColorAt(i, it.tint); states.add(it.state); });
     group.add(kind.mesh);
   }
-  const lights = spots.length && time ? createSpotGlow(spots, time) : null;
+  const lights = spots.length && time ? createSpotGlow(spots, time, sag) : null;
   if (lights) group.add(lights.mesh);
   const light = s => { if (s.spot >= 0) lights?.show(s.spot, s.shown && !s.broken); }, place = s => {
     const k = s.shakeT > 0 ? s.shakeT / s.shake.time : 0, wobble = (k ? Math.sin((1 - k) * s.shake.time * 38) * k * s.shake.amp : 0) + (s.dig ? s.dig * 0.7 * Math.sin(s.beat = (s.beat ?? 0) + 0.7) : 0), open = s.open * s.open * (3 - 2 * s.open);
@@ -95,6 +96,8 @@ export function buildProps(level, { g, glow, halo, tags, material, leafy, shadow
     search(id, found, dig) { const s = byProp.get(id); if (s) { s.found = found; s.dig = dig; s.moving = true; } },
     /** Show or remove the moving parts of a prop. */
     setBroken(id, on) { const s = byProp.get(id); if (s && s.broken !== on) { s.broken = on; s.moving = true; light(s); } },
+    /** gone(x, y, z): is that bit of the floor broken? */
+    ground(gone) { lights?.ground(gone); },
     dispose() { for (const k of kinds.values()) { k.mesh.geometry.dispose(); k.mesh.dispose(); } lights?.dispose(); },
   };
 }

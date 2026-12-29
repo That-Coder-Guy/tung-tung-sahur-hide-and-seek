@@ -11,7 +11,7 @@ import { SPOT_MODELS, SPOT_MOVERS } from './props-spots.js';
 import { closedKit } from './open-boxes.js';
 import { LAYER as L } from './world-textures.js';
 import { railTop } from './world-structure.js';
-import { splinters, TRIM, TORN } from './wound.js';
+import { splinters, holdsBeam, TRIM, TORN } from './wound.js';
 
 /**
  * A Geo that remembers which triangles belong to which part, so that anything drawn into it can fly apart. parts = [[first index, end index, group]]:
@@ -64,7 +64,7 @@ export function openingFrame(g, w, h, t, window, trim = window ? TRIM : DOORWAY)
 }
 /** What stays of a door or window: as much of the frame as the wall still holds, torn halves of the leaf on the hinges, teeth of glass (into `glass`). */
 export function openingRemains(g, glass, p, ruin, detail, { leaf = INNER_DOOR, trim } = {}) {
-  const d = ruin.dead[p.host], host = ruin.pieces[p.host], C = host.cols, w = span(p), h = p.box.y1 - p.box.y0, t = p.t, window = p.kind === 'window', held = (c, r) => c < 0 || c >= C || !(d[c] >> r & 1), b = window ? 0.1 : 0.13, z0 = t / 2 + 0.015; trim ??= window ? TRIM : DOORWAY;
+  const d = ruin.dead[p.host], host = ruin.pieces[p.host], C = host.cols, w = span(p), h = p.box.y1 - p.box.y0, t = p.t, window = p.kind === 'window', next = [-1, 1].map(e => { const i = (e < 0 ? host.cells[0] : host.cells.at(-1)) + e * (host.axis === 'x' ? 1 : N), id = ruin.pieces.at[i] ?? -1, q = ruin.pieces[id], post = ruin.frame.postAt[i] ?? -1; return r => (q?.kind === 'wall' ? !(ruin.dead[id][e < 0 ? q.cols - 1 : 0] >> r & 1) : post < 0 || !ruin.postGone[post]); }), held = (c, r) => (c < 0 ? next[0](r) : c >= C ? next[1](r) : !(d[c] >> r & 1)), b = window ? 0.1 : 0.13, z0 = t / 2 + 0.015; trim ??= window ? TRIM : DOORWAY;
   local(p, g, () => {
     const whole = [1, 1], far = !detail;
     [[p.c0 - 1, -1], [p.c1, 1]].forEach(([c, s], q) => {
@@ -87,7 +87,7 @@ export function openingRemains(g, glass, p, ruin, detail, { leaf = INNER_DOOR, t
         const e = whole[0] ? 1 : -1, tilt = 0.2 + 0.25 * hash(p.id, 3, 5) / 255, n = w * (0.45 + 0.3 * hash(p.id, 4, 5) / 255); g.at(-e * (w / 2 - 0.02), h - 0.48, 0.05, { rz: -e * tilt }, () => { g.paint(trim); g.box(e * n / 2, 0, 0, n, 0.055, 0.05, 0); g.box(e * 0.025, 0.055, 0, 0.05, 0.36, 0.05, 0); if (n > 0.5) g.box(e * n * 0.62, 0.055, 0, 0.022, 0.12 + 0.2 * hash(p.id, 6, 5) / 255, 0.028, 0); g.at(e * n, 0.027, 0, { rz: -e * Math.PI / 2 }, () => splinters(g, 0, 0, 0, 0.055, 0.05, 1, p.id, 3)); });
       }
     } else {
-      g.paint(trim); g.box(0, -0.02, 0, w, 0.04, 0.5, 0, 'blr'); if (!whole[0]) return;
+      let floor = 0; for (let c = p.c0; c < p.c1; c++) if (holdsBeam(ruin, host, c, 0)) floor++; if (floor * 2 > p.c1 - p.c0) { g.paint(trim); g.box(0, -0.02, 0, w, 0.04, 0.5, 0, 'blr'); } if (!whole[0]) return;
       const r = rng(p.id), low = 0.46 + 0.35 * r(), top = 1.36 + 0.3 * r();      // two torn pieces of the leaf, still on their hinges
       g.at(-w / 2 + 0.02, 0, 0, { ry: (r() - 0.5) * 0.9 }, () => { for (const [y0, y1, wide, up] of [[0.02, low, 0.3 + 0.18 * r(), 1], [top, h - 0.03, 0.26 + 0.3 * r(), -1]]) torn(g, y0, y1, wide, up, leaf, detail, r); });
     }

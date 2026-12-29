@@ -151,7 +151,7 @@ dialog.sheet::backdrop { background: rgb(28 10 60 / .72); }
 .roles p { font-size: 15px; font-weight: 900; line-height: 1.3; margin-bottom: 10px; }
 .keys { display: grid; gap: 6px; font-size: 14px; line-height: 1.3; }
 .keys li { display: grid; grid-template-columns: 62px 1fr; gap: 10px; align-items: baseline; }
-body.touch .keys li { grid-template-columns: 90px 1fr; }
+body.touch .keys li { grid-template-columns: 68px 1fr; }
 .keys li > :first-child { justify-self: start; }
 kbd { display: inline-block; font: 900 13px/1 var(--body); padding: 4px 7px 5px; border-radius: 8px; color: var(--ink); background: var(--hot); border: 2.500px solid var(--ink); white-space: nowrap; text-shadow: none; -webkit-text-stroke: 0; }
 .how-foot { margin-top: 14px; font-size: 14px; }
@@ -268,7 +268,6 @@ body.is-full[data-screen=game] #btn-full, body[data-screen=loading] #btn-full { 
 /* what was in the drawer */
 /* below the middle, where he aims, and above the prompts */
 .tip::after { content: ""; position: absolute; left: var(--at, 50%); bottom: -11px; width: 14px; height: 14px; margin-left: -7px; rotate: 45deg; background: inherit; border: solid var(--ink); border-width: 0 3.500px 3.500px 0; }
-body.touch .tip::after { display: none; }      /* there the button itself shines, and the tip stands beside it */
 /* one thing at a time is said in the middle: the prompt, then the banner, then the card of what was found */
 :is(.find, .note-line) { --find: 196px; } .find { position: absolute; left: 50%; bottom: calc(var(--find) + var(--sab)); transform: translateX(-50%); } .find > div { display: flex; align-items: center; gap: 12px; width: max-content; max-width: min(340px, calc(100vw - 32px)); padding: 7px 16px 8px 9px; border: 4px solid var(--ink); border-radius: 18px; color: var(--ink); background: var(--hot); box-shadow: 0 4px 0 var(--ink); -webkit-text-stroke: 0; animation: pop .3s var(--pop); }
 .find .junk { background: #d9d2e6; } .find b, .find b svg { flex: none; display: block; width: 52px; height: 52px; } .find .junk b, .find .junk b svg { width: 34px; height: 34px; } .find strong { display: block; font: 900 23px/1.1 var(--display); text-transform: uppercase; } .find span { font-size: 15px; line-height: 1.25; }
@@ -351,7 +350,7 @@ body.touch .tip::after { display: none; }      /* there the button itself shines
 .rolecard > svg { width: 100px; height: 100px; grid-row: 1 / 3; margin: -34px 0 0 -16px; }
 .rolecard h2 { font-size: 30px; line-height: 1.05; margin: 0 0 4px; text-transform: uppercase; }
 .rolecard p { font-size: 16px; font-weight: 900; line-height: 1.25; } .rolecard p .hot { background: var(--ink); border-radius: 6px; padding: 0 6px 1px; }
-.rolecard ul { grid-column: 1 / -1; margin-top: 10px; font-size: 15px; } .rolecard .keys li { grid-template-columns: 78px 1fr; } body.touch .rolecard .keys li { grid-template-columns: 102px 1fr; }
+.rolecard ul { grid-column: 1 / -1; margin-top: 10px; font-size: 15px; } .rolecard .keys li { grid-template-columns: 78px 1fr; } body.touch .rolecard .keys li { grid-template-columns: 66px 1fr; }
 
 .blindfold { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; gap: 2px; padding: 16px; background: var(--rays); }
 .blindfold strong { font: 900 clamp(110px, 25vmin, 200px)/1 var(--display); color: var(--hot); --edge: .16em; font-variant-numeric: tabular-nums; }
@@ -395,40 +394,47 @@ body.touch .tip::after { display: none; }      /* there the button itself shines
 .stick i { position: absolute; left: 50%; top: 50%; width: 58px; height: 58px; margin: -29px; border-radius: 50%; border: 4px solid var(--ink); background: radial-gradient(circle, var(--ink) 34%, var(--white) 37%); will-change: transform; }
 .stick u { position: absolute; inset: 7px; border-radius: 50%; background: conic-gradient(var(--lime) calc(var(--p, 1) * 360deg), rgb(18 8 24 / .6) 0); mask: radial-gradient(closest-side, transparent 84%, #000 86%); -webkit-mask: radial-gradient(closest-side, transparent 84%, #000 86%); } .stick.low u { background: conic-gradient(var(--red) calc(var(--p, 1) * 360deg), rgb(18 8 24 / .7) 0); }
 .stick.run { background: rgb(255 61 154 / .4); }
-.touch-only { display: none; }
-body.touch .touch-only { display: grid; } body.touch .desk-only { display: none; }
+.touch-only { display: none; } body.touch .touch-only { display: grid; }
+.stick span { display: none; position: absolute; left: 50%; top: -22px; transform: translateX(-50%); font: 900 15px/1 var(--body); } .stick.sneak { background: rgb(23 220 203 / .4); } .stick.sneak span { display: block; }
 body.touch :is(.slam, .reticle, .hint kbd, .ability kbd, .spectate kbd, .spectate p) { display: none; }
-/* the buttons lie on two arcs around the big one, where the thumb rests; direction flips them for the other hand */
-body.touch .abilities { display: block; width: 219px; height: 213px; right: calc(12px + var(--sar)); bottom: calc(12px + var(--sab)); }
-body.touch .ability { position: absolute; width: 58px; -webkit-text-stroke: 0; }
+/* the few buttons that stay: what cannot be tapped in the world. inset-inline-end flips them for the other hand */
+body.touch .abilities { display: block; width: 160px; height: 180px; right: calc(12px + var(--sar)); bottom: calc(12px + var(--sab)); }
+body.touch .ability { position: absolute; width: 62px; inset-inline-end: 86px; bottom: 2px; -webkit-text-stroke: 0; }
 body.touch .ability:active .disc { transform: scale(.92); }
-body.touch .ability .disc { width: 58px; height: 58px; box-shadow: 0 3px 0 var(--ink); } body.touch .ability .disc svg { width: 25px; height: 25px; margin-bottom: 12px; }
-body.touch .ability > em { position: absolute; bottom: 9px; left: 0; right: 0; text-align: center; font-size: 11.500px; line-height: 1; font-weight: 900; color: var(--ink); }
-body.touch .ability.cooling > em { color: var(--white); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; } body.touch .disc b { inset: 1px 0 15px; font-size: 21px; } body.touch .ability.primary .disc b { bottom: 20px; }
-body.touch .ability.primary { width: 94px; inset-inline-end: 2px; bottom: 2px; }
-body.touch .ability.primary .disc { width: 94px; height: 94px; border-width: 5px; } body.touch .ability.primary .disc svg { width: 42px; height: 42px; margin-bottom: 15px; } body.touch .ability.primary > em { bottom: 18px; font-size: 16px; }
-body.touch .ability.s3 { inset-inline-end: 85px; bottom: 79px; } body.touch .ability.s4 { inset-inline-end: 20px; bottom: 108px; } body.touch .ability.s1 { inset-inline-end: 163px; bottom: 66px; } body.touch .ability.s5 { inset-inline-end: 107px; bottom: 9px; }
-/* the hand grows where it finds something to do, and the other pocket is a small chip beside it */
-body.touch .ability.grab { inset-inline-end: 107px; bottom: 9px; } body.touch .ability.grab.big { width: 72px; bottom: 3px; } body.touch .ability.grab.big .disc { width: 72px; height: 72px; background: var(--turq); } body.touch .ability.grab.big .disc svg { width: 34px; height: 34px; margin-bottom: 13px; } body.touch .ability.grab.big > em { bottom: 13px; font-size: 13px; }
-body.touch .ability.grab.slow .disc { outline: 3px dashed var(--ink); outline-offset: 3px; }
-body.touch .ability.chip { inset-inline-end: 163px; bottom: 66px; width: 44px; } body.touch .ability.chip::before { content: ''; position: absolute; inset: -3px; } body.touch .ability.chip .disc { width: 44px; height: 44px; border-width: 3px; border-radius: 14px; } body.touch .ability.chip .disc svg { width: 34px; height: 34px; margin: 0; } body.touch .ability.chip > em { display: none; }
-body.touch .ability.item.primary .disc { border-radius: 50%; } body.touch .ability.item.primary .disc::after { border-radius: 50%; } body.touch .ability.item.primary .disc svg { width: 62px; height: 62px; margin-bottom: 17px; } body.touch .ability.item.primary > em { bottom: 15px; font-size: 14px; }
-body.touch .ability.primary u { right: 2px; top: -4px; min-width: 30px; height: 30px; font-size: 17px; border-radius: 15px; } body.touch .ability.chip u { right: -9px; top: -9px; min-width: 21px; height: 21px; font-size: 12px; padding: 0 3px; }
-body.touch .ability.hold .disc { border-radius: 17px; }
-body.touch .ability u { left: auto; right: -7px; top: -8px; }
-body.touch .ability.idle .disc { background: #cfc8dc; opacity: .8; } body.touch .ability.used { visibility: hidden; }
-body.touch .tip { bottom: 176px; max-width: 200px; font-size: 15px; } 
-body.touch .hint { position: relative; min-height: 38px; padding: 3px 13px 4px; font-size: 15px; } body.touch .hint::after { content: ''; position: absolute; inset: -9px; }
+body.touch .ability .disc { width: 62px; height: 62px; box-shadow: 0 3px 0 var(--ink); } body.touch .ability .disc svg { width: 30px; height: 30px; margin-bottom: 12px; }
+body.touch .ability > em { position: absolute; bottom: 9px; left: 0; right: 0; text-align: center; font-size: 12px; line-height: 1; font-weight: 900; color: var(--ink); }
+body.touch .ability.cooling > em { color: var(--white); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; } body.touch .disc b { inset: 1px 0 15px; font-size: 21px; }
+body.touch .ability.leap { width: 72px; inset-inline-end: 2px; } body.touch .ability.leap .disc { width: 72px; height: 72px; } body.touch .ability.leap .disc svg { width: 34px; height: 34px; margin-bottom: 14px; } body.touch .ability.leap > em { bottom: 12px; font-size: 13px; }
+body.touch .ability.slam-on { width: 84px; inset-inline-end: 2px; bottom: 88px; } body.touch .ability.slam-on .disc { width: 84px; height: 84px; border-width: 5px; } body.touch .ability.slam-on .disc svg { width: 40px; height: 40px; margin-bottom: 14px; } body.touch .ability.slam-on > em { bottom: 16px; font-size: 15px; }
+#hud .ability.slam-off { width: 40px; inset-inline-end: 18px; bottom: 88px; pointer-events: none; } body.touch .ability.slam-off .disc { width: 40px; height: 40px; border-width: 3px; box-shadow: none; background: var(--pink); opacity: .85; } body.touch .ability.slam-off .disc svg { width: 22px; height: 22px; margin: 0; opacity: 1; } .ability.slam-off > em { display: none; }
+/* what he has in his hand, and as a badge what is in the other pocket */
+body.touch .ability.item .disc { border-radius: 20px; background: var(--hot); } body.touch .ability.item .disc svg { width: 46px; height: 46px; margin: 0; } body.touch .ability.item > em { display: none; }
+body.touch .ability u { left: auto; right: -6px; top: -8px; } .ability > i { position: absolute; z-index: 2; left: -8px; top: -10px; width: 28px; height: 28px; border: 3px solid var(--ink); border-radius: 10px; display: grid; place-items: center; background: var(--white); } .ability > i[hidden] { display: none; } .ability > i svg { width: 20px; height: 20px; }
+body.touch .ability.idle .disc { background: #cfc8dc; opacity: .8; }
+/* what a tap does here. They follow the world: moved by `translate`, only colours change by themselves. The round part is centred on the point one taps */
+.sign { position: absolute; left: 0; top: 0; width: 0; height: 0; } .sign > i { position: absolute; width: 44px; height: 44px; margin: -22px; border: 3.500px solid var(--ink); border-radius: 50%; display: grid; place-items: center; color: var(--ink); background: var(--turq); box-shadow: 0 3px 0 var(--ink); } .sign > i svg { width: 28px; height: 28px; }
+.sign > span { position: absolute; top: 25px; left: 0; transform: translateX(-50%); font: 900 15px/1.1 var(--body); white-space: nowrap; } .sign > span:empty, .sign > u:empty { display: none; }
+.sign > u { position: absolute; left: 7px; top: -25px; min-width: 21px; height: 21px; padding: 0 3px; border: 3px solid var(--ink); border-radius: 11px; display: grid; place-items: center; font: 900 12px/1 var(--body); text-decoration: none; -webkit-text-stroke: 0; color: var(--ink); background: var(--white); }
+.sign > b { display: none; position: absolute; left: 4px; top: 6px; width: 34px; height: 34px; color: var(--ink); animation: tapping 1s ease-in-out infinite; } .sign.show > b { display: block; } @keyframes tapping { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+.sign.s-plank > i { width: 36px; height: 36px; margin: -18px; border-radius: 11px; background: #ffb765; } .sign.s-plank > i svg { width: 24px; height: 24px; } .sign.s-more > i { width: 32px; height: 32px; margin: -16px; border-width: 3px; background: var(--white); } .sign.s-more > i svg { width: 21px; height: 21px; }
+.sign.s-out > b { left: 34px; top: 8px; } .sign.s-out > i { width: 124px; height: 52px; margin: -26px -62px; padding-right: 74px; border-radius: 26px; box-shadow: 0 4px 0 var(--ink); } .sign.s-out > span { top: -9px; left: 17px; font-size: 17px; -webkit-text-stroke: 0; color: var(--ink); }
+.sign.down { scale: .9; } #hud .sign.down > i { background: var(--hot); }
+.sign:is(.west, .east) > i::after { content: ''; position: absolute; top: 50%; width: 12px; height: 18px; margin-top: -9px; background: var(--ink); } .sign.west > i::after { right: calc(100% - 2px); clip-path: polygon(0 50%, 100% 0, 100% 100%); } .sign.east > i::after { left: calc(100% - 2px); clip-path: polygon(100% 50%, 0 0, 0 100%); }
+.sign.west > span { left: -18px; transform: none; } .sign.east > span { left: auto; right: -18px; transform: none; }
+.tapmark { position: absolute; left: 0; top: 0; width: 44px; height: 44px; margin: -22px; border-radius: 50%; border: 4px solid var(--hot); box-shadow: 0 0 0 2px var(--ink), inset 0 0 0 2px var(--ink); animation: tapped .25s linear forwards; } .tapmark.no { border-color: var(--red); } @keyframes tapped { 50% { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .sign.show > b { display: none; } }
+body.touch .hint { min-height: 34px; padding: 3px 12px 4px; font-size: 15px; }
 body.touch .hud-bottom { bottom: calc(12px + var(--sab)); left: calc(50% - 28px); width: 230px; } body.touch.lefty .hud-bottom { left: calc(50% + 28px); }
-body.touch.lefty .abilities { right: auto; left: calc(12px + var(--sal)); direction: rtl; } body.touch.lefty .tip { right: auto; left: 0; direction: ltr; }
+body.touch.lefty .abilities { right: auto; left: calc(12px + var(--sal)); direction: rtl; }
 body.touch :is(.find, .note-line) { --find: 62px; } body.touch .find { left: calc(50% - 28px); } body.touch.lefty .find { left: calc(50% + 28px); } body.touch .find > div { max-width: 270px; }
 @media (orientation: portrait) {
-  body.touch .find, body.touch.lefty .find { left: 50%; } body.touch :is(.find, .note-line) { --find: 292px; } body.touch .find > div { max-width: min(340px, calc(100vw - 32px)); }
-  body.touch .hud-bottom, body.touch.lefty .hud-bottom { left: 50%; width: 300px; bottom: calc(240px + var(--sab)); } body.touch .callout:is(.wave, .down) { top: calc(172px + var(--sat)); bottom: auto; }
+  body.touch .find, body.touch.lefty .find { left: 50%; } body.touch :is(.find, .note-line) { --find: 200px; } body.touch .find > div { max-width: min(340px, calc(100vw - 32px)); }
+  body.touch .hud-bottom, body.touch.lefty .hud-bottom { left: 50%; width: 300px; bottom: calc(110px + var(--sab)); } body.touch:has(.slam-on) .hud-bottom { bottom: calc(200px + var(--sab)); } body.touch .callout:is(.wave, .down) { top: calc(172px + var(--sat)); bottom: auto; }
   body.touch .callout:not(.wave, .down) { top: calc(172px + var(--sat)); }      /* above the middle, where one aims */
-  body.touch:has(.tip) .hud-bottom { bottom: calc(272px + var(--sab)); }
   body.touch .spectate { bottom: calc(30px + var(--sab)); }
 }
+body.touch #hud:has(.s-out) .find { --find: 130px; }      /* over the sign "Get out" */
+@media (max-height: 480px) { body:not(.touch) :is(.find, .note-line) { --find: 146px; } body:not(.touch) .find { left: calc(50% + 90px); } } @media (orientation: portrait) { body.touch #hud:has(.s-out) .find { --find: 226px; } }
 .ability > em { font-style: normal; }
 
 /* ---------- small screens ---------- */
@@ -456,7 +462,7 @@ body.touch :is(.find, .note-line) { --find: 62px; } body.touch .find { left: cal
   .net { position: fixed; top: calc(122px + var(--sat)); left: 50%; transform: translateX(-50%); white-space: nowrap; }
   .kids { max-width: 200px; } .banner { top: max(21%, calc(172px + var(--sat))); } .podium .p1 i { font-size: 25px; white-space: nowrap; }
   .rolecard { left: 12px; top: calc(168px + var(--sat)); translate: none; width: calc(100vw - 24px); padding: 8px 12px 10px; grid-template-columns: 62px 1fr; } .rolecard > svg { width: 78px; height: 78px; margin: -26px 0 0 -12px; }
-  .rolecard h2 { font-size: 25px; margin: 0; } .rolecard p { font-size: 15px; } .rolecard ul { margin-top: 5px; font-size: 14px; } .rolecard .keys, .rolecard .keys li { gap: 4px 8px; } body.touch .rolecard .keys li { grid-template-columns: 102px 1fr; }
+  .rolecard h2 { font-size: 25px; margin: 0; } .rolecard p { font-size: 15px; } .rolecard ul { margin-top: 5px; font-size: 14px; } .rolecard .keys, .rolecard .keys li { gap: 4px 8px; } body.touch .rolecard .keys li { grid-template-columns: 66px 1fr; }
   .board th:nth-child(2) { width: 62px; } .board th:nth-child(3) { width: 66px; } .board :is(th, td) { padding-inline: 5px; } .board td span { grid-template-columns: 36px minmax(0, 1fr); } .board td span svg { width: 36px; height: 36px; }
   body:not(.touch) .hud-bottom { width: 210px; }
 }
@@ -497,7 +503,9 @@ body.touch :is(.find, .note-line) { --find: 62px; } body.touch .find { left: cal
   .board { width: min(580px, calc(100vw - 132px)); --pad: 16px; padding: 10px var(--pad) 12px; } .board > h2 { font-size: 26px; } .board > p { margin-bottom: 4px; } .board .foot { position: sticky; bottom: -12px; margin-inline: calc(-1 * var(--pad)); padding: 4px var(--pad) 8px; background: var(--grape); }
 }
 @media (max-width: 1400px) and (min-height: 521px) { #hud:has(.banner > div) .feed { margin-top: calc(max(21vh, 142px) + 48px); } }      /* below the banner while there is one */
-@media (max-height: 520px) { .feed { margin-top: 60px; } .feed li:nth-last-child(n + 3) { display: none; } #hud:has(.banner > div) .feed { margin-top: 132px; } body.touch:not(.lefty) #hud:has(.banner > div) .feed { margin-right: 84px; } #hud:has(.banner > div) .feed li:nth-last-child(n + 2) { display: none; } }       /* above the buttons, beside the slam */
+@media (max-height: 520px) { #hud:has(.callout:not([hidden])) .feed { visibility: hidden; } .feed { margin-top: 60px; } .feed li:nth-last-child(n + 3) { display: none; } #hud:has(.banner > div) .feed { margin-top: 132px; } body.touch:not(.lefty) #hud:has(.banner > div) .feed { margin-right: 84px; } #hud:has(.banner > div) .feed li:nth-last-child(n + 2) { display: none; } }       /* above the buttons, beside the slam */
+@media (max-height: 520px) and (max-width: 1060px) { body:not(.touch) .callout:is(.wave, .down) { bottom: calc(124px + var(--sab)); } }      /* above the row of buttons */
+@media (max-height: 520px) and (max-width: 680px) { body:not(.touch) .callout:is(.wave, .down) { left: auto; right: calc(64px + var(--sar)); bottom: calc(136px + var(--sab)); transform: none; width: 208px; } body:not(.touch) .callout.down strong { font-size: 23px; } }      /* and beside the bars and the corner buttons, above the caps of the two things carried */
 @media (max-height: 520px) and (max-width: 860px) { body.touch .callout { left: calc(50% - 45px); width: 240px; } body.touch.lefty .callout { left: calc(50% + 45px); } }      /* clear of the small buttons */
 @media (max-height: 520px) and (min-width: 480px) { #lobby { flex-direction: row; justify-content: space-between; align-items: flex-start; padding-bottom: 14px; } .lobby-col { width: min(340px, 44%); } .lobby-go { position: sticky; z-index: 2; inset: -14px auto auto; padding: 0; background: none; } .lobby-go .big { min-height: 60px; }
   .lobby-go:has(+ #lobby-rules:not([hidden])) { margin: -14px -8px 0; padding: 18px 8px 8px; border-radius: 0 0 18px 18px; background: var(--night); } #lobby { scroll-padding: 118px 0 14px; } #lobby-list { grid-template-columns: minmax(0, 1fr); } #lobby-list .pname small { line-height: 1.1; white-space: normal; } }      /* Start stays above the rules */
@@ -512,7 +520,7 @@ body.touch :is(.find, .note-line) { --find: 62px; } body.touch .find { left: cal
   #title::after { content: ''; position: fixed; z-index: 1; inset: auto 0 0; height: calc(66px + var(--sab)); pointer-events: none; background: linear-gradient(transparent, var(--night) 32%); }
   #menu { gap: 7px; } .swatches label { height: 48px; } #captions { z-index: 0; }
 }
-@media (max-height: 520px) { .lobby-links { flex-wrap: nowrap; gap: 0; } .lobby-links .linkish { padding-inline: 7px; white-space: nowrap; } .spectate { grid-auto-flow: column; align-items: center; } #hud:has(.tip) .feed { visibility: hidden; } body.touch .tip { right: 62px; } }
+@media (max-height: 520px) { .lobby-links { flex-wrap: nowrap; gap: 0; } .lobby-links .linkish { padding-inline: 7px; white-space: nowrap; } .spectate { grid-auto-flow: column; align-items: center; } #hud:has(.tip) .feed { visibility: hidden; } }
 
 .noscript { position: fixed; inset: 0; z-index: 40; display: grid; place-content: center; background: var(--violet); }
 @media (max-height: 520px) and (max-width: 760px) { .lede { display: none; } }      /* no room beside the menu */

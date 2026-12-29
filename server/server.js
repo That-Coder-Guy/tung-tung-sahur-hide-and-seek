@@ -1,6 +1,7 @@
 // Dedicated server: serves public/ and runs one authoritative HostRunner per room code over WebSockets.
 //   PORT=3000 node server/server.js
-// Client -> server: {t:'hello',v,code,name,color,token?,again?}, {t:'s',d:clientState}, {t:'bye'}
+// Client -> server: {t:'hello',v,code,name,color,key?,n?,token?,again?}, {t:'s',d:clientState}, {t:'bye'}
+//   key = a secret of this page, the same in all its attempts to get in, n = counts them; token = who it was before, from an earlier welcome
 // Server -> client: {t:'welcome',id,token,code}, {t:'snap',d:snapshot}, {t:'err',code,message} followed by a close
 import http from 'node:http';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import { MAX_PLAYERS } from '../public/js/shared/constants.js';
 import { VERSION } from '../public/js/shared/protocol.js';
 import { HostRunner, normalizeCode, versionError } from '../public/js/net/host.js';
 import { createClock } from '../public/js/net/timer.js';
+import { createHouses } from './houses.js';
 
 const gzip = promisify(gzipCb);
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
@@ -34,14 +36,16 @@ export const LIMITS = {
 };
 const CLOSE = { BAD_REQUEST: 4000, FULL: 4002, REPLACED: 4003, SERVER_FULL: 4004, VERSION: 4005, ABUSE: 4008, RESTART: 1012, BUSY: 1013 };
 
+const KEY = /^[0-9a-z]{32}$/;
+
 // ---- rooms --------------------------------------------------------------------------------
 
 class Room {
-  constructor(code, { ip, clock, limits, SimClass, onEmpty }) {
+  constructor(code, { ip, clock, limits, SimClass, seed, onEmpty }) {
     Object.assign(this, { code, ip, clock, limits, onEmpty });
-    this.clients = new Map();        // player id -> { id, token, ws | null, cancelExpiry }
+    this.clients = new Map();        // player id -> { id, token, key, turn (of the page it belongs to, see enter), ws | null, cancelExpiry }
     this.former = new Map();         // token -> id of those who left; good for as long as the runner keeps their score
-    this.runner = new HostRunner({ clock, SimClass, onSnapshot: encoded => this.#broadcast(encoded) });
+    this.runner = new HostRunner({ clock, SimClass, seed, onSnapshot: encoded => this.#broadcast(encoded) });
   }
 
   #broadcast(encoded) {
@@ -51,11 +55,18 @@ class Room {
     }
   }
 
-  /** A returning player for a valid token (unless that player is still connected and this is not a reconnect), else a new one. */
-  enter(ws, { name, color, token, again }) {
-    let client = typeof token === 'string' ? [...this.clients.values()].find(c => c.token === token) : undefined;
-    if (client?.ws && again !== true) client = undefined;       // a duplicated tab carries the same token
+  /**
+   * The player an earlier attempt of the same page has got, a returning one for a valid token (unless that player is still connected and this is
+   * not a reconnect), else a new one. null = full, undefined = this attempt is older than one that is in already.
+   */
+  enter(ws, { name, color, key, n, token, again }) {
+    const mine = typeof key === 'string' && KEY.test(key) ? key : null, turn = Number.isInteger(n) ? n : 0, all = [...this.clients.values()];
+    let client = mine && all.find(c => c.key === mine);
+    if (client && turn < client.turn) return undefined;
+    client ||= typeof token === 'string' ? all.find(c => c.token === token) : undefined;
+    if (client?.ws && again !== true && !(mine && client.key === mine)) client = undefined;       // a duplicated tab carries the same token
     if (client) {
+      Object.assign(client, { key: mine, turn });
       client.cancelExpiry?.();
       client.cancelExpiry = null;
       const old = client.ws;
@@ -65,7 +76,7 @@ class Room {
     }
     for (const [t, id] of this.former) if (!this.runner.kept.has(id)) this.former.delete(t);
     client = this.former.has(token) ? { id: this.former.get(token), token } : { id: randomBytes(8).toString('hex'), token: randomBytes(16).toString('hex') };
-    Object.assign(client, { ws, cancelExpiry: null });
+    Object.assign(client, { ws, key: mine, turn, cancelExpiry: null });
     if (!this.runner.join(client.id, { name, color })) return null;
     this.former.delete(client.token);
     this.clients.set(client.id, client);
@@ -132,6 +143,7 @@ function addressOf(req) {
 }
 
 function createGameServer({ clock, limits, SimClass }) {
+  const houses = SimClass ? null : createHouses(2 * limits.rooms + 2);
   const rooms = new Map();
   const perIp = new Map();
   const openers = new Map();       // ip -> { left, at }: how many more rooms it may open right now
@@ -155,14 +167,16 @@ function createGameServer({ clock, limits, SimClass }) {
     if (!room) {
       if (rooms.size >= limits.rooms) { refuse(ws, CLOSE.SERVER_FULL, 'server_full', 'The server has no free rooms.'); return null; }
       if ([...rooms.values()].filter(r => r.ip === ip).length >= limits.roomsPerIp) { refuse(ws, CLOSE.SERVER_FULL, 'limit_reached', 'You have too many games open.'); return null; }
+      if (houses?.isBusy()) { refuse(ws, CLOSE.BUSY, 'busy', 'The next house is still being built.'); return null; }        // to make a second one here and now would take both even longer
       if (!mayOpen(ip)) { refuse(ws, CLOSE.BUSY, 'busy', 'Too many new games at once.'); return null; }        // the client tries again by itself
       const created = room = new Room(code, {
-        ip, clock, limits, SimClass,
-        onEmpty: () => { created.close(); if (rooms.get(code) === created) rooms.delete(code); },
+        ip, clock, limits, SimClass: SimClass ?? houses.SimClass, seed: houses?.seed(),
+        onEmpty: () => { created.close(); if (rooms.get(code) === created) rooms.delete(code); if (!rooms.size) houses?.stock(); },
       });
       rooms.set(code, room);
     }
     const client = room.enter(ws, msg);
+    if (client === undefined) { refuse(ws, CLOSE.REPLACED, 'replaced', 'A later attempt of this page is in already.'); return null; }
     if (!client) {
       refuse(ws, CLOSE.FULL, 'full', 'This game is full.');
       if (!room.clients.size) room.onEmpty();
@@ -226,6 +240,7 @@ function createGameServer({ clock, limits, SimClass }) {
     list: () => [...rooms.values()].filter(r => r.clients.size).map(r => r.info()).sort((a, b) => b.players - a.players),
     close() {
       stopPings();
+      houses?.close();
       for (const room of rooms.values()) room.close();
       rooms.clear();
       for (const ws of wss.clients) ws.close(CLOSE.RESTART);

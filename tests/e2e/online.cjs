@@ -5,7 +5,7 @@
 // 3924), SHOTS=<folder> to also save screenshots.
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { ROOT, sleep, until, serveArtifact, spawnGameServer, openBrowser, openClient, openCrowd, look, inGame, see, act, press, hold, fly, photo } = require('./harness.cjs');
+const { ROOT, sleep, until, serveArtifact, spawnGameServer, openBrowser, openClient, openCrowd, look, inGame, see, act, press, fly, photo } = require('./harness.cjs');
 
 const PORT = Number(process.env.PORT ?? 3924), BAD_ROOM = { latency: [80, 250], drop: 0.05 };
 const started = Date.now();
@@ -13,6 +13,68 @@ const log = (...text) => console.log(`${((Date.now() - started) / 1000).toFixed(
 const shot = (page, name) => (process.env.SHOTS ? photo(page, path.join(process.env.SHOTS, `${name}.png`)) : null);
 
 // ---- steps shared by the scenarios --------------------------------------------------------
+
+/** Real fingers on this page, or the mouse: tap, drag, and single fingers that stay down. Points are [x, y]. */
+async function fingers(context, page, touch) {
+  if (!touch) {
+    const { mouse } = page;
+    return { tap: async ([x, y]) => { await mouse.move(x, y); await mouse.down(); await sleep(60); await mouse.up(); }, drag: async ([x, y], [u, v]) => { await mouse.move(x, y); await mouse.down(); await mouse.move(u, v, { steps: 6 }); await mouse.up(); }, down: async (id, [x, y]) => { await mouse.move(x, y); await mouse.down(); }, up: () => mouse.up() };
+  }
+  const cdp = await context.newCDPSession(page), down = new Map(), send = (type, list = down) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [...list].map(([id, [x, y]]) => ({ id, x, y })) });
+  const hand = {
+    down: async (id, at) => { down.set(id, at); await send('touchStart'); },
+    move: async (id, at) => { const [x, y] = down.get(id); for (let k = 1; k <= 4; k++) { down.set(id, [x + (at[0] - x) * k / 4, y + (at[1] - y) * k / 4]); await send('touchMove'); await sleep(16); } },
+    up: async id => { const at = down.get(id); down.delete(id); await send('touchEnd', [[id, at]]); },          // touchEnd names the fingers that lift
+    tap: async at => { await hand.down(2, at); await sleep(60); await hand.up(2); },
+    drag: async (from, to) => { await hand.down(2, from); await hand.move(2, to); await hand.up(2); },
+  };
+  return hand;
+}
+
+/** Runs in the page. Where on the screen this thing can be tapped, on its sign or itself: [x, y], or null while it cannot be seen. Checked with the very test the game uses. */
+function onScreen([kind, id, on]) {
+  const g = window.__tung.game, { tap } = g, v = g.point;
+  const px = p => { v.set(p.x, p.y, p.z).project(g.camera); return v.z > 1 ? null : [(v.x + 1) / 2 * g.w, (1 - v.y) / 2 * g.h]; }, inside = q => q && q[0] > 30 && q[1] > 60 && q[0] < g.w - 30 && q[1] < g.h - 30;
+  if (kind === 'wall') { const { x, y, z, along } = window.__wallAt; return [0, 0.3, -0.3, 0.6, -0.6].map(s => px({ x: x + (along ? s : 0), y, z: z + (along ? 0 : s) })).find(q => inside(q) && q[0] > g.w * 0.37) ?? null; }         // walls only where no thumb rests
+  if (g.me.role === 'seeker') { const d = g.level.doors[id], at = px({ x: d.x, y: d.y + 1.1, z: d.z }); return inside(at) ? at : null; }
+  const thing = tap.things.find(c => c.kind === kind && (id === null || c.id === id));
+  if (on === 'sign') { const s = tap.shown.find(q => q.thing.key === thing?.key); return s ? [s.x, s.y] : null; }
+  if (!thing) return null;
+  const { hit } = thing, at = [];
+  for (const fx of [0.5, 0.25, 0.75]) for (const fy of [0.5, 0.8, 0.25]) for (const fz of [0.5, 0.25, 0.75]) at.push(px({ x: hit.x0 + (hit.x1 - hit.x0) * fx, y: hit.y0 + (hit.y1 - hit.y0) * fy, z: hit.z0 + (hit.z1 - hit.z0) * fz }));
+  return at.find(q => { if (!inside(q) || document.elementFromPoint(...q)?.id !== 'view') return false; const f = { x: q[0], y: q[1], mouse: !g.input.touch, half: 'look' }; const { shown } = tap; tap.shown = []; tap.finger(f); tap.shown = shown; return f.pick.thing?.key === thing.key; }) ?? null;
+}
+
+/** Runs in the page, for the rules in it: puts this player before a piece of furniture (hides: one to hide in), a shut door or an inside wall, looking at it. */
+async function standAt({ what, hides = false, not = -1 }) {
+  const at = file => import(new URL(`js/${file}.js`, document.baseURI).href), { getBoxes } = await at('shared/arms'), { overlaps, raycast } = await at('shared/physics'), { thingsWithin } = await at('ui/target');
+  const { game: g } = window.__tung, { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot), { world } = sim, big = me.role === 'seeker', used = window.__used ??= new Set();
+  const free = (x, y, z) => !overlaps(world, x, y + 0.05, z, big ? 0.5 : 0.35, big ? 2.1 : 1.2);
+  const go = (x, y, z, yaw) => { sim.place(me, x, y, z, yaw); setTimeout(() => Object.assign(window.__tung.input, { yaw, pitch: -0.15 }), 150); window.__again = () => go(x, y, z, yaw); };
+  if (what === 'box') for (const b of getBoxes(sim.level).filter(q => (q.spot >= 0) === hides && !sim.opened[q.index])) for (let k = 0; k < 32; k++) {
+    const r = 0.9 + (k >> 3) * 0.2, x = b.x + Math.cos(k * Math.PI / 4) * r, z = b.z + Math.sin(k * Math.PI / 4) * r, yaw = Math.atan2(x - b.x, z - b.z);
+    if (!free(x, b.y, z)) continue;
+    const list = thingsWithin(world, sim.snapshot(), { x, y: b.y, z }, yaw, [], { me, t: sim.t });
+    if (list.length !== 1 || list[0].kind !== 'box' || list[0].id !== b.index || !!list[0].hide !== hides) continue;          // where E means nothing but this
+    go(x, b.y, z, yaw);
+    return { id: b.index, type: b.type, spot: b.spot };
+  }
+  if (what === 'door') for (const o of g.openings.filter(q => q.door >= 0 && !world.boards[q.index] && !world.doors[q.door] && !used.has(q.door) && !world.ruin.isGone(q.piece))) for (const side of [1.2, -1.2]) {
+    const x = o.x + (o.axis === 'x' ? 0 : side), z = o.z + (o.axis === 'x' ? side : 0), yaw = Math.atan2(x - o.x, z - o.z);
+    if (!free(x, o.y, z)) continue;
+    const list = thingsWithin(world, sim.snapshot(), { x, y: o.y, z }, yaw, [], { me: { ...me, found: true }, t: sim.t });
+    if (list[0]?.kind !== 'door' || (!big && !list.some(c => c.kind === 'plank' && c.id === o.index))) continue;
+    used.add(o.door); go(x, o.y, z, yaw);
+    return { id: o.door };
+  }
+  if (what === 'wall') for (const p of world.ruin.pieces.filter(q => q.kind === 'wall' && q.core === 'stud' && q.id !== not && !world.ruin.ver[q.id])) for (const side of [0.95, -0.95]) {
+    const along = p.axis === 'x', y = p.storey * 3, x = p.x + (along ? 0 : side), z = p.z + (along ? side : 0), yaw = Math.atan2(x - p.x, z - p.z);
+    if (!free(x, y, z) || [-0.4, 0, 0.4].some(s => [0.6, 1.3, 1.7].some(up => raycast(world, x, y + up, z, -Math.sin(yaw + s), 0, -Math.cos(yaw + s), 2)?.solid.brk !== p.id)) || !raycast(world, x, y + 1, z, 0, -1, 0, 1.2)) continue;
+    window.__wallAt = { x: p.x, y: y + 1.5, z: p.z, along }; go(x, y, z, yaw);
+    return { id: p.id };
+  }
+  throw new Error(`nowhere to stand before a ${what}`);
+}
 
 async function create(page) {
   await page.game.click('#btn-create:enabled', { timeout: 10000 });
@@ -162,95 +224,173 @@ const scenarios = {
     } finally { await web.stop(); }
   },
 
-  /** The arsenal through the real buttons, once with fingers on a phone and once with keys and mouse: search, swap, set a trap, pick up, shoot. */
+  /** The arsenal, by pointing at things: with fingers on a phone, with a mouse that cannot be locked, and with keys and a locked mouse: search, hide, doors, planks, traps, shoot. */
   async 'practice-arms'({ context }) {
     const web = await spawnGameServer(PORT);
     try {
-      for (const touch of [true, false]) {
-        const own = await context.browser().newContext({ viewport: touch ? { width: 844, height: 390 } : { width: 960, height: 540 }, hasTouch: touch, isMobile: touch });
-        const ann = await openClient(own, web.url, { name: 'Ann' }), cdp = await own.newCDPSession(ann), who = touch ? 'phone' : 'desk';
-        const point = async sel => { const b = await ann.locator(sel).boundingBox(); assert.ok(b, `${sel} is on the screen`); return [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }]; };
-        /** Presses it for that long: a finger on the button, or the key. */
-        const push = async (sel, key, ms) => {
-          if (touch) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: await point(sel) }); await sleep(ms); await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
-          else if (key === 'Click') { await ann.mouse.down(); await sleep(ms); await ann.mouse.up(); }
-          else { await ann.keyboard.down(key); await sleep(ms); await ann.keyboard.up(key); }
-        };
-        const E = ms => push('.ability.grab', 'e', ms), use = (ms = 60) => push('.ability.primary', 'Click', ms), swap = () => push('.ability.chip', 'x', 60);
+      for (const who of ['phone', 'loose', 'desk']) {
+        const touch = who === 'phone', points = who !== 'desk', own = await context.browser().newContext({ viewport: touch ? { width: 844, height: 390 } : { width: 960, height: 540 }, hasTouch: touch, isMobile: touch });
+        const ann = await openClient(own, web.url, { name: 'Ann' }), hand = await fingers(own, ann, touch);
         /** What the host knows. */
-        const host = () => ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot); return { bag: me.bag, found: me.found, open: sim.opened.filter(Boolean).length, traps: sim.things.filter(d => d.mode === 1).length, lying: sim.things.filter(d => d.mode === 0).length, hp: sim.wood.hp, boards: sim.world.boards.filter(Boolean).length }; });
-        const shows = (test, what) => until(() => ann.evaluate(test), 4000, `${who}: ${what}`);
+        const host = () => ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot); return { bag: me.bag, found: me.found, spot: me.spot, planks: me.planks, job: me.job, open: sim.opened.filter(Boolean).length, traps: sim.things.filter(d => d.mode === 1).length, hp: sim.wood.hp, boards: sim.world.boards.filter(Boolean).length }; });
+        const shows = (test, what, arg) => until(() => ann.evaluate(test, arg), 4000, `${who}: ${what}`);
+        const offered = (kind, id) => shows(([k, i]) => window.__tung.game.tap.things.some(c => c.kind === k && (i === null || c.id === i)), `the ${kind} to be offered`, [kind, id ?? null]);
+        /** What the key does, or a tap on the sign, or on the thing itself. */
+        const tapThing = async (kind, id, on = 'thing') => {
+          await offered(kind, id);
+          let was = null;                                        // once the camera has come to rest
+          await hand.tap(await until(async () => { const at = await ann.evaluate(onScreen, [kind, id ?? null, on]), same = at && was && Math.hypot(at[0] - was[0], at[1] - was[1]) < 3; was = at; return same && at; }, 4000, `${who}: the ${kind} in the picture`));
+        };
+        await ann.evaluate(() => { document.exitPointerLock?.(); });
+        if (who === 'loose') await ann.evaluate(() => { window.__tung.input.lockRefused = true; });
         if (touch) await ann.tap('#btn-practice'); else await ann.click('#btn-practice');
         await inGame(ann);
         await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner; Object.assign(sim.settings, { hideSec: 60, seekerMode: 'bot' }); });
         await ann.click('#btn-start');
         await see(ann, v => v.phase === 'hiding' && v.screen === 'game' && v.level === v.seed, 15000, 'the round');
         await until(() => ann.evaluate(() => window.__tung.input.enabled), 15000, 'the picture');
-        if (!touch) { await ann.mouse.click(480, 200); await until(() => ann.evaluate(() => !!document.pointerLockElement), 3000, 'the mouse'); await sleep(300); }
-        // in front of a chest of drawers or the like; everybody else keeps still
-        const type = await ann.evaluate(async () => {
-          const at = file => import(new URL(`js/shared/${file}.js`, document.baseURI).href), { getBoxes } = await at('arms'), { overlaps } = await at('physics'), { findTarget } = await import(new URL('js/ui/target.js', document.baseURI).href);
-          const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot), { world } = window.__tung.game;
-          sim.runBots = () => {};
-          for (const b of getBoxes(sim.level).filter(q => q.spot < 0)) for (let k = 0; k < 32; k++) {
-            const r = 0.9 + (k >> 3) * 0.2, x = b.x + Math.cos(k * Math.PI / 4) * r, z = b.z + Math.sin(k * Math.PI / 4) * r, yaw = Math.atan2(x - b.x, z - b.z);
-            if (overlaps(world, x, b.y + 0.05, z, 0.35, 1.2) || (t => t?.box?.index !== b.index || t.tap || t.hold?.kind !== 'search')(findTarget(world, sim.snapshot(), { x, y: b.y, z }, yaw, [], { me, t: sim.t }))) continue;             // where E means nothing but this
-            sim.place(me, x, b.y, z, yaw); setTimeout(() => { window.__tung.input.yaw = yaw; }, 150);
-            window.__box = b.index;
-            return b.type;
+        if (who === 'desk') { await ann.mouse.click(480, 200); await until(() => ann.evaluate(() => !!document.pointerLockElement), 3000, 'the mouse'); await sleep(300); }
+        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner; sim.runBots = () => {}; window.__tung.input.press('skip'); });
+
+        // a chest of drawers, a bed: one tap (or E) searches by itself, a second one hides
+        for (const hides of [false, true]) {
+          const box = await ann.evaluate(standAt, { what: 'box', hides });
+          await offered('box', box.id); await sleep(500);
+          if (points) await tapThing('box', box.id, hides ? 'thing' : 'sign'); else await ann.keyboard.press('e');
+          await until(async () => (await host()).job === 1, 3000, `${who}: to search the ${box.type}`);
+          await until(async () => (await host()).open === (hides ? 2 : 1), 5000, `${who}: the ${box.type} to be searched with one tap`);
+          await shows(() => document.querySelector('.find strong'), 'the card of what was found');
+          log(who, box.type, JSON.stringify((await host()).bag), await ann.textContent('.find strong'));
+          if (!hides) continue;
+          await sleep(500);
+          if (points) await tapThing('box', box.id); else await ann.keyboard.press('e');
+          await until(async () => (await host()).spot === box.spot, 3000, `${who}: to hide in the ${box.type} with the second tap`);
+          await sleep(900);
+          if (points) {                                          // looking around keeps him in, and so does a tap; the sign gets him out
+            await hand.drag([600, 200], [500, 220]); await hand.tap([600, 150]); await sleep(400);
+            assert.equal((await host()).spot, box.spot, 'still in there');
+            await shot(ann, `arms-${who}-hidden`);
+            await hand.tap(await ann.evaluate(() => { const r = document.querySelector('.sign.s-out > i').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }));
+          } else await ann.keyboard.press('e');
+          await until(async () => (await host()).spot < 0, 3000, `${who}: to get out`);
+          if (touch) {                                           // in again, and out by pushing the stick
+            await sleep(3200); await ann.evaluate(() => window.__again()); await sleep(500); await tapThing('box', box.id);
+            await until(async () => (await host()).spot === box.spot, 3000, 'to hide again'); await sleep(900);
+            await hand.down(1, [120, 260]); await hand.move(1, [120, 180]); await until(async () => (await host()).spot < 0, 3000, 'to be pushed out'); await hand.up(1);
           }
-        });
-        await shows(() => { const { target: q } = window.__tung.game; return q?.box?.index === window.__box && !q.tap && q.hold?.kind === 'search'; }, `the ${type} to be offered`);
-        await E(80); await sleep(400);
-        assert.equal((await host()).open, 0, 'a tap does not search');
-        await E(2600);                                          // 1.5 s would do; a busy machine sees the finger late
-        await shows(() => document.querySelector('.find strong'), 'the card of what was found');
-        const first = await host();
-        log(who, type, JSON.stringify(first.bag), await ann.textContent('.find strong'));
-        assert.deepEqual([first.open, first.found], [1, true]);
+        }
+
+        // a door, on the phone with the second finger while the first one walks; then planks
+        const door = await ann.evaluate(standAt, { what: 'door' });
+        await offered('door', door.id); await sleep(500);
+        if (touch) { await hand.down(1, [120, 260]); await hand.move(1, [120, 225]); await tapThing('door', door.id, 'sign'); await until(() => ann.evaluate(id => window.__tung.session.transport.runner.sim.world.doors[id], door.id), 3000, 'the door to open while he walks'); await hand.up(1); }
+        else { if (points) await tapThing('door', door.id); else await ann.keyboard.press('e'); await until(() => ann.evaluate(id => window.__tung.session.transport.runner.sim.world.doors[id], door.id), 3000, `${who}: the door to open`); }
+        await ann.evaluate(standAt, { what: 'door' }); await sleep(700);
+        const { planks, boards } = await host();
+        await offered('plank');
+        if (points) await tapThing('plank', null, 'sign'); else await ann.keyboard.press('b');
+        await until(async () => { const h = await host(); return h.boards === boards + 1 && h.planks === planks - 1; }, 6000, `${who}: the planks to be up after one tap`);
+
         // two things to work with, on open ground with Tung Tung in front
         await ann.evaluate(async () => {
-          const { overlaps, raycast } = await import(new URL('js/shared/physics.js', document.baseURI).href), { placeTrap } = await import(new URL('js/shared/ballistics.js', document.baseURI).href), { sim } = window.__tung.session.transport.runner, { world } = window.__tung.game, me = sim.players.find(p => !p.bot);
+          const { overlaps, raycast } = await import(new URL('js/shared/physics.js', document.baseURI).href), { placeTrap } = await import(new URL('js/shared/ballistics.js', document.baseURI).href), { thingsWithin } = await import(new URL('js/ui/target.js', document.baseURI).href), { sim } = window.__tung.session.transport.runner, { world } = window.__tung.game, me = sim.players.find(p => !p.bot);
           for (let i = 0; i < 40000; i++) {
             const x = 3 + Math.random() * 34, z = 3 + Math.random() * 34, yaw = Math.floor(Math.random() * 8) * Math.PI / 4, fx = -Math.sin(yaw), fz = -Math.cos(yaw);
             if (overlaps(world, x, 0.05, z, 0.8, 1.4) || overlaps(world, x + fx * 6, 0.05, z + fz * 6, 0.8, 2.2) || raycast(world, x, 1.8, z, -fx, 0, -fz, 2.5)) continue;
-            if ([0.4, 1.2, 1.8].some(h => [-0.5, 0, 0.5].some(s => raycast(world, x + fz * s, h, z - fx * s, fx, 0, fz, 7))) || !placeTrap(world, sim, { x, y: 0, z }, yaw, 5).ok) continue;
-            sim.place(me, x, 0, z, yaw); sim.place(sim.seeker, x + fx * 6, 0, z + fz * 6, yaw + Math.PI); me.bag = [[1, 9], [5, 1]];
+            if ([0.4, 1.2, 1.8].some(h => [-0.5, 0, 0.5].some(s => raycast(world, x + fz * s, h, z - fx * s, fx, 0, fz, 7))) || !placeTrap(world, sim, { x, y: 0, z }, yaw, 5).ok || thingsWithin(world, sim.snapshot(), { x, y: 0, z }, yaw, [], { me, t: sim.t }).length) continue;
+            sim.place(me, x, 0, z, yaw); sim.place(sim.seeker, x + fx * 6, 0, z + fz * 6, yaw + Math.PI); me.bag = [[1, 9], [5, 1]]; sim.things = [];
             setTimeout(() => Object.assign(window.__tung.input, { yaw, pitch: 0 }), 150);
             return;
           }
           throw new Error('no open ground');
         });
-        await shows(() => window.__tung.game.arsenal.hand === 1, 'the pistol'); await sleep(300);
-        await use(); await sleep(300);
+        await shows(() => window.__tung.game.arsenal.hand === 1, 'the pistol'); await sleep(500);
+        const him = () => ann.evaluate(() => { const g = window.__tung.game, f = g.fight.foe(g.session.snapshot, g.now), v = g.point.set(f.x, f.y + 1.2, f.z).project(g.camera); return [(v.x + 1) / 2 * g.w, (1 - v.y) / 2 * g.h]; });
+        const floor = () => ann.evaluate(() => { const g = window.__tung.game, a = g.actor, y = g.input.yaw, v = g.point.set(a.x - Math.sin(y) * 1.6, a.y, a.z - Math.cos(y) * 1.6).project(g.camera); return [(v.x + 1) / 2 * g.w, (1 - v.y) / 2 * g.h]; });
+        const click = async () => { await ann.mouse.down(); await sleep(60); await ann.mouse.up(); };
+        const swap = async () => { if (touch) await hand.tap(await ann.evaluate(() => { const r = document.querySelector('.ability.use').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })); else await ann.keyboard.press('x'); };
+        if (points) await hand.tap(await him()); else await click();
+        await sleep(300);
         assert.equal((await host()).bag[0][1], 9, 'not before he comes');
         await swap();
-        await shows(() => window.__tung.game.arsenal.hand === 5 && window.__tung.game.fight.place?.ok, 'the trap in the hand, and a place for it').catch(async err => { log(await ann.evaluate(() => { const { arsenal: a, fight: f, input: i, actor: p } = window.__tung.game; return JSON.stringify([a.bagNow, f.place, i.yaw, p.x, p.z]); })); throw err; });
+        await shows(() => window.__tung.game.arsenal.hand === 5, 'the trap in the hand'); await sleep(300);
         await shot(ann, `arms-${who}-place`);
-        await use();
-        await until(async () => { const h = await host(); return h.traps === 1 && h.bag[0][0] === 1 && !h.bag[1][0]; }, 3000, 'the trap to stand');
-        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot), { yaw } = window.__tung.input; sim.things = []; sim.defence.lay(8, 1, { x: me.x - Math.sin(yaw) * 0.7, y: me.y, z: me.z - Math.cos(yaw) * 0.7 }); });
-        await shows(() => window.__tung.game.target?.tap?.kind === 'take', 'the thing on the floor');
-        await E(80);
-        await until(async () => (await host()).bag[0][0] === 8, 3000, 'to pick it up: what is new comes into the hand');
-        await sleep(300); await swap();
-        await shows(() => window.__tung.game.arsenal.hand === 1, 'the pistol again');
-        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner; sim.phaseEnd = sim.t + 50; });
+        if (points) await hand.tap(await floor()); else await click();
+        await until(async () => { const h = await host(); return h.traps === 1 && h.bag[0][0] === 1 && !h.bag[1][0]; }, 3000, `${who}: the trap to stand`);
+        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot), { yaw } = window.__tung.input; sim.things = []; me.bag = [[1, 9], [2, 1]]; sim.defence.lay(8, 1, { x: me.x - Math.sin(yaw) * 0.9, y: me.y, z: me.z - Math.cos(yaw) * 0.9 }); });
+        await offered('take');
+        if (points) await tapThing('take', null); else await ann.keyboard.press('e');
+        await until(async () => (await host()).bag[0][0] === 8, 3000, `${who}: to swap it for what lies there`);
+        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, me = sim.players.find(p => !p.bot); sim.things = []; me.bag = [[1, 9], [0, 0]]; sim.phaseEnd = sim.t + 50; });
         await see(ann, v => v.phase === 'seeking', 4000, 'seeking');
-        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner; sim.wood.guardUntil = 0; }); await sleep(300);
-        for (let i = 0; i < 4; i++) {                              // the cross on his chest, as seen over the shoulder
+        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner; sim.wood.guardUntil = 0; });
+        await shows(() => { const g = window.__tung.game; return g.arsenal.hand === 1 && g.tap.state(g.tap.view())?.foe; }, 'Tung Tung in sight'); await sleep(300);
+        if (!points) for (let i = 0; i < 4; i++) {               // the cross on his chest, as seen over the shoulder
           await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, { x, y, z } = sim.seeker, c = window.__tung.game.camera.position; Object.assign(window.__tung.input, { yaw: Math.atan2(c.x - x, c.z - z), pitch: Math.atan2(y + 1.2 - c.y, Math.hypot(x - c.x, z - c.z)) }); });
           await sleep(150);
         }
         const before = await host();
-        await use(60);
-        await until(async () => (await host()).bag[0][1] === 8, 3000, 'one shot');
-        await use(900); await sleep(300);
+        if (points) await hand.tap(await him()); else await click();
+        await until(async () => (await host()).bag[0][1] === 8, 3000, `${who}: one shot`); await sleep(500);
+        assert.equal((await host()).bag[0][1], 8, 'one tap, one shot');
+        if (touch) { await hand.tap([150, 120]); await sleep(300); assert.equal((await host()).bag[0][1], 8, 'a tap on nothing where the thumb walks does nothing'); }
+        if (points) { await hand.down(2, await him()); await sleep(1000); await hand.up(2); } else { await ann.mouse.down(); await sleep(1000); await ann.mouse.up(); }
+        await sleep(300);
         const after = await host();
-        log(who, `held for 0.9 s: ${8 - after.bag[0][1]} shots, wood ${before.hp} -> ${after.hp}`);
+        log(who, `held for 1 s: ${8 - after.bag[0][1]} shots, wood ${before.hp} -> ${after.hp}`);
         assert.ok(after.bag[0][1] <= 6 && after.hp < before.hp, 'held it goes on shooting, and he feels it');
         assert.deepEqual(await ann.evaluate(() => window.__tung.game.arsenal.bagNow), after.bag, 'the screen shows what the host counts');
         await shot(ann, `arms-${who}-shoot`);
+        noErrors([ann]);
+        await own.close();
+      }
+    } finally { await web.stop(); }
+  },
+
+  /** Tung Tung by pointing, with fingers and with a mouse that cannot be locked: a kid behind his back, a door, a wall with one tap, stopping by walking off. */
+  async 'practice-bat'({ context }) {
+    const web = await spawnGameServer(PORT);
+    try {
+      for (const who of ['phone', 'loose']) {
+        const touch = who === 'phone', own = await context.browser().newContext({ viewport: touch ? { width: 844, height: 390 } : { width: 960, height: 540 }, hasTouch: touch, isMobile: touch });
+        const ann = await openClient(own, web.url, { name: 'Ann' }), hand = await fingers(own, ann, touch);
+        if (!touch) await ann.evaluate(() => { window.__tung.input.lockRefused = true; });
+        if (touch) await ann.tap('#btn-practice'); else await ann.click('#btn-practice');
+        await inGame(ann);
+        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner; Object.assign(sim.settings, { hideSec: 10, seekSec: 400, seekerMode: 'random' }); sim.chooseSeeker = () => sim.humans[0]; sim.runBots = () => {}; });
+        await ann.click('#btn-start');
+        await see(ann, v => v.phase === 'hiding' && v.screen === 'game' && v.level === v.seed, 15000, 'the round');
+        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner; sim.phaseEnd = sim.t + 50; for (const p of sim.players) if (p.bot) sim.place(p, 1.5, 0, 1.5); });
+        await see(ann, v => v.phase === 'seeking' && v.me.role === 'seeker', 5000, 'to be let out'); await sleep(900);
+        const place = (what, arg) => ann.evaluate(standAt, { what, ...arg });
+        // the way through a wall inside the house, by one tap on it
+        const wall = await place('wall'); await sleep(900);
+        await shot(ann, `bat-${who}-wall`);
+        const from = Date.now();
+        await hand.tap(await ann.evaluate(onScreen, ['wall', wall.id, 'thing']));
+        await until(() => ann.evaluate(() => !!window.__tung.game.tap.smack), 1500, `${who}: to go on by himself`);
+        await until(() => ann.evaluate(() => /to go/.test(document.querySelector('#hud').textContent)), 4000, `${who}: the ring to count`);
+        await until(() => ann.evaluate(id => window.__tung.session.transport.runner.sim.world.ruin.ver[id] > 0 && !window.__tung.game.tap.smack, wall.id), 25000, `${who}: a hole after one tap`);
+        const opened = (Date.now() - from) / 1000, sent = await ann.evaluate(() => window.__tung.session.transport.runner.sim.seeker.swingAt);
+        await sleep(900);
+        assert.equal(await ann.evaluate(() => window.__tung.session.transport.runner.sim.seeker.swingAt), sent, 'and then he stops');
+        log(who, `a wall inside: open after ${opened.toFixed(1)} s with one tap`);
+        // once more, and off he walks
+        const next = await place('wall', { not: wall.id }); await sleep(900);
+        await hand.tap(await ann.evaluate(onScreen, ['wall', next.id, 'thing']));
+        await until(() => ann.evaluate(() => !!window.__tung.game.tap.smack), 1500, `${who}: to go on again`);
+        await fly(ann, 'hands'); await ann.evaluate(() => window.__tung.input.setMove(0, -1)); await until(() => ann.evaluate(() => !window.__tung.game.tap.smack), 1500, `${who}: to stop when he walks`); await ann.evaluate(() => window.__tung.input.setMove(0, 0));
+        // a door with one tap
+        const door = await place('door'); await sleep(900);
+        await hand.tap(await until(() => ann.evaluate(onScreen, ['door', door.id, 'thing']), 3000, 'the door in the picture'));
+        await until(() => ann.evaluate(id => { const g = window.__tung.session.transport.runner.sim; return g.world.doors[id] || g.world.ruin.isGone(window.__tung.game.doorPiece.get(id)); }, door.id), 4000, `${who}: the door out of the way`);
+        // a kid behind him: tapped anywhere
+        await sleep(900);
+        await ann.evaluate(() => { const { sim } = window.__tung.session.transport.runner, kid = sim.players.find(p => p.role === 'hider'), me = sim.seeker, yaw = window.__tung.input.yaw; for (const d of [1.3, 1.1, 0.9]) sim.place(kid, me.x + Math.sin(yaw) * d, me.y, me.z + Math.cos(yaw) * d); window.__kid = kid.id; });
+        await until(() => ann.evaluate(() => { const g = window.__tung.game; return !!g.tap.state(g.tap.view())?.near; }), 3000, `${who}: the kid to be near`);
+        await hand.tap([touch ? 600 : 480, 130]);
+        await until(() => ann.evaluate(() => window.__tung.session.transport.runner.sim.players.find(p => p.id === window.__kid).status === 'caught'), 3000, `${who}: the kid behind his back to go to bed`);
+        log(who, 'a kid behind his back: caught with a tap anywhere');
         noErrors([ann]);
         await own.close();
       }
@@ -344,7 +484,7 @@ const scenarios = {
       await see(seeker, v => v.damage.includes('2'), 4000, 'the slam');
       await sleep(1500);
       const broken = await agree([seeker, h1, h2], truth, 'slam');
-      assert.ok(broken > 5);
+      assert.ok(broken >= 2, `${broken} pieces gone`);        // out in the garden there is little to break: 2 at least, 21 as a rule, in 189 places of 40 houses
 
       const dan = await openClient(context, url, { name: 'Dan', hash: `#${code.toLowerCase()}` });
       await dan.waitForSelector('#btn-join:enabled');
@@ -381,10 +521,9 @@ const scenarios = {
       const views = await begin(three, ann, { hideSec: 15 }), seeker = three[views.findIndex(v => v.me.role === 'seeker')], [kid, other] = three.filter(p => p !== seeker);
       const [door] = await openings(kid), [near, far] = door.side;
       await goTo(kid, near, door);
-      await hold(kid, 'board', true);
+      await press(kid, 'board');
       await see(other, v => v.building.some(([, op]) => op === door.index), 2000, 'the kid hammering');
       await see(kid, v => v.boards[door.index] === '2' && v.planks === 2, 4000, 'the boards to be up');
-      await hold(kid, 'board', false);
       await allShow(three, door, true, 'boarded up');
       const dan = await openClient(context, server.url, { name: 'Dan', hash: `#${code.toLowerCase()}` });
       await dan.click('#btn-join:enabled');
@@ -405,6 +544,11 @@ const scenarios = {
       await until(async () => { await press(seeker, 'primary'); return (await look(kid)).boards[door.index] !== '2'; }, 6000, 'one plank less');
       await shot(seeker, 'ws-boards-seeker');
       const { me: at } = await look(seeker), [, beyond] = [near, far].sort((p, q) => Math.hypot(p.x - at.x, p.z - at.z) - Math.hypot(q.x - at.x, q.z - at.z));      // he may have come from either side
+      // Hard up against what is left of them, where the reticle has slid on to the wall beside the door: the next blow is for the boards.
+      if ((await look(seeker)).boards[door.index] === '1') {
+        await fly(seeker, 'hands'); await seeker.game.evaluate(({ x, z }) => { const { input, game: { actor: a } } = window.__tung; input.yaw = Math.atan2(a.x - x, a.z - z); input.setMove(0, 1); }, door);
+        await sleep(1300); await press(seeker, 'primary'); await see(kid, v => v.boards[door.index] === '0', 1500, 'one blow from close up to take the last boards'); await seeker.game.evaluate(() => window.__tung.input.setMove(0, 0)); log('from close up the bat hits the boards');
+      }
       const free = await until(async () => { await press(seeker, 'primary'); const v = await look(kid); return v.boards[door.index] === '0' && v.damage[door.piece] === '2' && v; }, 9000, 'the boards to be smacked down');
       await fly(seeker, 'go', beyond);
       assert.equal(free.damage[door.piece], '2', 'the door is gone as well');
@@ -447,16 +591,29 @@ const scenarios = {
       log(`through the floor after ${blows} blows, everybody sees him downstairs`);
       await agree(three, null, 'a hole in the floor');
       await fly(seeker, 'idle');
-      const edge = await kid.game.evaluate(async hole => {                // where one can stand upstairs with nothing between oneself and the hole
-        const nav = await import(new URL('js/shared/nav.js', document.baseURI).href), g = window.__tung.game, a = g.actor;
-        const all = Array.from({ length: 1500 }, () => nav.randomReachable(g.world, Math.random, { x: hole.x + 1.5, y: 3, z: hole.z }, 4, { storey: 1 })).concat(Array.from({ length: 1500 }, () => nav.randomReachable(g.world, Math.random, a, 40, { storey: 1 })));
-        const far = p => Math.hypot(p.x - hole.x, p.z - hole.z), part = (p, t) => ({ x: p.x + (hole.x - p.x) * t, y: 3, z: p.z + (hole.z - p.z) * t });
-        return all.filter(p => p.y > 2.9 && far(p) > 0.8 && far(p) < 4 && nav.clearLine(g.world, p, part(p, Math.max(0, 1 - 0.9 / far(p))))).sort((p, q) => far(p) - far(q))[0];
+      // Enough blows bring down the whole floor of the room, not only a hole: a place upstairs to stand on with the way over the brink free, if need be through a door he opens.
+      const { edge, over, shut } = await kid.game.evaluate(async hole => {
+        const nav = await import(new URL('js/shared/nav.js', document.baseURI).href), { floorUnder, overlaps } = await import(new URL('js/shared/physics.js', document.baseURI).href), g = window.__tung.game, a = g.actor;
+        const at = (p, dx, dz, d) => ({ x: p.x + dx * d, y: 3, z: p.z + dz * d }), free = (p, doors = false) => !overlaps(g.world, p.x, 3.1, p.z, 0.35, 1.7, { doors }), deep = p => floorUnder(g.world, p.x, 3.1, p.z, 0.3) < 1.5, found = [];
+        for (let i = 0; i < 3000; i++) {
+          const p = nav.randomReachable(g.world, Math.random, a, 40, { storey: 1 }), l = Math.hypot(hole.x - p.x, hole.z - p.z); if (Math.abs(p.y - 3) > 0.1 || l > 9 || l < 0.8) continue;
+          for (let j = 0; j < 16; j++) for (let d = 0.15, dx = Math.cos(j * Math.PI / 8), dz = Math.sin(j * Math.PI / 8); d < 2.5 && free(at(p, dx, dz, d)); d += 0.15) {
+            if (d < 0.6 || ![0, 0.15].every(e => deep(at(p, dx, dz, d + e)) && free(at(p, dx, dz, d + e)))) continue;
+            let shut = false; for (let e = 0.15; e <= d; e += 0.15) shut ||= !free(at(p, dx, dz, e), true);
+            found.push({ edge: p, over: at(p, dx, dz, d + 0.15), shut, l: l + (shut ? 99 : 0) }); break;
+          }
+        }
+        return found.sort((p, q) => p.l - q.l)[0] ?? {};
       }, hole);
-      await goTo(kid, edge, hole, 30000);
+      assert.ok(edge, 'a brink one can walk to');
+      await goTo(kid, edge, over, 30000);
+      if (shut) { await sleep(400); await press(kid, 'e'); await sleep(400); log('the kid opens the door to the brink'); }
       await fly(kid, 'hands');
-      await kid.game.evaluate(() => window.__tung.input.setMove(0, 0.35));           // at a run one is over a small hole before one falls
-      await see(seeker, v => by(v, kidId).y < 0.5, 20000, 'the kid one floor down as well');
+      await until(async () => {                                        // slowly towards the middle of the gap: at a run, or a little beside it, one gets past a small hole. A table may stand below it.
+        await kid.game.evaluate(({ x, z }) => { const { input, game: { actor: a } } = window.__tung; if (Math.hypot(a.x - x, a.z - z) > 0.1) input.yaw = Math.atan2(a.x - x, a.z - z); input.setMove(0, 0.35); }, over);
+        await sleep(50); return by(await look(seeker), kidId).y < 1.5;
+      }, 20000, 'the kid one floor down as well');
+      await kid.game.evaluate(() => window.__tung.input.setMove(0, 0));
       log('the kid is down, too');
       await agree(three, null, 'afterwards');
       await shot(seeker, 'ws-floors-seeker');
@@ -522,7 +679,7 @@ const scenarios = {
       await press(seeker, 'slam');
       await see(seeker, v => v.damage.includes('2'), 5000, 'the slam');
       await sleep(1500);
-      assert.ok(await agree(three, null, 'slam') > 5);
+      assert.ok(await agree(three, null, 'slam') >= 2);
       await joinByCode(dan, 'DUSK');
       const late = await see(dan, v => v.screen === 'game' && v.level === v.seed, 15000, 'the running round');
       assert.equal(late.me.status, 'spectating');
@@ -604,10 +761,9 @@ const scenarios = {
       const views = await Promise.all(all.map(look)), seeker = all[views.findIndex(v => v.me.role === 'seeker')], [slow, quick] = all.filter(p => p !== seeker && p !== host);
       const [first, second] = (await openings(slow)).filter((o, i, list) => !i || Math.hypot(o.x - list[0].x, o.z - list[0].z) > 2.5);
       await Promise.all([goTo(quick, first.side[0], first), goTo(slow, second.side[0], second)]);
-      await hold(quick, 'board', true);
+      await press(quick, 'board');
       await see(quick, v => v.boards[first.index] === '2', 6000, 'the first boards');
-      await hold(quick, 'board', false);
-      await hold(slow, 'board', true);
+      await press(slow, 'board');
       const at = await see(host, v => v.building.some(([, op]) => op === second.index), 3000, 'the second pair of hands at work');
       await sleep(300);
       await host.close();
@@ -616,7 +772,6 @@ const scenarios = {
       log(`${host.name} hosted and closed the tab in mid-work, ${next.name} took over`);
       assert.deepEqual([now.boards[first.index], now.seed], ['2', at.seed]);
       await see(slow, v => v.boards[second.index] === '2' && v.planks === 2, 8000, 'to finish the work under the new host');
-      await hold(slow, 'board', false);
       await joinByCode(eve, 'wood');
       await see(eve, v => v.screen === 'game' && v.level === v.seed, 15000, 'the running round');
       all.push(eve);
@@ -705,7 +860,8 @@ const scenarios = {
       assert.ok(at(1) <= 3000 && stats.every(s => !s.rejected));
       assert.equal(after.players.length, 10);
       const seen = (await look(host)).log.split(',').length;     // bats and slams go on, so views may differ by what is under way
-      for (const n of logs) assert.ok(Math.abs(n - seen) < 20 && n > 200, `${n} of ${seen} blows`);
+      const full = await host.game.evaluate(async () => (await import(new URL('js/shared/fracture.js', document.baseURI).href)).THINGS);      // the rest of the log is kept for floors that fall
+      for (const n of logs) assert.ok(Math.abs(n - seen) < 20 && n >= full, `${n} of ${seen} blows, full at ${full}`);
       noErrors([...pages, crowd]);
     } finally { web.close(); }
   },

@@ -5,6 +5,7 @@ import * as THREE from '../../vendor/three.module.min.js';
 import { STOREY_H, WORLD } from '../shared/constants.js';
 import { MOON_DIR, NIGHT, OFFSET } from './lighting.js';
 import { ROCKED } from './world-tags.js';
+import { SAG_GLSL } from './sag.js';
 
 const vec3 = (c, k = 1) => `vec3(${[c.r, c.g, c.b].map(v => (v * k).toFixed(5)).join()})`;
 const linear = hex => new THREE.Color(hex);
@@ -46,6 +47,7 @@ vec3 shine(vec3 v) {
 // SURF = made with Geo (texture array, wind, tags of what is gone); otherwise a character or a thing. OPEN = above the light grid, moon and sky only.
 // RIM = a warm line of light along one edge (a character with a map). GLOSS = shine() on top, as much as the attribute aGloss says.
 // FORMS = an instance has a form (iForm) that moves some of its vertices, see arms-models.js; with it a gloss of 2 is a lamp that shines as much as the form says.
+// SAG = bends with the floors of the house (sag.js).
 // PLAIN = colour as it is. GRASS and PLAIN are finished per vertex. BONES = one mesh of rigid parts, each with its own matrix.
 /** Moves the vertex p and its normal n of a thing with FORMS: aMove = way, turn about x; 100 + k = only there in form k. */
 export const FORMS = (p, n) => `
@@ -82,6 +84,9 @@ varying vec3 vTint;
   uniform vec3 diffuse;
 #elif defined(FLAT_COLOR)
   uniform mediump sampler2DArray uLgRadiance, uLgShape; uniform float uLgPower;
+#endif
+#ifdef SAG
+${SAG_GLSL}
 #endif
 void main() {
   vec3 p = position, n = normal;
@@ -120,7 +125,11 @@ void main() {
 #else
   p = (modelMatrix * vec4(p, 1.0)).xyz; n = mat3(modelMatrix) * n;
 #endif
+#ifdef SAG
+  vec4 by = sagAt(p); vec4 eye = viewMatrix * vec4(p + by.xyz, 1.0); n += vec3(sagTilt.x, 0.0, sagTilt.y) * n.y;      // lit as if it still stood where it was built
+#else
   vec4 eye = viewMatrix * vec4(p, 1.0);
+#endif
   gl_Position = projectionMatrix * eye;
   n = normalize(n);
 #ifdef GLOSS
@@ -135,6 +144,9 @@ void main() {
   float layer = layerAt(p.y), up = p.y - floor(layer + 0.5) * STOREY;
 #endif
   vec3 lit = vec3(max(dot(n, TO_MOON), 0.0), up * 0.9, 1.0), grid = vec3((p.xz + n.xz * ${OFFSET.toFixed(2)}) * ${(1 / WORLD).toFixed(5)}, layer);
+  #ifdef SAG
+    lit.z = by.w;
+  #endif
   #ifdef GROUND
     lit.y = aSurf.w;                                                               // share of the path; it lies at height 0
   #endif

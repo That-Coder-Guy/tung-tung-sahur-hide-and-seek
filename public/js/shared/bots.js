@@ -1,11 +1,12 @@
 // AI players. A BotBrain turns what its player could see and hear into the same held input and actions a human would send.
 // Fairness: positions of others are only read through sees() (field of view, range, line of sight), sound events, or while the
 // game itself shows a marker on them. Memory of what was perceived lives in this.target / this.threat / this.lead.
-import { STOREY_H, STRUCT, storeyAt, ears, PHASE, ROLE, SWING, DOOR, CALL, TAUNT, NOISE, STAMINA, SLAM, BOARD, fwd, angDiff, clamp, rng } from './constants.js';
+import { CELL, GRID, STOREY_H, STRUCT, storeyAt, ears, PHASE, ROLE, SWING, DOOR, CALL, TAUNT, NOISE, STAMINA, SLAM, BOARD, fwd, angDiff, clamp, rng } from './constants.js';
 import { raycast, lineOfSight, floorUnder, roomAt, cellOf } from './physics.js';
 import { getBreakables, getOpenings, holdsBoards, breakDistance } from './breakables.js';
+import { dangerAt } from './collapse.js';
 import { findPath, clearLine, distanceField, fieldAt, randomReachable, connected } from './nav.js';
-import { ITEM, JOB, isGun } from './arms.js';
+import { ITEM, JOB, isGun, callRest } from './arms.js';
 import { armedKid, waryLog, fallen } from './bot-arms.js';
 
 const SEEKER_FOV = 110 * Math.PI / 180, HIDER_FOV = 200 * Math.PI / 180;
@@ -15,10 +16,11 @@ const FOOTFALL = 5;                         // walking is heard this far away
 const UNCONVINCING = { decoy: 0.4, step: 0.65, door: 0.65, land: 0.65, crash: 0.3, ping: 0.4, hammer: 0.35, boardOff: 0.5, loot: 0.4, shot: 0.1, boom: 0.2, snap: 0.3, yell: 0.3 };
 const WEIGHT = { ping: 3, cough: 3, taunt: 3, step: 2, land: 2, crash: 3, decoy: 1.5, door: 1, rustle: 1, hammer: 2.5, boardOff: 1.5, loot: 2, shot: 4, boom: 2.5, snap: 2, yell: 3 };      // chance that the seeker ignores a sound
 const EARSHOT = { break: 14, crack: 14, slam: 20, boardHit: 14, boardOff: BOARD.noiseRadius };        // metres
-const SMASH = 3.5, PRY = 2.5;               // what boards on the way cost Sahur and hiders, metres per hit left
+const SMASH_BLOWS = 5, SMASH = 3.5, PRY = 2.5;               // what boards on the way cost Sahur and hiders, metres per hit left
+const RUN = 3, SHUN = 2;                    // phases of a floor (see structure.js): from RUN on everybody gets off it and out from under it, one that is as bad as SHUN is no place to stay
 const STUCK_MS = 1200, STUCK_DIST = 0.4;
 const PATIENCE_MS = 4000;                   // in plain view, but he gets no closer: Sahur takes the house apart instead
-const AIR = 3, IDLE_MS = 3000, SHUN_MS = 8000;      // that many blows into the air in one place, or that long out of reach, and he goes somewhere else; how long he then leaves that kid alone
+const AIR = 3, IDLE_MS = 3000, GONE_MS = 6000, SHUN_MS = 8000;      // that many blows into the air in one place, or that long out of reach, and he goes somewhere else; how long he beats at a ceiling without having seen the kid on it; how long he then leaves that kid alone
 const PERCH_MS = 1200;                      // longer than it takes to walk off a piece of furniture
 const WHIFF_MS = 100000;                    // nothing seen or heard of anybody for this long: a hunch where to look next
 const UPSTAIRS = 2.5, STAY = 0.3;           // how much a hider likes each higher storey, for equal room to hide; chance to stay on the storey once the hunt is on
@@ -54,14 +56,56 @@ export class BotBrain {
     const round = `${view.level.seed}/${view.self.role}`;
     if (this.round !== round || (view.phase === PHASE.HIDING && this.phase !== PHASE.HIDING)) this.reset(round);
     if (this.phase !== view.phase) { this.phase = view.phase; this.phaseStart = this.t; }
-    if (view.self.status === 'alive') {
+    if (view.self.status === 'alive' && !this.leaveBay()) {
       if (view.self.role === 'seeker') this.seek(); else if (view.self.role === 'hider') this.hide();
     }
+    if (this.waits()) { this.gaze ??= { yaw: yawTo(this.actor, this.move) }; this.move = this.anchor = null; }
     return { input: this.drive(this.dt), actions: this.actions };
   }
 
+  /** The floor under me or the ceiling over me is about to come down: out, the shortest way. True while at it. */
+  leaveBay() {
+    const me = this.actor, { ruin } = this.world, bad = p => { const { on, over } = dangerAt(ruin, p.x, p.y, p.z); return Math.max(on, over) >= RUN; };
+    if ((this.phase !== PHASE.SEEKING && this.phase !== PHASE.HIDING) || this.t < this.me.stunUntil || (me.role === 'seeker' && this.isHelpless()) || !bad(me)) { this.wayOut = null; return false; }
+    if (this.me.spot >= 0) { if (this.t >= (this.leftT ?? 0)) { this.actions.push(['leave']); this.leftT = this.t + 400; } return true; }
+    if (this.me.job) this.actions.push(['stop']);
+    if (!this.wayOut || this.t > this.wayOut.until) {
+      if (!this.myTurn()) return false;
+      const field = distanceField(this.world, me, { windows: me.role === 'hider', drops: me.role === 'hider' || 'tall', limit: 12 }), y = storeyAt(me.y) * STOREY_H; let best = null;
+      for (let dx = -10; dx <= 10; dx += 0.5) for (let dz = -10; dz <= 10; dz += 0.5) {
+        const p = { x: me.x + dx, y, z: me.z + dz }, d = p.x > 0.5 && p.z > 0.5 && p.x < GRID * CELL - 0.5 && p.z < GRID * CELL - 0.5 ? fieldAt(field, p) : Infinity;
+        if (d < 12 && d < (best?.d ?? Infinity) && !bad(p)) best = { ...p, d };
+      }
+      this.wayOut = { ...best, none: !best, until: this.t + 1500 }; this.path = null;
+    }
+    if (this.wayOut.none) return false;                               // nowhere to go: down with it, then
+    this.plan = this.scan = this.escape = null;
+    this.goTo(this.wayOut, { sprint: true, within: 0.2, drift: 0.1, windows: me.role === 'hider', drops: me.role === 'hider' || 'tall' });
+    return true;
+  }
+  /** Felled, blind, thrown or held: then even Tung Tung goes down with the floor. */
+  isHelpless() { const { wood } = this.view; return !!wood && (fallen(wood, this.t) || this.t < Math.max(wood.blindUntil, wood.joltUntil, wood.holdUntil)); }
+  /** Discs over every bay that gives way, for the searches: rather around it. */
+  falling() {
+    const { ruin } = this.world; if (this.discs?.ruin === ruin && this.discs.version === ruin.version) return this.discs.list;
+    const list = [];
+    for (const id of ruin.overdue()) {
+      const { box, storey } = ruin.frame.bays[id], nx = Math.max(1, Math.round((box.x1 - box.x0) / 2.2)), nz = Math.max(1, Math.round((box.z1 - box.z0) / 2.2));
+      for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) for (const k of [storey, storey - 1]) list.push({ x: box.x0 + (box.x1 - box.x0) * (i + 0.5) / nx, y: k * STOREY_H, z: box.z0 + (box.z1 - box.z0) * (j + 0.5) / nz, r: 1.5, cost: 5 });
+    }
+    this.discs = { ruin, version: ruin.version, list }; return list;
+  }
+  /** On the brink of a bay that gives way: better wait until it is down. Whoever runs for it runs. */
+  waits() {
+    const me = this.actor, m = this.move; if (!m || this.wayOut || !this.falling().length || (me.role === 'hider' && this.t < this.fleeUntil)) return false;
+    const d = dist(me, m), q = d < 0.01 ? me : { x: me.x + (m.x - me.x) / d * 0.7, z: me.z + (m.z - me.z) / d * 0.7 }, { on, over } = dangerAt(this.world.ruin, q.x, me.y, q.z); return Math.max(on, over) >= RUN;
+  }
+  /** Is this a place where the ceiling hangs, or the floor? */
+  isShaky(p) { const { on, over } = dangerAt(this.world.ruin, p.x, p.y ?? 0, p.z); return Math.max(on, over) >= SHUN; }
+
   reset(round) {
     Object.assign(this, {
+      wayOut: null, leftT: 0, discs: null, walled: null,
       round, phase: null, yaw: null, yawV: 0, path: null, goal: null, pathUntil: 0, noPathT: 0, anchor: null, dodge: null, doorT: 0, boardT: 0, closeDoor: -1, jams: [], trouble: [], smash: null,
       // seeker
       target: null, sightings: new Map(), lead: null, checks: [], checked: new Map(), visits: new Map(), floors: [], shrugged: new Map(), scan: null, place: null, lungeAt: 1.4, nextCallT: 0, readyT: 0, clueT: -1e9, siege: null, sight: null, whiffT: 0, shunned: null,
@@ -114,11 +158,11 @@ export class BotBrain {
 
   seek() {
     if (this.phase !== PHASE.SEEKING) return;                        // blindfolded, counting
-    const { slamAt } = this.me, { wood } = this.view;
-    if (fallen(wood, this.t)) { this.path = this.anchor = this.smash = null; return; }
+    const { slamAt, stunUntil } = this.me, { wood } = this.view;
+    if (fallen(wood, this.t) || this.t < stunUntil) { this.path = this.anchor = this.smash = null; return; }      // felled, or a ceiling has got him
     if (wood && this.t < wood.blindUntil) return this.stumble();
     if (slamAt && this.t - slamAt < SLAM.windupMs + SLAM.recoverMs) return this.watchThemFly();         // rooted
-    this.dash = 0.71 * this.skill + (1 - this.skill) * 0.5;           // Sahur's bots are a shade slower than a determined human
+    this.dash = 0.68 * this.skill + (1 - this.skill) * 0.5;           // Sahur's bots are a shade slower than a determined human
     this.lookForHiders();
     this.listenForHiders();
     this.watchTraps();
@@ -137,7 +181,7 @@ export class BotBrain {
     if (this.glimpse && !(this.lead?.weight > 3)) { this.gaze = { yaw: yawTo(this.actor, this.glimpse) }; return; }      // stops: was there something?
     if (this.view.self.callReadyAt <= this.t && this.t > this.nextCallT && this.t - this.phaseStart > 15000 && this.chance(0.07)) {
       this.actions.push(['call']);
-      this.nextCallT = this.t + CALL.cooldownMs + this.between(0, 20000);
+      this.nextCallT = this.t + callRest(this.view.wood?.kids ?? 9) + this.between(0, 20000);
     }
     if (this.scan) return this.lookAround();
     if (this.checks.length) return this.checkSpot(this.checks[0]);
@@ -150,6 +194,7 @@ export class BotBrain {
     if (!(this.me.ult >= 1) || this.t - this.me.swingAt < SWING.windupMs + SWING.activeMs) return false;
     if (this.view.call && !this.view.call.done) return false;
     this.readyT ||= this.t;
+    if (!(this.target?.d < 4) && dangerAt(this.world.ruin, this.actor.x, this.actor.y, this.actor.z).over >= SHUN) return false;         // it would come down on his own head
     if (this.target && this.target.d < SLAM.radius - 2) this.clueT = this.t;
     if (this.target?.d < 2.5 && !this.siege) return false;           // the bat will do
     if (this.siege) return this.target && dist(this.actor, this.target) < (level3(this.actor, this.target) ? SLAM.radius : SLAM.near) - 0.5;
@@ -233,46 +278,58 @@ export class BotBrain {
       if (this.siege && this.t - this.siege.from > 500 && level3(this.actor, target) && connected(this.world, this.actor, target, { boards: SMASH })) { this.siege = this.sight = null; return false; }      // it came down
     }
     if (this.t - sight.t < PATIENCE_MS) return false;
-    this.siege ??= { from: this.t, until: this.t + 20000, at: null };
+    this.siege ??= { from: this.t, until: this.t + 30000, at: null };
     if (this.t > this.siege.until) { this.siege = this.sight = null; if (this.t - target.t > 1000) this.target = null; return false; }
     return true;
   }
   /** Gets as near as he can and beats at whatever is between them, or lets the ground slam bring the prey down. */
   besiege() {
     const { target, siege } = this, me = this.actor;
-    if (this.view.events.some(e => e.type === 'whiff' && e.by === this.id)) siege.misses = (siege.misses ?? 0) + 1;
-    if (siege.misses >= AIR || (siege.idleT && this.t - siege.idleT > IDLE_MS)) {      // beats the air, or cannot even do that: once more from somewhere else, then he looks for another one
+    // Blow after blow into the air, or nothing within reach of the bat: once more from another place, then he looks for another kid. If the prey has not been seen for a while, it is long gone.
+    const blow = this.lastBlow(); if (blow) siege.misses = blow > 0 ? 0 : (siege.misses ?? 0) + 1;
+    if (siege.misses >= AIR || (siege.idleT && this.t - siege.idleT > IDLE_MS) || (siege.there && this.t > siege.next && siege.misses !== 0) || this.t - target.t > GONE_MS) {
+      if (this.t - target.t > 3000) { this.siege = this.sight = this.target = null; this.startScan(me.yaw); this.checkAround(me, 7, 0.25, 1); return; }
       if (siege.moved) { this.shunned = { id: target.id, until: this.t + SHUN_MS }; this.sightings.delete(target.id); this.siege = this.sight = this.target = null; return; }
-      Object.assign(siege, { moved: true, misses: 0, idleT: 0, at: null });
+      Object.assign(siege, { moved: true, misses: undefined, idleT: 0, at: null });
     }
     if (!siege.at || this.t > siege.next) {
-      siege.next = this.t + 5000;
-      siege.at = this.nearTo(target, 14) ?? (target.y > 2 && me.y < target.y - 1.5 ? { x: target.x, y: Math.max(0, target.y - STOREY_H), z: target.z } : null);      // no way up to him: from below, at the ceiling
+      siege.next = this.t + 12000; siege.there = false;
+      siege.at = this.nearTo(target, this.turns = (this.turns ?? -1) + 1) ?? (target.y > 2 && me.y < target.y - 1.5 ? { x: target.x, y: Math.max(0, target.y - STOREY_H), z: target.z } : null);      // no way up to him: from below, at the ceiling
     }
-    if (siege.at && !this.goTo(siege.at, { sprint: true, within: 0.4, drops: 'tall' })) return;
+    if (siege.at && !this.goTo(siege.at, { sprint: true, within: 0.4, drops: 'tall' })) { if (this.move) siege.idleT = 0; else siege.idleT ||= this.t; return; }      // no way there any more: that is idling too
     this.path = null;
-    const yaw = yawTo(me, target), d = Math.max(0.3, dist(me, target)), pitch = clamp(Math.atan2(target.y + 0.4 - me.y - 1.35, d), -1.2, 1.2);
+    if (!siege.there) { siege.there = true; siege.next = this.t + 3500; }
+    // It has slipped away: he looks straight at the place where he saw it last, and nobody is there.
+    if (this.t - target.t > 800 && dist(me, target) < 6 && lineOfSight(this.world, { x: me.x, y: me.y + ROLE.seeker.eye, z: me.z }, { x: target.x, y: target.y + 0.6, z: target.z })) {
+      this.siege = this.sight = this.target = null; this.startScan(me.yaw); this.checkAround(me, 7, 0.25, 1); return;
+    }
+    // Overhead: any blow counts for the whole ceiling (see structure.js), so he turns to where there is most of it instead of beating the wall he stands at.
+    const { ruin } = this.world, over = target.y - me.y > 1.6 && dist(me, target) < 1.5 ? ruin.baysAt(me.x, me.y, me.z).over : -1, bay = over >= 0 && ruin.frame.bays[over].box;
+    const yaw = yawTo(me, bay ? { x: (bay.x0 + bay.x1) / 2, z: (bay.z0 + bay.z1) / 2 } : target), d = Math.max(0.3, dist(me, target)), pitch = clamp(Math.atan2(target.y + 0.4 - me.y - 1.35, d), -1.2, 1.2);
     this.gaze = { yaw, pitch };
     if (d > 2.4) { siege.idleT ||= this.t; return; }
     siege.idleT = 0;
     if (this.view.self.swingReadyAt > this.t || Math.abs(angDiff(yaw, me.yaw)) > 0.4) return;
     this.actions.push(['swing', yaw, pitch, this.t]);
   }
-  /** The place on foot closest to p, out of a handful. */
-  nearTo(p, tries) {
-    let best = null;
-    for (let i = 0; i < tries; i++) {
-      const q = randomReachable(this.world, this.rnd, p, i < tries / 2 ? 3 : 7, { boards: SMASH, storey: i % 3 ? storeyAt(p.y) : Math.max(0, storeyAt(p.y) - 1) }), d = dist(q, p) + 1.5 * Math.abs(q.y - p.y);
-      if (!(d >= best?.d) && connected(this.world, this.actor, q, { boards: SMASH })) best = { ...q, d };
+  /** What became of his bat since the last look: 1 it hit something, -1 only air, 0 nothing yet. */
+  lastBlow() { let n = 0; for (const e of this.view.events) if (e.by === this.id) { if (e.type === 'whiff') n = -1; else if (e.type === 'crack' || e.type === 'break') n = 1; } return n; }
+  /** The place his feet take him to from which p is closest: beside it, or right under it, where the ceiling is in reach of the bat. Two turns of three only beside it, if that is close: whoever sits on a rail or a sill does not fall with the ceiling. */
+  nearTo(p, turn = 2) {
+    const beside = turn % 3 < 2;
+    const field = distanceField(this.world, this.actor, { boards: SMASH, drops: 'tall' }), k = storeyAt(p.y); let best = null;
+    for (const storey of k && !beside ? [k, k - 1] : [k]) for (let dx = -7; dx <= 7; dx += 0.5) for (let dz = -7; dz <= 7; dz += 0.5) {
+      const q = { x: p.x + dx, y: storey * STOREY_H, z: p.z + dz }; if (q.x < 0.5 || q.z < 0.5 || q.x > GRID * CELL - 0.5 || q.z > GRID * CELL - 0.5) continue;
+      const far = Math.hypot(dx, dz), way = fieldAt(field, q), d = far + way * 0.02 + (storey < k ? 0.6 : far > 1.6 ? 2.5 : 0); if (way < Infinity && d < (best?.d ?? Infinity)) best = { ...q, d };
     }
-    return best;
+    return beside && !(best && dist(best, p) < 3.5) ? this.nearTo(p) : best;
   }
   /** A hunch: roughly where somebody is who has kept out of sight and out of earshot for too long. */
   sniff() {
     this.whiffT = this.t;
     const near = this.view.players.filter(p => p.role === 'hider' && isFree(p)).sort((a, b) => ears(this.actor, a) - ears(this.actor, b))[0];
     if (!near || this.lead) return;
-    const at = this.nearTo({ x: near.x + this.between(-3, 3), y: near.y, z: near.z + this.between(-3, 3) }, 10);
+    const at = this.nearTo({ x: near.x + this.between(-3, 3), y: near.y, z: near.z + this.between(-3, 3) });
     if (at) { this.lead = { x: at.x, y: at.y, z: at.z, d: dist(this.actor, at), t: this.t, weight: 1.2, kind: 'whiff' }; this.scan = null; }
   }
 
@@ -301,33 +358,45 @@ export class BotBrain {
     this.lungeAt = this.between(1.5, 2.6);
   }
 
-  /** The prey is in view behind a window or hedge and the way round is long: straight through it. */
+  /** The prey is in view behind a hedge and the way round is long: straight through it. A wall takes far longer than any way round: only when there is none. */
   breach(goal, d) {
     const me = this.actor, dx = (goal.x - me.x) / d, dz = (goal.z - me.z) / d;
     if (d > 7 || d < 0.5 || Math.abs(goal.y - me.y) > 1.6 || !me.grounded) return false;
     const hit = raycast(this.world, me.x, me.y + 0.5, me.z, dx, 0, dz, d), kind = hit?.solid.kind;
     if ((kind !== 'wall' && kind !== 'hedge') || hit.solid.brk < 0) return false;
+    if (kind === 'wall') {
+      if (!(this.walled?.until > this.t && dist(this.walled, goal) < 3)) this.walled = { x: goal.x, z: goal.z, until: this.t + 2500, shut: !findPath(this.world, me, goal, { boards: SMASH, drops: 'tall' }) };
+      if (!this.walled.shut) return false;
+    }
     this.gaze = { yaw: yawTo(me, goal) };
     if (hit.dist > 1.1) {
       const at = { x: me.x + dx * hit.dist, y: me.y, z: me.z + dz * hit.dist };
       if (!clearLine(this.world, me, { x: at.x - dx * 0.8, y: me.y, z: at.z - dz * 0.8 })) return false;
-      const way = findPath(this.world, me, goal, { boards: SMASH });
+      const way = kind === 'hedge' && findPath(this.world, me, goal, { boards: SMASH });
       if (way && way.cost < d + 5) return false;
       this.steer(at, { sprint: true });
     } else if (this.me.swingReadyAt <= this.t && Math.abs(angDiff(yawTo(me, goal), me.yaw)) < 0.4) this.actions.push(['swing', yawTo(me, goal), 0, this.t]);
     return true;
   }
 
-  /** Stuck in a hole that is too low for him: one blow at what still hangs there (mostly) or stands in his way. */
+  /** Stuck in a hole that is too low for him, and no better way: blow after blow at what still hangs there (mostly) or stands in his way. Never at a wall that is whole. */
   smashThrough() {
-    const me = this.actor, { x, z, until } = this.smash, yaw = yawTo(me, { x, z });
-    const pitch = [0.85, 0.6, 0].find(p => raycast(this.world, me.x, me.y + 1.35, me.z, -Math.sin(yaw) * Math.cos(p), Math.sin(p), -Math.cos(yaw) * Math.cos(p), SWING.range)?.solid.kind === 'wall');
-    if (this.t > until || pitch === undefined) { this.smash = null; return; }
+    const me = this.actor, { smash } = this, yaw = yawTo(me, smash), { ruin } = this.world, blow = this.lastBlow();
+    if (blow) { smash.misses = blow > 0 ? 0 : (smash.misses ?? 0) + 1; smash.hits = (smash.hits ?? 0) + 1; }
+    if (smash.misses >= 3 || smash.hits >= SMASH_BLOWS) {               // nothing there that a bat can reach, or more wall than it looked: some other way, then
+      this.smash = null; this.jams = [...this.jams.slice(-4), { x: smash.x, y: me.y, z: smash.z, r: 1, cost: 20, until: this.t + 45000 }]; return;
+    }
+    const pitch = this.t < smash.until ? [0.85, 0.6, 0].find(p => { const s = raycast(this.world, me.x, me.y + 1.35, me.z, -Math.sin(yaw) * Math.cos(p), Math.sin(p), -Math.cos(yaw) * Math.cos(p), SWING.range)?.solid; return s?.kind === 'wall' && s.brk >= 0 && ruin.marks[s.brk]; }) : undefined;
+    if (pitch === undefined) { this.smash = null; return; }
+    if (smash.around === undefined) {
+      const way = this.goal && findPath(this.world, me, this.goal, { boards: SMASH, drops: 'tall', avoid: this.jams });
+      smash.around = !!way && !way.some(p => dist(p, smash) < 0.8);
+    }
+    if (smash.around) { this.smash = null; return; }
     this.path = null;
     this.gaze = { yaw, pitch };
     if (this.me.swingReadyAt > this.t || Math.abs(angDiff(yaw, me.yaw)) > 0.3) return;
     this.actions.push(['swing', yaw, pitch, this.t]);
-    this.smash = null;
     this.jams = [];
   }
 
@@ -351,7 +420,7 @@ export class BotBrain {
     const n = this.lead;
     if (n.unsure === undefined) {                                  // somebody on a lamp or a rail: as near as his feet take him
       n.unsure = !connected(this.world, this.actor, n, { boards: SMASH });
-      if (n.unsure) Object.assign(n, this.nearTo(n, 10));
+      if (n.unsure) Object.assign(n, this.nearTo(n));
     }
     if (!this.goTo(n, { sprint: n.weight > 3 || (n.weight > 1.5 && n.d > 5), within: 1 })) return;
     if (n.unsure || n.kind === 'whiff') this.clueT = this.t;        // somebody is about, overhead perhaps: the slam will tell
@@ -556,7 +625,7 @@ export class BotBrain {
       const p = randomReachable(this.world, this.rnd, me, i < 30 ? 14 : 26, { boards: PRY }), m = fieldAt(mine, p), h = Math.min(50, fieldAt(his, p));
       if (m > 34) continue;
       const lead = h - m;
-      let score = Math.min(lead, 10) + Math.min(h, 25) * 0.25 + this.rnd() * 2;
+      let score = (this.isShaky(p) ? -6 : 0) + Math.min(lead, 10) + Math.min(h, 25) * 0.25 + this.rnd() * 2;
       if (score > (best?.score ?? -Infinity) - 3 && !lineOfSight(this.world, eye, { x: p.x, y: p.y + 1, z: p.z })) score += 3;
       if (!best || score > best.score) best = { ...p, score, lead };
     }
@@ -608,7 +677,7 @@ export class BotBrain {
     const wantSpot = this.rnd() < (this.phase === PHASE.HIDING ? 0.75 : this.me.breath > 0.6 ? (this.isLastHope() ? 0.8 : 0.55) : 0) * (this.has(isGun) ? 0.25 : 1);       // whoever has a gun rather keeps an eye on the door
     let best = null;
     if (wantSpot) for (const s of usable) {
-      if (s.storey !== storey) continue;
+      if (s.storey !== storey || (this.isShaky(s.exit) && this.rnd() > 0.2)) continue;
       const score = Math.min(20, ears(s, danger)) * 0.35 - ears(s, me) * (this.phase === PHASE.HIDING ? 0.2 : 0.45) + this.rnd() * 8;
       if (!best || score > best.score) best = { spot: s.id, score };
     }
@@ -621,6 +690,7 @@ export class BotBrain {
       let score = Math.min(18, ears(p, danger)) * 0.3 - ears(p, me) * 0.15 + this.rnd() * 3;
       for (let k = 0; k < 8; k++) score += raycast(this.world, p.x, p.y + 0.6, p.z, Math.cos(k * 0.785), 0, Math.sin(k * 0.785), 2.5) ? 1 : 0;
       if (!lineOfSight(this.world, eye, { x: p.x, y: p.y + 0.7, z: p.z })) score += 3;
+      if (this.isShaky(p)) score -= 8;
       if (!best || score > best.score) best = { spot: -1, x: p.x, y: p.y, z: p.z, score };
     }
     return best ?? { spot: -1, x: me.x, y: me.y, z: me.z, score: 0 };          // cut off from everything: here, then
@@ -757,6 +827,7 @@ export class BotBrain {
   /** Follow a path to `goal`. True once there, or when there is no way to get there. */
   goTo(goal, { sprint = false, crouch = false, within = 0.35, drift = 0.4, refresh = 4000, windows, drops, avoid, boards } = {}) {
     if (this.jams.length) { this.jams = this.jams.filter(j => this.t < j.until); if (this.jams.length) avoid = [...avoid ?? [], ...this.jams]; }
+    if (!this.wayOut && this.falling().length) avoid = [...avoid ?? [], ...this.falling()];
     const a = this.actor, lifted = !a.grounded || a.y - this.floorY() > 0.3, airborne = lifted && this.path?.length;   // finish a jump before thinking again
     if (!airborne && a.grounded && dist(a, goal) <= within && Math.abs(a.y - (goal.y ?? a.y)) < 1.3) { this.path = null; return true; }
     if (!airborne && this.noWay && this.t < this.noWay.until && dist(this.noWay, goal) < drift && level3(this.noWay, goal)) return true;       // a search that fails looks at the whole house
@@ -765,7 +836,7 @@ export class BotBrain {
       this.goal = { x: goal.x, y: goal.y ?? 0, z: goal.z };
       if (a.role === 'seeker' && this.known.length) avoid = [...avoid ?? [], ...this.trapDiscs()];
       const way = (cost, fall = drops) => findPath(this.world, a, goal, { windows, drops: fall, avoid, boards: cost });
-      this.path = a.role === 'seeker' ? way(SMASH) ?? (drops ? null : way(SMASH, 'tall')) : way(boards) ?? (this.world.boards.some(Boolean) ? way(PRY) : null);      // walled in
+      this.path = a.role === 'seeker' ? way(SMASH) ?? (drops ? null : way(SMASH, 'tall')) : way(boards) ?? (this.world.boards.some(Boolean) ? way(PRY) : null);      // cut off by a floor that is down: jump; walled in: pull
       this.pathUntil = this.t + refresh;
       this.last = { x: a.x, z: a.z };
       if (!this.path) {                                                // e.g. standing on furniture: walk off it first
@@ -842,8 +913,7 @@ export class BotBrain {
   }
 
   openDoors(m) {
-    if (this.t < this.doorT) return;
-    const a = this.actor;
+    const a = this.actor; if (a.role === 'seeker' || this.t < this.doorT) return;           // he runs them open
     for (const { door, index } of getOpenings(this.level)) {
       const d = this.level.doors[door];
       if (!d || this.world.doors[door] || this.world.boards[index] || !within3(a, d, DOOR.reach - 0.2)) continue;
@@ -875,7 +945,7 @@ export class BotBrain {
     const again = this.trouble.filter(p => dist(p, m) < 1.2 && this.t - p.t < 90000).length;      // the same place as before
     this.trouble = [...this.trouble.slice(-7), { x: m.x, z: m.z, t: this.t }];
     this.jams = [...this.jams.slice(-4), { x: m.x, y: a.y, z: m.z, r: 0.7 + 0.3 * again, cost: 12, until: this.t + 15000 * (1 + 2 * again) }];       // rubble that only looks passable: rather another way
-    if (a.role === 'seeker' && !again) this.smash = { x: m.x, z: m.z, until: this.t + 3000 };
+    if (a.role === 'seeker' && !again) this.smash = { x: m.x, z: m.z, until: this.t + 12000 };
     this.dodge = { until: this.t + this.between(350, 700), turn: (this.stuckCount % 2 ? 1 : -1) * this.between(1, 2.4) };
   }
 }

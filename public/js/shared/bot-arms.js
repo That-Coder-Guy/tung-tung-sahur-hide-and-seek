@@ -92,7 +92,7 @@ export const armedKid = {
       if (players.some(p => p.id !== this.id && p.job === JOB.SEARCH && p.jobId === box.index)) continue;
       const far = ears(me, box);
       if (far > (hiding ? 16 : 24)) continue;
-      const score = far + this.rnd() * 4 - (box.good ? 3 : 0) + (threat ? Math.max(0, 14 - ears(threat, box)) : 0);
+      const score = far + this.rnd() * 4 - (box.good ? 3 : 0) + (this.isShaky(box) ? 12 : 0) + (threat ? Math.max(0, 14 - ears(threat, box)) : 0);
       if (!(score >= best?.score)) best = { box, score };
     }
     if (best) {
@@ -278,7 +278,11 @@ export const waryLog = {
       && this.isMined(next));
     if (!d || !clearLine(this.world, me, d)) return false;
     this.gaze = { yaw: yawTo(me, d), pitch: -0.4 };
-    if (this.me.swingReadyAt <= this.t && Math.abs(angDiff(this.gaze.yaw, me.yaw)) < 0.4) this.actions.push(['swing', this.gaze.yaw, 0, this.t]);
+    if (this.me.swingReadyAt <= this.t && Math.abs(angDiff(this.gaze.yaw, me.yaw)) < 0.4) {
+      if (this.beaten?.id !== d.id) this.beaten = { id: d.id, n: 0 };
+      if (++this.beaten.n > 4) { this.known = this.known.filter(q => q !== d); return false; }      // something is in the way of the bat: he has had enough of it, and walks on
+      this.actions.push(['swing', this.gaze.yaw, 0, this.t]);
+    }
     return true;
   },
 

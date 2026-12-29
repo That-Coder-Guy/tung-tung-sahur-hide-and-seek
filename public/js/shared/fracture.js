@@ -4,14 +4,19 @@
 //   pieces   what breaks: wall runs between posts, 2 m squares of floor and roof, doors, windows, furniture, hedges, rails
 //   units    hidden lattice inside walls (half bricks, 1/6 m x 2.7/16 m) and floors (1/4 m). A unit collects energy; at FULL it is out.
 //   impact   one integer. Bat: "hit code" = number of the small square that was hit. Slam: code of the place + CODES * reach.
-//   support  after every change units without support fall as well. Energy only adds up and support only shrinks, so
-//            state = f(set of impacts), independent of their order.
-import { CELL, GRID as N, STOREY_H, SLAB_H, WALL_H, HEDGE_H, RAIL_H, RAIL_T, STRUCT as S } from './constants.js';
+//   support  after every change units without support fall as well: inside a wall or floor (here), and from one to the next (structure.js).
+//            Energy only adds up and support only shrinks, so state = f(set of impacts), independent of their order.
+//   log      one entry per place: a blow on a place that has been hit before raises its count (code + CODES * (blows - 1)), a slam its reach.
+//            The snap of a bay of floor is an entry as well.
+import { CELL, GRID as N, STOREY_H, SLAB_H, WALL_H, HEDGE_H, RAIL_H, RAIL_T, STRUCT as S, BLOWS } from './constants.js';
+import { Structure } from './structure.js';
 export const WALL_ROWS = 16, U = CELL / 3, V = WALL_H / WALL_ROWS;           // wall unit
 export const F = CELL / 2;                                                    // floor unit
 export const SILL_ROW = 5, TOP_ROW = 13;                                      // openings start and end on unit rows: sill 0.84 m, door and window head 2.19 m
-// KEPT impacts at the end of the log are for doors, windows and furniture: no hiding place may ever become unbreakable.
-export const FULL = 100, CODES = 1 << 18, REACH_STEP = 0.25, MAX_LOG = 300, KEPT = 60, MAX_BOXES = 12;
+// The log holds MAX_LOG entries. BAYS_KEPT of them are for bays that snap, KEPT for doors, windows, furniture and slams: no hiding place may ever become unbreakable.
+export const FULL = 100, CODES = 1 << 18, REACH_STEP = 0.25, MAX_LOG = 224, KEPT = 40, BAYS_KEPT = 40, MAX_BLOWS = 20, MAX_BOXES = 28;
+const LATH = 6;                                          // unit columns, 1 m: a strip of wall that reaches farther into the air than that comes down
+export const PLACES = MAX_LOG - BAYS_KEPT - KEPT, THINGS = MAX_LOG - BAYS_KEPT;      // entries, snaps not counted, up to which there is room for new places on walls and floors; for things and slams
 const TILE = 4, BUSHES = 4;             // cells per floor piece, longest run of hedge that goes at once
 const QU = 100, QV = 150, QF = 200, QS = 250;     // mm: grid of hit points on walls (along, up), floors, and of slam centres
 const U_MM = 1000 / 6, V_MM = 2700 / 16, F_MM = 250;
@@ -112,7 +117,8 @@ function build(level) {
     code += p.codes;
   }
   pieces.slamBase = code; pieces.at = at; pieces.beam = beam; pieces.posts = posts; pieces.byStorey = Array.from({ length: K + 1 }, (_, k) => pieces.filter(p => p.storey === k));
-  if (code + 160 * 160 * K > CODES) throw new Error('too many hit points');
+  pieces.snapBase = code + 160 * 160 * K;
+  if (pieces.snapBase + BAYS_KEPT > CODES) throw new Error('too many hit points');
   return pieces;
 }
 
@@ -129,27 +135,38 @@ export function hitCode(piece, x, y, z, fx, fy, fz) {
   return piece.code0 + (dx > 0 ? 1 : 0) + (dz > 0 ? 2 : 0) + (Math.abs(dx) > Math.abs(dz) ? 4 : 0);
 }
 const slamCell = v => Math.max(0, Math.min(159, Math.floor(mm(v) / QS)));
-export const slamCode = (pieces, x, z, storey, reach = 0) => pieces.slamBase + slamCell(x) + 160 * slamCell(z) + 25600 * storey + CODES * Math.floor(reach / REACH_STEP);
-/** Inverse, in mm: { slam, x, z, storey, reach (steps) } or { piece, side, u, v } or { piece, dir }. */
+/** From above the roof it is the top storey: the numbers after that belong to the bays. */
+export const slamCode = (pieces, x, z, storey, reach = 0) => pieces.slamBase + slamCell(x) + 160 * slamCell(z) + 25600 * Math.max(0, Math.min(pieces.byStorey.length - 2, storey)) + CODES * Math.floor(reach / REACH_STEP);
+export const snapCode = (pieces, bay) => pieces.snapBase + bay;
+export const needOf = p => (p.kind === 'slab' ? BLOWS[p.core] : BLOWS[p.core] ?? 1);          // blows until there is a way through
+/** Inverse, in mm: { slam, x, z, storey, reach (steps) } or { snap: bay } or { piece, side, u, v, blows } or { piece, dir }. */
 export function decodeImpact(pieces, n) {
   const code = n % CODES;
+  if (code >= pieces.snapBase) return { snap: code - pieces.snapBase };
   if (code >= pieces.slamBase) { const c = code - pieces.slamBase; return { slam: true, x: (c % 160) * QS + QS / 2, z: (Math.floor(c / 160) % 160) * QS + QS / 2, storey: Math.floor(c / 25600), reach: Math.floor(n / CODES) }; }
   let lo = 0, hi = pieces.length - 1;
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (pieces[m].code0 <= code) lo = m; else hi = m - 1; }
   const piece = pieces[lo], c = code - piece.code0;
   if (piece.kind !== 'wall' && piece.kind !== 'slab') return { piece, dir: c };
   const half = piece.nu * piece.nv, qu = piece.kind === 'wall' ? QU : QF, qv = piece.kind === 'wall' ? QV : QF, r = c % half;
-  return { piece, side: c >= half ? 1 : 0, u: (r % piece.nu) * qu + qu / 2, v: Math.floor(r / piece.nu) * qv + qv / 2 };
+  return { piece, blows: Math.min(MAX_BLOWS, Math.floor(n / CODES) + 1), side: c >= half ? 1 : 0, u: (r % piece.nu) * qu + qu / 2, v: Math.floor(r / piece.nu) * qv + qv / 2 };
 }
 
 // ---- the ruin --------------------------------------------------------------------------------------------------------
 export const SLAM_MM = 9000;
+const FLAT_MM = 1500, POST_MM = 2500;                    // a slam has its full force up to here; posts within this distance go
+const SHOCK = 40, SHOCK_FROM = 2000;                     // strain that a slam takes from the bays over it, 5 less per metre. It shakes the house only once it has come this far: a kid's blast never does
 const KEEP = Object.assign(Array(99).fill(0), [75, 66, 54, 40, 26, 14, 6]);              // the corners of a house are its strongest parts
-const PEEP = { brick: 170, stud: 210, plank: 190 }, WIDE = 640, CORE = 500, CORE_TOP = 12;          // mm: what one blow takes out, what two blows together take out
+const PEEP = { brick: 170, stud: 210, plank: 190 }, WIDE = 640, CORE = 500, CORE_TOP = 12, RIM = 5;          // mm: where the peephole comes, how far the way reaches; energy that a blow leaves around it
+const AIM = 750, WAY = 0x1ffe;                           // mm: blows this close belong to one place; rows that must be out for somebody to walk through
+/** Energy of one blow where the way is to be, and where the peephole comes two blows earlier. */
+const perBlow = need => [Math.ceil(FULL / need), Math.ceil(FULL / Math.max(1, need - 2))];
+/** Whole root of a whole number. */
+function isqrt(v) { let r = v, q = r + 1 >> 1; while (q < r) { r = q; q = r + Math.floor(v / r) >> 1; } return r; }
 
-export class Ruin {
+export class Ruin extends Structure() {
   constructor(level) {
-    this.level = level; this.pieces = getPieces(level); this.version = 0;
+    super(); this.level = level; this.pieces = getPieces(level); this.version = 0;
     this.dead = this.pieces.map(p => p.kind === 'wall' ? p.open.slice() : null);        // bit r of dead[piece][col] = unit is out
     this.energy = this.pieces.map(p => p.kind === 'wall' ? new Uint16Array(p.cols * WALL_ROWS) : null);
     const M = 2 * N, K = level.storeys;
@@ -160,7 +177,8 @@ export class Ruin {
     this.floor0 = this.floor.slice();
     this.gone = new Uint8Array(this.pieces.length); this.ver = new Uint32Array(this.pieces.length); this.boxCache = [];
     this.marks = this.pieces.map(() => null);                                  // impacts per piece, for drawing: plaster, cracks
-    this.log = []; this.slams = [];
+    this.log = []; this.places = new Map();                                    // code -> its mark: { ..., blows }
+    this.setUp(level);
   }
   quad(cell, k, fn) { const M = 2 * N, x = (cell % N) * 2, z = ((cell / N) | 0) * 2, o = M * M * k; fn(x + z * M + o); fn(x + 1 + z * M + o); fn(x + (z + 1) * M + o); fn(x + 1 + (z + 1) * M + o); }
 
@@ -171,63 +189,105 @@ export class Ruin {
     Object.assign(this, f); return hurt;
   }
 
-  /** Adopt the log of a snapshot. Returns { fresh, touched: Set of piece ids, broken: [ids of whole things newly gone], out: [[piece, col, row]] walls, [[piece, ux, uz]] floors }. */
+  /**
+   * Adopt the log of a snapshot. Returns { fresh, touched: Set of piece ids, broken: [ids of whole things newly gone], out: [[piece, col, row]] walls, [[piece, ux, uz]] floors,
+   * snapped: [bay], fallen: [{ kind: 'beam' | 'post', storey, cx, cz, box }] }. Everything new is taken in first, then the house settles once.
+   */
   sync(log) {
     let same = this.log.length <= log.length;
     for (let i = 0; same && i < this.log.length; i++) same = log[i] % CODES === this.log[i] % CODES && log[i] >= this.log[i];
-    const c = { fresh: !same, touched: new Set(), broken: [], out: [] };
+    const c = { fresh: !same, touched: new Set(), broken: [], out: [], snapped: [], fallen: [] };
     if (!same) for (const id of this.reset()) c.touched.add(id);
-    for (let i = 0; i < log.length; i++) if (log[i] !== this.log[i]) this.apply(log[i], this.log[i], c);
+    let news = false; for (let i = 0; i < log.length; i++) if (log[i] !== this.log[i]) { this.apply(log[i], this.log[i], c); news = true; }
+    if (news) this.settle(c);
     this.log = log.slice();
-    if (c.touched.size) this.version++;
+    if (c.touched.size || c.snapped.length || c.fallen.length) this.version++;
     return c;
   }
-  /** Host side. */
+  /** Entries that are not snaps. */
+  get entries() { let n = 0; for (const e of this.log) if (e % CODES < this.pieces.snapBase) n++; return n; }
+  /** Host side: one more blow. */
   hit(code) {
-    const { kind } = decodeImpact(this.pieces, code).piece;
-    if (this.log.length >= (kind === 'wall' || kind === 'slab' ? MAX_LOG - KEPT : MAX_LOG)) return { fresh: false, touched: new Set(), broken: [], out: [] }; return this.sync([...this.log, this.aim(code)]);
+    const aimed = this.aim(code), i = this.log.findIndex(n => n % CODES === aimed), { kind } = decodeImpact(this.pieces, code).piece, wide = kind === 'wall' || kind === 'slab', log = this.log.slice();
+    if (i >= 0) { if (wide && log[i] < CODES * (MAX_BLOWS - 1)) log[i] += CODES; } else if (this.entries < (wide ? PLACES : THINGS)) log.push(aimed);
+    return this.sync(log);
   }
-  /** Two blows at about the same place must open the wall: a blow within 0.75 m of an older one lands at most 0.15 m from it, until a way is open there. */
+  /** Blows at about the same place add up: the oldest place within 0.75 m, on either side, until a way is open there; beside a doorway until the place has had all its blows. */
   aim(code) {
-    const h = decodeImpact(this.pieces, code), p = h.piece; if (p?.kind !== 'wall') return code;
-    let best = null; for (const m of this.marks[p.id] ?? []) if (!m.slam && Math.abs(m.u - h.u) < 750 && (!best || Math.abs(m.u - h.u) < Math.abs(best.u - h.u))) best = m;
-    if (!best) return code;
-    const d = this.dead[p.id], way = 0x1ffe; for (let c = 0; c + 5 <= p.cols; c++) if (Math.abs((c + 2.5) * U_MM - best.u) < 500) { let all = way; for (let i = 0; i < 5; i++) all &= d[c + i]; if (all === way) return code; }
-    const u = best.u + Math.max(-150, Math.min(150, h.u - best.u)); return code + Math.max(0, Math.min(p.nu - 1, Math.floor(u / QU))) - Math.floor(h.u / QU);
+    const h = decodeImpact(this.pieces, code), p = h.piece; if (p?.kind !== 'wall' && p?.kind !== 'slab') return code;
+    const near = m => (p.kind === 'wall' ? Math.abs(m.u - h.u) < AIM : (m.x - p.bx * 500 - h.u) ** 2 + (m.z - p.bz * 500 - h.v) ** 2 < AIM * AIM);      // floors: also on the square next to it
+    for (const m of this.marks[p.id] ?? []) if (!m.slam && m.blows < MAX_BLOWS && near(m) && (m.blows < needOf(m.piece) || !this.isOpen(m.piece, m))) return m.n;
+    return code;
   }
-  /** The wave of a slam has come `reach` metres far, or a blast reaches that far at once. A new place needs room in the log: `room` = entries it may hold. */
-  slamTo(code, reach, room = MAX_LOG) { const k = this.log.findIndex(n => n % CODES === code % CODES && n % CODES >= this.pieces.slamBase), log = this.log.slice(), n = code % CODES + CODES * Math.floor(reach / REACH_STEP); if (k >= 0) log[k] = Math.max(n, log[k]); else if (log.length < room) log.push(n); return this.sync(log); }
+  /** Is there a way through at { u, v } (mm) of a wall or floor? Nothing more to be done with a bat there. */
+  isOpen(p, { u, v }) {
+    if (p.kind === 'slab') { for (const [a, b] of [[0, 0], [-300, 0], [300, 0], [0, -300], [0, 300]]) if (this.floor[Math.floor((p.bx * 500 + u + a) / F_MM) + Math.floor((p.bz * 500 + v + b) / F_MM) * 2 * N + p.storey * 4 * N * N] === 1) return false; return true; }
+    const d = this.dead[p.id], wide = Math.min(5, p.cols);
+    for (let c = 0; c + wide <= p.cols; c++) if (Math.abs((c + wide / 2) * U_MM - u) < 700) { let all = WAY; for (let i = 0; i < wide; i++) all &= d[c + i]; if (all === WAY) return true; }
+    return false;
+  }
+  /** Would a blow with this code do anything? */
+  isSpent(code) { const h = decodeImpact(this.pieces, code); return h.piece.kind === 'wall' || h.piece.kind === 'slab' ? this.isOpen(h.piece, h) : this.isGone(h.piece.id); }
+  /** How many more blows a place takes, m = one of `marks`: on a wall that a slam or a blast has hit already it is fewer than BLOWS says. */
+  left(m) {
+    const p = m.piece, need = needOf(p), rest = Math.max(0, need - m.blows); if (p.kind !== 'wall' || !rest) return rest;
+    const d = this.dead[p.id], e = this.energy[p.id], W = p.cols * U_MM, mid = Math.max(Math.min(CORE, W >> 1), Math.min(W - Math.min(CORE, W >> 1), m.u)), [way] = perBlow(need), wide = Math.min(5, p.cols); let least = rest;
+    for (let c = 0; c + wide <= p.cols; c++) {
+      if (Math.abs((c + wide / 2) * U_MM - m.u) >= 700) continue; let most = 0;
+      for (let i = c; i < c + wide; i++) for (let r = 1; r <= CORE_TOP; r++) if (!(d[i] >> r & 1)) most = Math.max(most, Math.abs((i + 0.5) * U_MM - mid) <= CORE ? Math.ceil((FULL - e[i * WALL_ROWS + r]) / way) : rest);
+      least = Math.min(least, most);
+    }
+    return least || rest;                                                      // 0: right beside a doorway, where there has always been a way
+  }
+  /** How far each place on a wall or floor has got: [{ u, v (mm), side, blows, need }]. */
+  progress(id) { const need = needOf(this.pieces[id]); return (this.marks[id] ?? []).filter(m => !m.slam).map(({ u, v, side, blows }) => ({ u, v, side, blows, need })); }
+  /** The wave of a slam has come `reach` metres far, or a blast reaches that far at once. A new place needs room in the log: `room` = entries it may hold, snaps not counted. */
+  slamTo(code, reach, room = THINGS) {
+    const k = this.log.findIndex(n => n % CODES === code % CODES), log = this.log.slice(), n = code % CODES + CODES * Math.floor(reach / REACH_STEP);
+    if (k >= 0) log[k] = Math.max(n, log[k]); else if (this.entries < room) log.push(n); return this.sync(log);
+  }
+  /** Host side: a bay that gives way comes down. */
+  snap(bay) { const n = snapCode(this.pieces, bay); return this.sync(this.log.includes(n) || this.log.length >= MAX_LOG ? this.log : [...this.log, n]); }
 
   apply(n, was, c) {
-    const h = decodeImpact(this.pieces, n);
-    if (h.slam) this.slam(h, was === undefined ? -1 : Math.floor(was / CODES), c);
-    else if (h.piece.kind === 'wall') { this.batWall(h, n); this.mark(h.piece.id, h, n); c.touched.add(h.piece.id); this.settleWall(h.piece, c); }
-    else if (h.piece.kind === 'slab') this.batFloor(h, n, c);
-    else this.kill(h.piece, c, n);
+    const h = decodeImpact(this.pieces, n), p = h.piece;
+    if (h.snap !== undefined) this.drop(this.frame.bays[h.snap], c);
+    else if (h.slam) this.slam(h, was === undefined ? -1 : Math.floor(was / CODES), c);
+    else if (p.kind !== 'wall' && p.kind !== 'slab') this.kill(p, c, n);
+    else {
+      const code = n % CODES, times = h.blows - (was === undefined ? 0 : Math.min(MAX_BLOWS, Math.floor(was / CODES) + 1)); let m = this.places.get(code);
+      if (!m) { this.places.set(code, m = { ...h, n: code }); if (p.kind === 'wall') this.mark(p.id, m); else this.markFloor(m); }
+      m.blows = h.blows;
+      if (p.kind === 'wall') { this.batWall(h, code, times); c.touched.add(p.id); this.stale.walls.add(p.id); } else this.batFloor(h, code, times, c);
+    }
   }
-  mark(id, h, n) { (this.marks[id] ??= []).push({ ...h, n }); }
+  mark(id, m) { (this.marks[id] ??= []).push(m); }
   kill(p, c, n = 0) { if (this.gone[p.id]) return; this.gone[p.id] = 1; this.blow ??= {}; this.blow[p.id] = n; c.broken.push(p.id); c.touched.add(p.id); if (p.host >= 0) c.touched.add(p.host); }
 
-  /** One blow: a peephole for sure, and enough energy around it that a second one nearby opens a way from the floor to above his head. */
-  batWall(h, n) {
-    const p = h.piece, e = this.energy[p.id], peep = PEEP[p.core], W = p.cols * U_MM, mid = Math.max(Math.min(CORE, W >> 1), Math.min(W - Math.min(CORE, W >> 1), h.u));
+  /** `times` blows at one place. All land where the first one did: after BLOWS of them there is a way from the floor to above his head, two blows before that a peephole. */
+  batWall(h, n, times) {
+    const p = h.piece, e = this.energy[p.id], peep = PEEP[p.core], W = p.cols * U_MM, mid = Math.max(Math.min(CORE, W >> 1), Math.min(W - Math.min(CORE, W >> 1), h.u)), [way, hole] = perBlow(needOf(p));
     const c0 = Math.min(p.cols - 1, Math.floor(h.u / U_MM)), r0 = Math.min(WALL_ROWS - 1, Math.floor(h.v / V_MM));
     const c1 = c0 + (c0 === 0 ? 1 : c0 === p.cols - 1 ? -1 : hash(c0, r0, n) & 1 ? 1 : -1), r2 = r0 + (r0 === 0 ? 1 : r0 === WALL_ROWS - 1 ? -1 : hash(r0, c0, n) & 2 ? 1 : -1), c2 = hash(c0 + r0, 5, n) & 1 ? c0 : c1;      // never one tidy brick: three halves around the corner
     for (let c = 0; c < p.cols; c++) for (let r = 0; r < WALL_ROWS; r++) {
       const brick = p.core === 'brick' ? c + (r & 1) >> 1 : c, x = (c + 0.5) * U_MM, du = Math.abs(x - h.u), dv = (r + 0.5) * V_MM - h.v;
       const k = 190 + (hash(brick, r, n) >> 1), near = (du * du + dv * dv) * k / 256, w = dv < 0 ? dv * 0.42 : dv * 0.52, rough = 150 + (patches(Math.round(x), Math.round((r + 0.5) * V_MM), 420, p.id * 64 + (n & 63)) * 5 >> 3), wide = (du * du + w * w) * rough / 256;
-      e[c * WALL_ROWS + r] += near < peep * peep || (r === r0 && (c === c0 || c === c1)) || (r === r2 && c === c2) ? 130 : wide < WIDE * WIDE || (r <= CORE_TOP && Math.abs(x - mid) <= CORE) ? 55 : wide < WIDE * WIDE * 1.8 ? 25 : 0;
+      e[c * WALL_ROWS + r] += times * (near < peep * peep || (r === r0 && (c === c0 || c === c1)) || (r === r2 && c === c2) ? hole : wide < WIDE * WIDE || (r <= CORE_TOP && Math.abs(x - mid) <= CORE) ? way : wide < WIDE * WIDE * 1.8 ? RIM : 0);
     }
   }
-  batFloor(h, n, c) {
-    const p = h.piece, M = 2 * N, k = p.storey, x = p.bx * 500 + h.u, z = p.bz * 500 + h.v;
+  batFloor(h, n, times, c) {
+    const p = h.piece, M = 2 * N, k = p.storey, x = p.bx * 500 + h.u, z = p.bz * 500 + h.v, [way, hole] = perBlow(needOf(p));
     for (let uz = Math.floor((z - 1000) / F_MM); uz <= (z + 1000) / F_MM; uz++) for (let ux = Math.floor((x - 1000) / F_MM); ux <= (x + 1000) / F_MM; ux++) {
-      const i = ux + uz * M + k * M * M, dx = (ux + 0.5) * F_MM - x, dz = (uz + 0.5) * F_MM - z, d = (dx * dx + dz * dz) * (170 + (hash(ux, uz, n) >> 1)) / 256;
-      this.floorE[i] += d < 230 * 230 ? 130 : d < 780 * 780 ? 55 : d < 920 * 920 ? 25 : 0;
+      if (ux < 0 || uz < 0 || ux >= M || uz >= M) continue;
+      const dx = (ux + 0.5) * F_MM - x, dz = (uz + 0.5) * F_MM - z, d = (dx * dx + dz * dz) * (170 + (hash(ux, uz, n) >> 1)) / 256;
+      this.floorE[ux + uz * M + k * M * M] += times * (d < 230 * 230 ? hole : d < 780 * 780 ? way : 0);
     }
-    for (const q of this.pieces.byStorey[k]) if (q.kind === 'slab' && q.box.x0 * 1000 < x + 900 && q.box.x1 * 1000 > x - 900 && q.box.z0 * 1000 < z + 900 && q.box.z1 * 1000 > z - 900) { this.mark(q.id, { ...h, x, z }, n); c.touched.add(q.id); }
-    this.settleFloor(k, c);
+    const bay = this.frame.bayAt[Math.floor(x / 500) + Math.floor(z / 500) * N + k * N * N]; if (bay >= 0) this.blows[bay] += times;
+    this.stale.floors[k] ||= 1; for (const q of this.around(k, x, z)) c.touched.add(q.id);
   }
+  /** The squares of floor that show a blow at (x, z). */
+  around(k, x, z) { return this.pieces.byStorey[k].filter(q => q.kind === 'slab' && q.box.x0 * 1000 < x + 900 && q.box.x1 * 1000 > x - 900 && q.box.z0 * 1000 < z + 900 && q.box.z1 * 1000 > z - 900); }
+  markFloor(m) { const { piece: p } = m; m.x = p.bx * 500 + m.u; m.z = p.bz * 500 + m.v; for (const q of this.around(p.storey, m.x, m.z)) this.mark(q.id, m); }
   /** The wave has come from step `was` to step h.reach. */
   slam(h, was, c) {
     const r0 = was * 250, r1 = h.reach * 250, seed = h.x / QS + h.z / QS * 160 | 0, R = SLAM_MM, reached = d2 => d2 <= r1 * r1 && (was < 0 || d2 > r0 * r0);
@@ -240,36 +300,41 @@ export class Ruin {
       if (p.kind === 'wall') {
         if (was >= 0 && farD2(p.box) <= r0 * r0) continue;
         const a = p.axis === 'x', e = this.energy[p.id], first = was < 0 || d2 > r0 * r0;
-        if (first) this.mark(p.id, { slam: true, x: h.x, z: h.z }, seed);
+        if (first) this.mark(p.id, { slam: true, x: h.x, z: h.z, n: seed });
         for (let col = 0; col < p.cols; col++) {
           const u = Math.round((col + 0.5) * U_MM), x = a ? mm(p.box.x0) + u : mm(p.x), z = a ? mm(p.z) : mm(p.box.z0) + u, D = (x - h.x) ** 2 + (z - h.z) ** 2;
           if (!reached(D)) continue;
-          const far = Math.floor(256 * D / (R * R));                       // 0 at his feet, 256 at the rim
+          const force = 165 - Math.floor(Math.max(0, isqrt(D) - FLAT_MM) * 42 / 1000);           // ways to about 3 m, holes and cracks beyond
           for (let r = 0; r < WALL_ROWS; r++) {
             const rough = patches(x + z, r * 169 + 9000, 520, seed + p.id) + (hash(col >> 1, r, seed) >> 2), stub = r === 0 && hash(col >> 1, p.id, seed + 7) < 120;             // one row: 0.17 m, bodies step over it
-            e[col * WALL_ROWS + r] += stub ? 40 : Math.max(0, 175 - Math.floor(far * far * far * 0.0000048) + ((rough - 160) >> 1) - (r > 11 ? 14 : 0) - KEEP[Math.min(col, p.cols - 1 - col)] - (p.open[col - 1] || p.open[col + 1] ? 25 : 0));
+            e[col * WALL_ROWS + r] += stub ? 40 : Math.max(0, force + ((rough - 160) >> 1) - (r > 11 ? 14 : 0) - KEEP[Math.min(col, p.cols - 1 - col)] - (p.open[col - 1] || p.open[col + 1] ? 25 : 0));
           }
         }
-        c.touched.add(p.id); this.settleWall(p, c);
-      } else if (p.kind !== 'slab' && reached(d2)) this.kill(p, c, h.slam ? -1 - this.slams.length : 0);
+        c.touched.add(p.id); this.stale.walls.add(p.id);
+      } else if (p.kind !== 'slab' && reached(d2)) this.kill(p, c, -1);
     }
+    const shaken = d2 => reached(Math.max(d2, SHOCK_FROM * SHOCK_FROM));
+    for (const b of this.frame.bays) if (b.storey === h.storey + 1) { const d2 = boxD2(b.box); if (shaken(d2)) this.shock[b.id] += Math.max(0, SHOCK - Math.floor(isqrt(d2) * 5 / 1000)); }
+    const near = Math.min(POST_MM, r1);
+    this.pieces.posts.forEach((o, i) => { if (o.storey === h.storey && ((o.cx + 0.5) * 500 - h.x) ** 2 + ((o.cz + 0.5) * 500 - h.z) ** 2 <= near * near) this.losePost(i, c); });
     // his own floor and the ceiling over him suffer in patches
-    const M = 2 * N;
+    const M = 2 * N, { bays, bayAt } = this.frame;                            // the floor round the stairs only cracks
     for (const k of [h.storey, h.storey + 1]) {
       if (k < 1 || k >= this.pieces.byStorey.length) continue;
-      const share = k === h.storey ? 118 : 138, lim = Math.min(r1, R * 0.7), hit = k => Math.floor((k + 0.5) * F_MM);
+      const share = 90, lim = Math.min(r1, R * 0.7), hit = k => Math.floor((k + 0.5) * F_MM);
       for (let uz = Math.floor((h.z - lim) / F_MM); uz <= (h.z + lim) / F_MM; uz++) for (let ux = Math.floor((h.x - lim) / F_MM); ux <= (h.x + lim) / F_MM; ux++) {
         const x = hit(ux), z = hit(uz), D = (x - h.x) ** 2 + (z - h.z) ** 2;
         if (!reached(D) || D > (R * 0.7) ** 2 || (k === h.storey && D < 1100 * 1100)) continue;
+        const bay = ux < 0 || uz < 0 || ux >= M || uz >= M ? -1 : bayAt[(ux >> 1) + (uz >> 1) * N + k * N * N]; if (bay < 0 || bays[bay].hall) continue;
         this.floorE[ux + uz * M + k * M * M] += patches(x, z, 1100, seed + k) + (hash(ux, uz, seed) >> 3) - 16 + Math.floor(60 * D / (R * R * 0.49)) < share ? 110 : 20;
       }
-      for (const p of this.pieces.byStorey[k]) if (p.kind === 'slab') { const d2 = boxD2(p.box); if (d2 <= (R * 0.7) ** 2 && reached(d2)) this.mark(p.id, { slam: true, x: h.x, z: h.z }, seed); }
-      this.settleFloor(k, c);
+      for (const p of this.pieces.byStorey[k]) if (p.kind === 'slab') { const d2 = boxD2(p.box); if (d2 <= (R * 0.7) ** 2 && reached(d2)) { this.mark(p.id, { slam: true, x: h.x, z: h.z, n: seed }); c.touched.add(p.id); } }
+      this.stale.floors[k] ||= 1;
     }
   }
 
   settleWall(p, c) {
-    const e = this.energy[p.id], dead = this.dead[p.id], C = p.cols, was = dead.slice();
+    const e = this.energy[p.id], dead = this.dead[p.id], C = p.cols, was = dead.slice(), { cells, firm } = this.footing(p), foot = col => cells[col / 3 | 0] & 1, top = col => cells[col / 3 | 0] & 2, sound = cells.every(v => v & 1);
     for (let col = 0; col < C; col++) for (let r = 0; r < WALL_ROWS; r++) if (e[col * WALL_ROWS + r] >= FULL) dead[col] |= 1 << r;
     const has = (col, r) => col >= 0 && col < C && r >= 0 && !(dead[col] >> r & 1), ok = new Uint16Array(C);
     if (p.core === 'brick') for (let again = true; again;) {                 // until nothing more falls: only then is the result independent of the order of the blows
@@ -277,24 +342,23 @@ export class Ruin {
       for (let r = 0; r < WALL_ROWS; r++) {
         for (let col = 0; col < C; col++) {                                  // every brick rests on the one or two bricks under it, or is keyed into a post
           const first = col - (col + r & 1), a = first, b = first + 1;
-          if (has(col, r) && (r === 0 || [a, b].some(q => has(q, r) && (ok[q] >> r - 1 & 1)) || (p.firm[0] && first <= 0 && has(0, r) && col <= 1) || (p.firm[1] && first + 1 >= C - 1 && has(C - 1, r) && col >= C - 2))) ok[col] |= 1 << r;
+          if (has(col, r) && ((r === 0 && foot(col)) || (r > 0 && [a, b].some(q => has(q, r) && (ok[q] >> r - 1 & 1))) || (firm[0] && first <= 0 && has(0, r) && col <= 1) || (firm[1] && first + 1 >= C - 1 && has(C - 1, r) && col >= C - 2))) ok[col] |= 1 << r;
         }
-        if (r === TOP_ROW) this.span(p, r, has, ok);                          // lintels carry what is over an opening
+        if (r === TOP_ROW) this.span(p, firm, r, has, ok);                    // lintels carry what is over an opening
+        if (r === 0 && !sound) this.bridge(p, firm, has, ok, foot);
       }
       again = false; for (let col = 0; col < C; col++) { const d = ~ok[col] & 0xffff; if (d !== dead[col]) { dead[col] = d; again = true; } }
     } else {
       const post = new Uint16Array(C);                                         // studs (one per cell) hold as long as they reach the floor or the beam above
       for (let col = 0; col < C; col++) {
         if (p.core === 'stud' ? col % 3 !== 1 : false) continue;
-        for (let r = 0; r < WALL_ROWS && has(col, r); r++) post[col] |= 1 << r;
-        for (let r = WALL_ROWS - 1; r >= 0 && has(col, r); r--) post[col] |= 1 << r;
+        if (foot(col)) for (let r = 0; r < WALL_ROWS && has(col, r); r++) post[col] |= 1 << r;
+        if (top(col)) for (let r = WALL_ROWS - 1; r >= 0 && has(col, r); r--) post[col] |= 1 << r;
       }
-      for (let r = 0; r < WALL_ROWS; r++) for (let col = 0; col < C;) {        // laths and boards hang on them
-        if (!has(col, r)) { col++; continue; }
-        let end = col, held = p.firm[0] && col === 0;                        // a long wall is made of several pieces: only a post holds an end, not the piece next door
-        while (has(end, r)) { held ||= post[end] >> r & 1; end++; }
-        held ||= p.firm[1] && end === C;
-        for (; col < end; col++) if (held) ok[col] |= 1 << r;
+      // Laths and boards hang on them, and on the posts at the ends (a long wall is made of several pieces: the piece next door holds nothing), but reach only so far beyond.
+      for (let r = 0; r < WALL_ROWS; r++) for (const d of [1, -1]) for (let i = 0, far = LATH; i < C; i++) {
+        const col = d > 0 ? i : C - 1 - i; if (!has(col, r)) { far = LATH; continue; }
+        far = post[col] >> r & 1 || (!i && firm[d > 0 ? 0 : 1]) ? 0 : far + 1; if (far < LATH) ok[col] |= 1 << r;
       }
     }
     let gone = 0;
@@ -310,10 +374,18 @@ export class Ruin {
       if (left * 2 < all) this.kill(q, c);
     }
   }
-  span(p, r, has, ok) {
+  /** Bricks over a missing footing stay up as long as they are within 6 half bricks of one that is still there. */
+  bridge(p, firm, has, ok, foot) {
+    for (let col = 0; col < p.cols;) {
+      if (!has(col, 0)) { col++; continue; }
+      let end = col, held = firm[0] && col === 0; while (has(end, 0)) { held ||= ok[end] & 1; end++; } held ||= firm[1] && end === p.cols;
+      for (; col < end; col++) if (held) for (let d = 1; d <= 6; d++) if ((has(col - d, 0) && foot(col - d)) || (has(col + d, 0) && foot(col + d))) { ok[col] |= 1; break; }
+    }
+  }
+  span(p, firm, r, has, ok) {
     for (let col = 0; col < p.cols;) {
       if (!has(col, r)) { col++; continue; }
-      let end = col, held = p.firm[0] && col === 0; while (has(end, r)) { held ||= ok[end] >> r & 1; end++; } held ||= p.firm[1] && end === p.cols;
+      let end = col, held = firm[0] && col === 0; while (has(end, r)) { held ||= ok[end] >> r & 1; end++; } held ||= firm[1] && end === p.cols;
       const over = Array.from({ length: end - col }, (_, i) => p.open[col + i] >> r - 1 & 1);
       for (let i = 0; col < end; col++, i++) if (held && over[i]) ok[col] |= 1 << r;
     }
@@ -326,24 +398,36 @@ export class Ruin {
     return lim;
   }
   /** A floor holds as long as a short enough way to a beam is left. Units beyond their limit do not carry others, so the result depends only on what was broken. */
-  settleFloor(k, c) {
+  settleFloor(k, c, hard = false) {
     const M = 2 * N, o = k * M * M, { floor, floorE } = this, fell = [];
     let b = this.bounds?.[k];
-    if (!b) { b = { x0: M, z0: M, x1: 0, z1: 0 }; for (let i = 0; i < M * M; i++) if (floor[o + i]) { const x = i % M, z = (i / M) | 0; b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.z0 = Math.min(b.z0, z); b.z1 = Math.max(b.z1, z); } (this.bounds ??= [])[k] = b; }
+    if (!b) { b = { x0: M, z0: M, x1: 0, z1: 0 }; for (let i = 0; i < M * M; i++) if (this.floor0[o + i]) { const x = i % M, z = (i / M) | 0; b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.z0 = Math.min(b.z0, z); b.z1 = Math.max(b.z1, z); } (this.bounds ??= [])[k] = b; }
     for (let z = b.z0; z <= b.z1; z++) for (let i = b.x0 + z * M, end = b.x1 + z * M; i <= end; i++) if (floorE[o + i] >= FULL && floor[o + i] === 1) { floor[o + i] = 0; fell.push(i); }
-    if (!fell.length) return;                                                  // what held before still holds
+    if (!fell.length && !hard) return;                                         // what held before still holds
     const dist = (this.dist ??= new Uint8Array(M * M)).fill(0), edge = (this.edge ??= new Int32Array(M * M)); let n = 0;
     for (let z = b.z0; z <= b.z1; z++) for (let i = b.x0 + z * M, end = b.x1 + z * M; i <= end; i++) if (floor[o + i] === 2) { dist[i] = 1; edge[n++] = i; }
     const lim = (this.lims ??= [])[k] ??= this.reach(k);
     for (let q = 0; q < n; q++) { const i = edge[q], d = dist[i] + 1; for (let s = 0; s < 4; s++) { const j = s === 0 ? i - 1 : s === 1 ? i + 1 : s === 2 ? i - M : i + M; if (floor[o + j] === 1 && !dist[j] && d <= lim[j]) { dist[j] = d; edge[n++] = j; } } }
     for (let z = b.z0; z <= b.z1; z++) for (let x = b.x0; x <= b.x1; x++) { const i = x + z * M; if (floor[o + i] === 1 && !dist[i] && lim[i] !== 255) { floor[o + i] = 0; fell.push(i); } }
-    const owner = this.owner ??= (() => { const m = new Map(); for (const p of this.pieces) if (p.kind === 'slab') m.set(p.storey * 10000 + (p.bx / TILE) + (p.bz / TILE) * 100, p.id); return m; })();
-    for (const i of fell) { const x = i % M, z = (i / M) | 0, id = owner.get(k * 10000 + Math.floor(x / 8) + Math.floor(z / 8) * 100); c.out.push([id, x, z]); c.touched.add(id); this.boxCache[id] = null; this.ver[id]++; }
-    for (const p of this.pieces.byStorey[k] ?? []) {                          // furniture goes down with the floor under it
-      if ((p.kind !== 'prop' && p.kind !== 'rail') || this.gone[p.id]) continue;
+    if (!fell.length) return;
+    const cells = new Set(); for (const i of fell) { this.lose(i, k, c); cells.add((i % M >> 1) + (((i / M) | 0) >> 1) * N); }
+    this.stale.fell[k] = 1; for (const i of cells) this.touchCell(i + k * N * N);
+  }
+  /** Unit i of storey k has fallen. */
+  lose(i, k, c) {
+    const M = 2 * N, owner = this.owner ??= (() => { const m = new Map(); for (const p of this.pieces) if (p.kind === 'slab') m.set(p.storey * 10000 + (p.bx / TILE) + (p.bz / TILE) * 100, p.id); return m; })();
+    const x = i % M, z = (i / M) | 0, id = owner.get(k * 10000 + (x >> 3) + (z >> 3) * 100); c.out.push([id, x, z]); c.touched.add(id); this.boxCache[id] = null; this.ver[id]++;
+  }
+  /** Furniture and rails go down when a third of the floor under them has gone, rails also when they stick out more than a metre. The beam at the wall does not count for furniture: what stands on nothing else needs the floor beside it. */
+  dropThings(k, c) {
+    const M = 2 * N, o = k * M * M;
+    for (const p of this.pieces.byStorey[k] ?? []) {
+      const prop = p.kind === 'prop'; if ((!prop && p.kind !== 'rail') || this.gone[p.id]) continue;
       let all = 0, left = 0;
-      for (let z = Math.floor(p.box.z0 / F + 1e-6); z < p.box.z1 / F - 1e-6; z++) for (let x = Math.floor(p.box.x0 / F + 1e-6); x < p.box.x1 / F - 1e-6; x++) { all++; if (floor[o + x + z * M]) left++; }
-      if (left * 2 < all) this.kill(p, c);
+      for (let m = 0; !all && m <= (prop ? 2 : 0); m += 2) for (let z = Math.floor(p.box.z0 / F + 1e-6) - m; z < p.box.z1 / F + m - 1e-6; z++) for (let x = Math.floor(p.box.x0 / F + 1e-6) - m; x < p.box.x1 / F + m - 1e-6; x++) {
+        const f = this.floor[o + x + z * M]; if (prop && (f === 2 || !this.floor0[o + x + z * M])) continue; all++; if (f) left++;
+      }
+      if (left * 3 < all * 2 || (!prop && all - left > 4)) this.kill(p, c);     // with half of it over the hole it would hang in the air, and a long rail with more than a metre
     }
   }
 
@@ -416,7 +500,8 @@ export class Ruin {
     let h = 7;
     const add = v => { h = Math.imul(h ^ v, 0x01000193) >>> 0; };
     for (const d of this.dead) if (d) d.forEach(add);
-    this.floor.forEach((v, i) => { if (v !== this.floor0[i]) add(i); }); this.gone.forEach((g, i) => { if (g) add(i); });
+    this.floor.forEach((v, i) => { if (v !== this.floor0[i]) add(i); }); this.gone.forEach((g, i) => { if (g) add(i); }); this.postGone.forEach((g, i) => { if (g) add(i); });
+    for (const b of this.frame.bays) add(this.strain(b.id));
     return h;
   }
 }

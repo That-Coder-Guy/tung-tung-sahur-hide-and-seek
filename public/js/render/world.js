@@ -5,7 +5,7 @@
 // Characters and effects follow by themselves when they get the world's lightGrid and the same quality.
 import * as THREE from '../../vendor/three.module.min.js';
 import { CELL, GRID, STOREY_H, DOOR_H, FLOOR, STRUCT, WORLD, rng } from '../shared/constants.js';
-import { Ruin } from '../shared/fracture.js';
+import { Ruin, slamCode } from '../shared/fracture.js';
 import { LAYER as L, paintSurfaces } from './world-textures.js';
 import { Geo, STRIDE } from './world-geo.js';
 import { createMaterials, buildHalos } from './world-materials.js';
@@ -26,6 +26,8 @@ import { createWreck } from './wreck.js';
 import { createOpenBoxes } from './open-boxes.js';
 import { doorKind } from './things.js';
 import { createBoards } from './world-boards.js';
+import { createSag, cutSteps } from './sag.js';
+import { createCollapse } from './collapse.js';
 import { SHED, INNER_DOOR, METAL, CEILING, SOFFIT, FLOOR_PAINT } from './world-look.js';
 import { doorLeaf } from './house-parts.js';
 
@@ -54,7 +56,7 @@ function* build(level, quality) {
   const lightGrid = yield* lightGridSteps(level, lamps);
   if (!high) lightGrid.lean = leanMaterial;
   yield* paintSurfaces(high ? 256 : 128);
-  const mats = createMaterials(quality, lightGrid, time, tags);
+  const sag = createSag(level), mats = createMaterials(quality, lightGrid, time, tags, sag);
   const mesh = (name, geometry, material, shadow = false) => {
     const m = new THREE.Mesh(geometry, material); m.name = name;
     m.customDepthMaterial = mats.depth; m.castShadow = shadow && high; m.receiveShadow = high; m.matrixAutoUpdate = false;
@@ -84,7 +86,7 @@ function* build(level, quality) {
   still(() => buildLamps(solid, glow, halo, slices[0], survey.storeys[0], tags, lamps));
   yield;
   const boxes = createOpenBoxes(level, { tags, simple: !high, material: mats.surface });
-  const props = buildProps(level, { g: solid, glow, halo, tags, material: mats.moving, leafy: mats.leaves, shadows: high, lightGrid, time, boxes });
+  const props = buildProps(level, { g: solid, glow, halo, tags, material: mats.moving, leafy: mats.leaves, shadows: high, lightGrid, time, boxes, sag });
   group.add(props.group, boxes.seal(b => b.piece >= 0 && wreck.isDrawn(b.piece)));
   boxes.onMove = (b, open, dig) => props.search(b.prop, open, dig);
   boxes.onSwap = b => { for (const c of chunks) if ((c.space === b.space || c.space === null) && c.box.containsPoint(ball.center.set(b.x, b.y + 0.3, b.z))) if (b.state) { if (!untrimmed.includes(c)) untrimmed.push(c); } else if (shutting) shutting.add(c); else trim(c, true); };
@@ -101,7 +103,7 @@ function* build(level, quality) {
   open(mesh('lawn', ground.lawn, mats.surface), 2);                                                                            // after what stands on it, before the sky
   if (ground.path) open(mesh('path', ground.path, mats.ground), 2);
   if (water) open(mesh('water', water, mats.water), 1);
-  if (tiles.n) open(mesh('roofs', tiles.build(), mats.roof, true));
+  const roofs = tiles.n ? open(mesh('roofs', tiles.build(), mats.roof, true)) : null;
   if (glow.n) mesh('glow', glow.build(), mats.glow);
   if (glass.n) mesh('glass', glass.build(), mats.glass).renderOrder = 2;
   yield;
@@ -137,7 +139,7 @@ function* build(level, quality) {
       k.mesh.visible = on; if (!on || k.space === null || k.space < 0) continue;
       const far = out && k.box.distanceToPoint(c) > FAR[k.box.min.y > c.y ? 1 : 0] + (k.near ? BACK : 0); if (far === k.near) { k.near = !far; range(k); } if (far) bare[k.space] = 1;
     }
-    frustum.setFromProjectionMatrix(matrix); props.cull(s => rooms.visible(s) && !bare[s], near); boxes.cull(s => rooms.visible(s) && !bare[s], near); doors.cull(visible, near, eyeAt, focus); sky.cull?.(camera);
+    frustum.setFromProjectionMatrix(matrix); props.cull(s => rooms.visible(s) && !bare[s], near); boxes.cull(s => rooms.visible(s) && !bare[s], near, eyeAt); doors.cull(visible, near, eyeAt, focus); sky.cull?.(camera);
   }
   const frustum = new THREE.Frustum(), ball = new THREE.Sphere(), near = (x, y, z, r) => { ball.center.set(x, y, z); ball.radius = r; return frustum.intersectsSphere(ball); };
   const eyeAt = new THREE.Vector3(), visible = space => !looked || rooms.visible(space), range = k => k.geometry.setDrawRange(0, k.near ? k.alive : Math.min(k.shell, k.alive));
@@ -145,7 +147,7 @@ function* build(level, quality) {
   // ---- what breaks ----
   let shutting = null;                             // chunks of the static house that get furniture back: each one only once, however much of it shuts
   const together = fn => { shutting = new Set(); fn(); const all = shutting; shutting = null; for (const c of all) trim(c, true); };
-  let ruin = new Ruin(level), started = false, relight = 0, untrimmed = [], odd = false;
+  let ruin = new Ruin(level), started = false, relight = 0, untrimmed = [], odd = false, darker = 0;
   const paintOf = (p, cell) => {
     if (p.kind === 'slab') { const c = cell ?? p.cells[0], up = c + p.storey * A, [layer, color] = p.storey < K && level.floor[up] !== undefined ? survey.floorPaint(FLOOR_PAINT[level.floor[up]] ? level.floor[up] : FLOOR.GRAVEL, level.roomId[up]) : FLOOR_PAINT[FLOOR.GRAVEL]; 
       const under = p.storey ? level.roomId[up - A] : 0;
@@ -154,14 +156,16 @@ function* build(level, quality) {
     return { sides: (p.sides ?? NOWHERE).map(s => survey.wallPaint(s, p.storey, shed)) };
   };
   const postPaint = (space, k) => survey.wallPaint(space, k, false), roofPaint = r => ({ color: r.storey === 0 && survey.storeys[0].shed(r.cells[0] % A) ? SHED.roof : survey.paint.roof, layer: L.ROOF });
-  const wreck = createWreck(THREE, { level, ruin, mats, lightGrid, quality, paintOf, postPaint, roofPaint, storeyTag: k => TAGS * k });
-  group.add(wreck.group);
+  const wreck = createWreck(THREE, { level, ruin, mats, lightGrid, quality, paintOf, postPaint, roofPaint, storeyTag: k => TAGS * k, bends: p => sag.bends(p) });
+  const fall = createCollapse({ level, ruin, mats, sag, wreck, paintOf, quality, storeyTag: k => TAGS * k });
+  group.add(wreck.group, fall.group);
   yield;
   wreck.onSwap = (_space, ids) => {                // its picture of these is there: the static one goes in the same frame
     const changed = tags.update(ids, ruin, wreck.isDrawn);
     for (const id of ids) { const p = pieces[id]; if (p?.kind === 'prop') { props.setBroken(p.prop, wreck.isDrawn(id)); boxes.broken(p.prop); } if (p?.kind === 'door') doors.setBroken(p.door, wreck.isDrawn(id)); }
-    if (changed.length) relight = Math.max(relight, 0.01);
+    if (changed.length) relight = Math.max(relight, 0.01); footing ||= ids.some(id => pieces[id]?.kind === 'slab');
   };
+  let footing = false; const fallen = (x, y, z) => { const i = Math.floor(x / CELL * 2) + Math.floor(z / CELL * 2) * N * 2 + Math.round(y / STOREY_H) * A * 4; return !!ruin.floor0[i] && !ruin.floor[i]; };
   const boards = createBoards(level, mats.moving, { ruin, wreck, high });
   group.add(boards.group);
   const holes = { gone: (cell, k) => ruin.cellOpen(k, cell), slabGone: (cell, k) => ruin.slabOpen(k, cell), propGone: id => ruin.isGone(tags.prop[id]) }, dark = new Set();
@@ -178,13 +182,32 @@ function* build(level, quality) {
     }
     if (n === c.alive && !always) return; c.alive = n; c.shell = shell; range(c); index.needsUpdate = true;
   }
+  sag.onWorse = (list, fresh) => { wreck.bend(); self.onStrain?.(list, fresh); };
   for (const c of chunks) c.full = c.shell;
+  // ---- what sags ----
+  const { array: built } = chunks[0].geometry.attributes.position.data, leave = o => tags.isStuff(built[o + STRIDE - 1] % TAGS) || !sag.beside(built[o], built[o + 2]);
+  /** Gives a room corners at whole metres and a vertex buffer of its own. What stands in it stays as it is. */
+  function* cutChunk(c) {
+    const old = c.geometry, m = yield* cutSteps(built, c.all, c.all.length, STRIDE, { skip: leave, stops: [c.full] }), g = solid.geometry(new THREE.InterleavedBuffer(m.v.slice(0, m.n * STRIDE), STRIDE), m.index, m.n);
+    g.boundingBox = old.boundingBox; g.boundingSphere = old.boundingSphere.clone(); g.boundingSphere.radius += 0.4; c.geometry = c.mesh.geometry = g; c.all = g.index.array.slice(); c.full = m.marks[0]; c.alive = -1; trim(c);
+  }
+  for (const c of chunks) if (c.space !== null) {        // cloth is fine enough
+    const { geometry, all, full } = c; sag.add(c.box, () => cutChunk(c), () => { c.geometry.dispose(); c.geometry = c.mesh.geometry = geometry; c.all = all; c.full = full; c.alive = -1; trim(c); });
+  }
+  if (roofs) {
+    const { geometry } = roofs, tiles = geometry.attributes.position.data.array; geometry.computeBoundingBox();
+    sag.add(geometry.boundingBox, function* () {
+      const m = yield* cutSteps(tiles, geometry.index.array, geometry.index.count, STRIDE), g = solid.geometry(new THREE.InterleavedBuffer(m.v.slice(0, m.n * STRIDE), STRIDE), m.index, m.n); g.computeBoundingSphere(); g.boundingSphere.radius += 0.4; roofs.geometry = g;
+    }, () => { roofs.geometry.dispose(); roofs.geometry = geometry; });
+  }
   function setRuin(next, change) {
     ruin = next; if (!change) return;
     const fresh = !!change.fresh || !started; started = true;
     if (fresh) for (const id of [...rooms.keyed.keys()]) rooms.set(id, null);
     for (const id of change.touched) { if (ruin.ver[id] || !fresh) house.pierce(id, ruin); const p = pieces[id]; dark.add(Math.min(K - 1, p.storey)); if (p.kind === 'slab' && p.storey) dark.add(p.storey - 1); }
-    wreck.change(ruin, fresh ? { ...change, fresh: true } : change); boards.settle(ruin, fresh);
+    if (fresh || change.fallen?.length) { const holds = id => tags.beamHolds(id, ruin), ids = fresh ? tags.beams : change.fallen.filter(o => o.kind === 'beam').map(o => tags.beamAt(o.cx + o.cz * N + o.storey * A)); tags.update(ids, ruin, id => !holds(id)); }
+    sag.set(ruin, fresh);
+    wreck.change(ruin, fall.change(ruin, fresh ? { ...change, fresh: true } : change)); boards.settle(ruin, fresh);
     if (fresh) { wreck.flush(null); wreck.update(0, {}); for (const c of chunks) trim(c); untrimmed = []; dark.clear(); relight = 0; if (ruin.log.length || lightGrid.changed) rebake(true); lightGrid.changed = ruin.log.length > 0; } else { relight = 0.5; lightGrid.changed = true; }
   }
 
@@ -225,8 +248,10 @@ function* build(level, quality) {
   /** Everything in it that is drawn, in sets of n. */
   function things(root, n = Infinity) { const out = []; root.traverse(o => { if (o.geometry) { if (!out.length || out[out.length - 1].size >= n) out.push(new Set()); out[out.length - 1].add(o); } }); return out; }
 
-  return {
-    group, lightGrid, sky: sky.group, moon: lights.moon, wreck, rooms,
+  const self = {
+    /** onStrain([[bay, phase before, phase now], ...], fresh): what a change has made worse; fall.onFall(bay, x, z) and fall.onThud(x, y, z, storey) tell when it comes down. */
+    onStrain: null,
+    group, lightGrid, sky: sky.group, moon: lights.moon, wreck, rooms, sag, fall,
     /** 0..1, may change at any time without a rebuild: less than 1 thins out the grass and redraws the shadow map every other frame. */
     detail: 1,
     /**
@@ -239,8 +264,9 @@ function* build(level, quality) {
       doors.update(dt, opened, boards.holds); together(() => { boxes.searching(searching); boxes.update(dt); });
       if (camera) look(camera, focus);
       const cam = camera ? eyeAt : null;
-      wreck.update(dt, { eye: cam ?? undefined, visible });
-      props.update(dt, focus ?? cam); boards.update(dt, building); if (!wreck.busy || odd) lightGrid.update();       // not both in every frame
+      sag.update(dt); wreck.update(dt, { eye: cam ?? undefined, visible }); fall.update(dt);
+      if (footing) { footing = false; props.ground(fallen); }
+      props.update(dt, focus ?? cam); boards.update(dt, building); if (wreck.spent < 1.5 || ++darker > 5) { darker = 0; lightGrid.update(); }       // not both in one frame, but not much later either
       if (relight > 0 && (relight -= dt) <= 0) { rebake(false); untrimmed = [...chunks]; }       // once things have settled
       if (untrimmed.length) trim(untrimmed.pop());
       if (cam && rooms.visible(-1)) grass.update(cam, this.detail);
@@ -265,7 +291,7 @@ function* build(level, quality) {
       return rooms.boxVisible(matrix.elements, s, { min: { x: x - 0.7, y: y - 1.2, z: z - 0.7 }, max: { x: x + 0.7, y: y + 1.4, z: z + 0.7 } });
     },
     /** A slam at x, y, z, `age` seconds ago; call it every frame while its wave runs. The lamps of the house flicker. */
-    slam({ age }) { if (age < 1.1) lightGrid.uniforms.uLgPower.value = 1 - 0.6 * Math.exp(-2.2 * age) * (0.5 + 0.5 * Math.sin(age * 47 + Math.sin(age * 31) * 2)); },
+    slam({ age }) { sag.slammed(age); if (age < 1.1) lightGrid.uniforms.uLgPower.value = 1 - 0.6 * Math.exp(-2.2 * age) * (0.5 + 0.5 * Math.sin(age * 47 + Math.sin(age * 31) * 2)); },
     get stats() { let n = 0; for (const r of rooms.rects) if (r.length) n++; return { rooms: n, steps: rooms.steps }; },
     /**
      * Uploads every buffer and texture and links every shader, hidden and off-screen things included, by drawing two frames
@@ -286,19 +312,25 @@ function* build(level, quality) {
         if (gone) return;
       }
       wreck.warmUp?.(120); await new Promise(next => setTimeout(next)); if (gone) return;
+      if (!ruin.log.length) {                                                           // and a rehearsal of what sags and falls
+        const broken = new Ruin(level), mid = pieces.find(p => p.kind === 'prop' && !p.storey) ?? pieces[0]; broken.slamTo(slamCode(pieces, mid.x, mid.z, 0), 9); sag.warmUp(broken, 50, () => fall.warmUp(broken, 90)); await new Promise(next => setTimeout(next)); if (gone) return;
+        const t1 = performance.now(); for (const c of chunks) if (c.space !== null) { if (performance.now() - t1 > 50) break; for (const _ of cutSteps(built, c.all, c.all.length, STRIDE, { skip: leave, stops: [c.full] })) if (performance.now() - t1 > 50) break; }
+        await new Promise(next => setTimeout(next)); if (gone) return;
+      }
       dress(1); scene.add(extras.group);
       for (const some of things(scene, 12)) { expose(renderer, scene, camera, some); await new Promise(next => setTimeout(next)); if (gone) return; }       // a few at a time: the page keeps answering
       dress(0.5); expose(renderer, scene, camera, things(extras.group)[0]);
     },
-    doorPulse: doors.pulse, spotShake: props.shake, spotOpen: props.open,
+    doorPulse: doors.pulse, doorBang: doors.bang, spotShake: props.shake, spotOpen: props.open,
     dispose() {
       gone = true;
       group.removeFromParent();
       extras?.cast.forEach(c => c.dispose());
       for (const o of owned) o.dispose();
-      props.dispose(); boxes.dispose(); doors.dispose(); boards.dispose(); wreck.dispose(); tags.dispose(); sky.dispose(); lights.dispose(); mats.dispose(); lightGrid.dispose();
+      props.dispose(); boxes.dispose(); doors.dispose(); boards.dispose(); wreck.dispose(); fall.dispose(); for (const c of chunks) c.geometry.dispose(); roofs?.geometry.dispose(); tags.dispose(); sag.dispose(); sky.dispose(); lights.dispose(); mats.dispose(); lightGrid.dispose();
     },
   };
+  return self;
 }
 
 /** Swinging door leaves: two instanced meshes (inner and outer doors). */
@@ -308,7 +340,7 @@ function createDoors(level, slices, survey, material, high) {
     const { yaw, dir } = hinge(slices[d.storey], survey.storeys[d.storey], d), half = d.w / 2, i = Math.floor(d.x / CELL) + Math.floor(d.z / CELL) * N + d.storey * A;
     // local leaf: hinge at the origin, leaf along +x
     const base = new THREE.Matrix4().makeRotationY(yaw).setPosition(d.x - Math.cos(yaw) * half, d.y + 0.012, d.z + Math.sin(yaw) * half);
-    return { base, dir, angle: 0, speed: 0, pulse: 0, moving: true, broken: false, shown: true, spaces: beside(level, i), door: d, shed: isShedDoor(survey, d) };
+    return { base, dir, angle: 0, speed: 0, pulse: 0, wild: 0, moving: true, broken: false, shown: true, spaces: beside(level, i), door: d, shed: isShedDoor(survey, d) };
   });
   for (const exterior of [false, true, 'patio']) {
     const items = leafs.filter(l => (!l.shed && doorKind(l.door)) === exterior);          // a shed has a plain door, tinted to bare wood
@@ -334,15 +366,17 @@ function createDoors(level, slices, survey, material, high) {
         const target = open[l.door.id] && !held(l.door.id) ? DOOR_OPEN : 0;
         if (!l.moving && l.angle === target) continue;
         // critically damped swing, plus a rattle after a pulse
-        for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 60) { const h = Math.min(left, 1 / 60); l.speed += ((target - l.angle) * 190 - l.speed * 22) * h; l.angle += l.speed * h; }
+        for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 60) { const h = Math.min(left, 1 / 60); l.speed += ((target - l.angle) * (l.wild ? 1000 : 190) - l.speed * (l.wild ? 42 : 22)) * h; l.angle += l.speed * h; }
         l.pulse = Math.max(0, l.pulse - dt * 2.4);
-        if (Math.abs(l.angle - target) < 0.002 && Math.abs(l.speed) < 0.02 && !l.pulse) { l.angle = target; l.speed = 0; l.moving = false; } else l.moving = true;
+        if (Math.abs(l.angle - target) < 0.002 && Math.abs(l.speed) < 0.02 && !l.pulse) { l.angle = target; l.speed = 0; l.moving = false; l.wild = 0; } else l.moving = true;
         const a = l.dir * (Math.max(0, l.angle) + Math.sin(l.pulse * 26) * l.pulse * 0.07);
         l.at.copy(turn.makeRotationY(a).premultiply(l.base)); stale = true;
       }
       if (stale) place();
     },
     setBroken(id, on) { const l = leafs[id]; if (l.broken !== on) { l.broken = on; stale = true; } },
+    /** Sahur has run into it: it is open in an eighth of a second and rattles. */
+    bang(id) { const l = leafs[id]; if (l) { l.wild = l.pulse = 1; l.moving = true; } },
     pulse(id) { const l = leafs[id]; if (l) { l.pulse = 1; l.moving = true; } },
     dispose() { for (const m of meshes) { m.geometry.dispose(); m.dispose(); } },
   };

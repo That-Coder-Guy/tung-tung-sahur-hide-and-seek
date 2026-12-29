@@ -18,7 +18,7 @@ import { getBoxes } from '../shared/arms.js';
 import { Geo, STRIDE } from './world-geo.js';
 
 const OPEN_S = 0.55, SHUT_S = 0.3, LATE = 0.45;         // seconds from shut to open and back; share of that by which the last part is late
-const REACH = 1.7;                                      // metres round the middle of a piece in which all of this happens
+const REACH = 1.7, BARE = 7;                                     // metres round the middle of a piece in which all of this happens; on phones, how near the eye must be to see the small things in it
 const ELSEWHERE = [[-0.2, 0], [0.2, 0], [0, 0.18], [-0.4, 0], [0.4, 0], [-0.2, 0.18], [0.2, 0.18], [-0.6, 0.1], [0.6, 0.1], [0, 0.4]];         // where else something may lie
 const back = k => { const c = 1.9, q = k - 1; return 1 + (c + 1) * q * q * q + c * q * q; };          // shoots a little over its mark
 const out = k => 1 - (1 - k) ** 3, clamp01 = v => Math.min(1, Math.max(0, v));
@@ -86,7 +86,7 @@ export function createOpenBoxes(level, { tags, simple = false, material }) {
   /** Which boxes are drawn here has changed. */
   function relist() {
     list = false; let n = 0; const all = index.array;
-    for (const b of boxes) if (b.state && b.shown && !gone(b)) for (let i = b.i0; i < b.i1; i++) all[n++] = k.idx[i];
+    for (const b of boxes) if (b.state && b.shown && !gone(b)) for (const p of b.parts) if (!b.far || !(p.loot || p.size === 1)) for (let i = p.i0; i < p.i1; i++) all[n++] = k.idx[i];
     mesh.geometry.setDrawRange(0, n); mesh.visible = n > 0; if (n) { index.clearUpdateRanges(); index.addUpdateRange(0, n); index.needsUpdate = true; }
   }
   /** From the static house into this mesh and back. */
@@ -105,7 +105,7 @@ export function createOpenBoxes(level, { tags, simple = false, material }) {
     kit(prop, g, space) {
       const b = byProp.get(prop.id); if (!b) return closedKit(g);
       b.space = space; b.tag = tags.shut?.(b.piece) ?? 0; b.v0 = k.n; b.i0 = k.ni; const dice = rng(level.seed * 53 + prop.id * 389 + 11);
-      const record = (part, ...fns) => { k.tag = g.tag; k.storey = prop.storey ?? 0; part.frame = g.m.clone(); part.v0 = k.n; for (const fn of fns) fn?.(k); part.v1 = k.n; b.v1 = k.n; b.i1 = k.ni; b.parts.push(part); };
+      const record = (part, ...fns) => { k.tag = g.tag; k.storey = prop.storey ?? 0; part.frame = g.m.clone(); part.v0 = k.n; part.i0 = k.ni; for (const fn of fns) fn?.(k); part.v1 = k.n; b.v1 = k.n; part.i1 = b.i1 = k.ni; b.parts.push(part); };
       const closed = fn => { const was = g.tag; if (b.tag) g.tag = b.tag; fn(g); g.tag = was; };
       b.v1 = k.n; b.i1 = k.ni;
       return {
@@ -138,8 +138,9 @@ export function createOpenBoxes(level, { tags, simple = false, material }) {
       for (const b of boxes) if (b.search && !now?.some(([i]) => i === b.index)) b.search = 0;
       for (const [i, share] of now ?? []) { const b = boxes[i]; if (!b || b.goal || gone(b)) continue; b.search = Math.max(0.01, share); wake(b, true); }
     },
-    /** Only what stands in a visible room, visible(space), and in the picture, near(x, y, z, radius), is drawn. */
-    cull(visible, near) {
+    /** Only what stands in a visible room, visible(space), and in the picture, near(x, y, z, radius), is drawn; on phones far from the eye without the small things that lie in it. */
+    cull(visible, near, eye) {
+      if (simple && eye) for (const b of boxes) if (b.state) { const far = Math.hypot(b.x - eye.x, b.y + 0.5 - eye.y, b.z - eye.z) > (b.far ? BARE - 1 : BARE); if (far !== !!b.far) { b.far = far; list = true; } }
       for (const b of boxes) { const on = visible(b.space) && near(b.x, b.y + 0.8, b.z, b.type === 'car' ? 2.6 : REACH); if (on !== b.shown) { b.shown = on; if (b.state) list = true; } }
       if (list) relist();
       for (const b of boxes) if (b.state && b.shown && b.dirty) write(b);

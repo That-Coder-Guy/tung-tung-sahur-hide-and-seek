@@ -4,12 +4,13 @@ import {
   PHASE, ROLE, SWING, SPOT, DOOR, CALL, TAUNT, NOISE, FINAL, SCORE, SWING_SLOW, FINAL_SPEEDUP, RESULTS_MS, TICK_MS,
   MAX_PLAYERS, MIN_PLAYERS, PLAYER_COLORS, DEFAULT_SETTINGS, SLAM, BOARD, SEND_MS, angDiff, clamp, rng, STOREY_H, STEP_UP, storeyAt, ears,
 } from './constants.js';
-import { hitCode, slamCode } from './fracture.js';
-import { makeWorld, applyChange, createActor, stepActor, raycast, lineOfSight, checkMove, overlaps, floorUnder, JUMP_REACH } from './physics.js';
+import { hitCode, needOf, slamCode, CODES, REACH_STEP } from './fracture.js';
+import { Collapse, COLLAPSE } from './collapse.js';
+import { makeWorld, applyChange, createActor, stepActor, raycast, lineOfSight, checkMove, overlaps, floorUnder, shoveDoors, JUMP_REACH } from './physics.js';
 import { getBreakables, getOpenings, holdsBoards, breakDistance, panesBetween } from './breakables.js';
 import { BotBrain } from './bots.js';
 import { Defence } from './defence.js';
-import { ARMS, ITEM, WOOD, SEARCH, PICKED_UP, JOB, THING, DRAG_SPEED, JUMP_REST_MS, PANIC_R, emptyBag, getBoxes, goalFor, isDown, newWood, dirOf, yawOf } from './arms.js';
+import { ARMS, ITEM, WOOD, SEARCH, PICKED_UP, JOB, THING, STUN, DRAG_SPEED, JUMP_REST_MS, PANIC_R, emptyBag, getBoxes, goalFor, callRest, isDown, newWood, dirOf, yawOf } from './arms.js';
 import { cleanName, cleanColor, cleanSettings, MAX_EVENTS, VERSION } from './protocol.js';
 
 const REACH_SLACK = 0.8;               // metres of latency forgiveness on doors and spots
@@ -21,6 +22,7 @@ const LEADER_PATIENCE_MS = 1500;       // a leader who has gone quiet loses the 
 const HOUSES = 3, HOUSE_EVERY_MS = 3000;     // building a house stops the game for a moment: a leader may ask for this many in a row, then one per interval
 const CALL_LINGER_MS = 1000;           // a finished call stays in the snapshot this long
 const DOOR_GRACE_MS = 400;             // after a door shuts or is boarded up, players who still saw it open may finish walking through
+const SHOVE_NOISE_MS = 1000;           // a door that somebody keeps shutting in front of him bangs once in this time
 const BOARD_SETTLE_MS = 700;           // boards that just went up or came down: a late "board" was meant for the opposite
 const JOB_DRIFT = 0.6;                 // metres; whoever walks further while hammering or searching has given up
 const IN_OPENING = 0.05;               // a body whose centre is this close to the hole in the wall stands in it
@@ -283,6 +285,8 @@ export class Sim {
     this.doorPiece = this.level.doors.map(d => this.pieces.findIndex(b => b.door === d.id));
     this.spotPiece = this.level.spots.map(s => this.pieces.findIndex(b => b.spot === s.id));
     this.doorT = this.level.doors.map(() => -1e9);                // when each door last moved
+    this.shoveT = this.level.doors.map(() => -1e9);               // when he last ran one open
+    (this.collapse ??= new Collapse(this)).reset();
     this.openings = getOpenings(this.level);
     this.doorOpening = this.level.doors.map(d => this.openings.findIndex(o => o.door === d.id));
     this.boardT = this.openings.map(() => -1e9);                  // when boards last went up or came down
@@ -469,10 +473,11 @@ export class Sim {
     p.yaw = cs.yaw;
     p.pitch = cs.pitch;
     const settling = isSlamming(p, this.t) && this.t - p.slamAt < SLAM_SETTLE_MS, stunned = this.t < p.stunUntil || (p.role === 'seeker' && this.t < this.wood.joltUntil);
-    if (moveMods(this, p).frozen && !settling && !stunned && !p.job) { aux.moveT = this.t; return; }
+    if (moveMods(this, p).frozen && !settling && !stunned && !p.job) { this.sink(p, cs); aux.moveT = this.t; return; }
     const role = p.role === 'seeker' ? 'seeker' : 'hider', dt = this.t - aux.moveT, slow = p.role === 'seeker' ? this.defence.speedLimit(aux.lag) : 1;
     const speed = slow < 1 && this.phaseEnd - this.t > FINAL.lastMs ? slow / FINAL_SPEEDUP : slow;       // checkMove allows for the haste of the last seconds, all the time
-    const check = () => checkMove(this.world, role, p, cs, dt, aux.credit, { guard: aux.guard, now: this.t, speed });
+    if (role === 'seeker' && !stunned) this.shove(p, cs.x - p.x, cs.z - p.z);
+    const check = () => checkMove(this.world, role, p, cs, dt, aux.credit, { guard: aux.guard, now: this.t, speed, doors: role !== 'seeker' });      // no leaf stops him, only boards
     let move = check();
     if (!move.ok) move = this.asBeforeShut(p, check) ?? move;
     if (stunned && Math.hypot(cs.x - aux.knockX, cs.z - aux.knockZ) > KNOCK_MAX + body(p).sprint * (aux.lag + KNOCK_NEWS_MS) / 1000) move = { ...move, ok: false };      // knocked down, not running
@@ -482,6 +487,13 @@ export class Sim {
     aux.moveT = this.t;
     if (move.ok) Object.assign(p, { x: cs.x, y: cs.y, z: cs.z, crouch: cs.crouch && body(p).canCrouch, sprint: cs.sprint, air: cs.air, moving: cs.moving });
     if (p.job && (p.air || Math.hypot(p.x - aux.jobX, p.z - aux.jobZ) > JOB_DRIFT)) this.dropJob(p);
+  }
+
+  /** Whoever cannot move, because he is held, lies there or slams, still goes down with the floor under him: that much his client is believed. */
+  sink(p, cs) {
+    if (p.spot >= 0 || cs.y > p.y - 0.02 || Math.hypot(cs.x - p.x, cs.z - p.z) > 0.5) return;
+    const floor = floorUnder(this.world, p.x, p.y + 0.02, p.z, body(p).radius);
+    if (floor < p.y - 0.02) { p.y = Math.max(cs.y, floor); p.air = p.y > floor + 0.05; }
   }
 
   /** checkMove judges single moves; this adds them up. Jumps start from something and end soon. Remembers ledges that have just been smashed. */
@@ -526,7 +538,7 @@ export class Sim {
   /** Runs one action of a human or bot. Everything is re-checked; whatever is not allowed is silently dropped. */
   act(p, [, type, ...args]) {
     const leads = p.id === this.leaderId, able = p.status === 'alive' && this.t >= p.stunUntil, free = able && p.spot < 0;
-    const hides = p.role === 'hider' && able, seeks = p.role === 'seeker' && this.phase === PHASE.SEEKING && !isSlamming(p, this.t) && this.t >= this.wood.joltUntil && !isDown(this.wood, this.t);
+    const hides = p.role === 'hider' && able, seeks = p.role === 'seeker' && this.phase === PHASE.SEEKING && !isSlamming(p, this.t) && this.t >= p.stunUntil && this.t >= this.wood.joltUntil && !isDown(this.wood, this.t);
     const hunted = hides && this.phase === PHASE.SEEKING;
     switch (type) {
       case 'start': if (leads && this.phase === PHASE.LOBBY) this.startMatch(); break;
@@ -591,6 +603,14 @@ export class Sim {
   isDoorwayBlocked({ box }) {
     return this.players.some(q => q.status === 'alive' && q.spot < 0
       && distToBox(box, q.x, q.z) < body(q).radius && q.y < box.y1 && q.y + body(q).height > box.y0);
+  }
+
+  /** Tung Tung runs shut doors open, along the step (dx, dz) he has made or is about to make. */
+  shove(p, dx, dz) {
+    for (const id of shoveDoors(this.world, p, dx, dz, Math.hypot(dx, dz))) {
+      if (this.t - this.shoveT[id] < SHOVE_NOISE_MS) { this.doorT[id] = this.t; continue; }
+      this.shoveT[id] = this.t; this.setDoor(id, true, p);
+    }
   }
 
   setDoor(id, open, by) {
@@ -686,7 +706,7 @@ export class Sim {
 
   startCall(p) {
     if (this.t < p.callReadyAt - TIMER_SLACK_MS || this.call) return;
-    p.callReadyAt = this.t + CALL.cooldownMs;
+    p.callReadyAt = this.t + callRest(this.wood.kids);
     const targets = this.freeHiders.filter(q => ears(q, p) <= CALL.radius && !this.looksAt(p, q)).map(q => q.id);
     this.call = { at: this.t, by: p.id, x: p.x, y: p.y, z: p.z, targets, answered: [], failed: [], done: false };
     this.emit('call', { by: p.id, x: p.x, y: p.y, z: p.z });
@@ -839,11 +859,14 @@ export class Sim {
       const hit = raycast(this.world, x, hand, z, dx, dy, dz, reach), b = this.pieces[hit?.solid.brk], y = hand + dy * hit?.dist;
       return b && (b.kind === 'wall' ? !low || y > b.box.y0 + STEP_UP : steep && b.kind === 'slab') && { piece: b, d: hit.dist, at: { x: x + dx * hit.dist, y, z: z + dz * hit.dist } };
     };
-    // A blow that has been struck already does nothing more: the next one lands beside it. Whoever goes on beating the floor works back to his own feet, and falls.
-    const { ruin } = this.world, spent = ({ piece: b, at }) => ruin.log.includes(ruin.aim(hitCode(b, at.x, at.y, at.z, p.x, hand, p.z)));
+    // Where there is a way through already a blow does nothing more: the next one lands beside it. Whoever goes on beating the floor works back to his own feet, and falls.
+    const { ruin } = this.world, spent = ({ piece: b, at }) => ruin.isSpent(hitCode(b, at.x, at.y, at.z, p.x, hand, p.z));
+    // A wall he has begun to open comes before the one behind it that shows through the peephole.
+    const begun = ({ piece: b, at }) => { const m = !steep && ruin.places.get(ruin.aim(hitCode(b, at.x, at.y, at.z, p.x, hand, p.z))); return m && m.blows < needOf(b) ? 0.5 * m.blows / needOf(b) : 0; };
     for (const [turn, tilt] of steep ? STEEP_FAN : WALL_FAN) {
       const hit = steep ? cast(turn, Math.sign(p.pitch) * Math.min(1.5, Math.abs(p.pitch) + tilt), SWING.range + 0.2) : cast(turn, -0.08, SWING.range) || cast(turn, -0.65, SWING.range, true);
-      if (hit && !(steep && spent(hit))) consider(hit, (steep ? 1.5 : hit.d) + Math.abs(turn) * 0.6 + (tilt > 0 ? tilt * 0.25 : -tilt * 0.6) + (!steep && spent(hit) ? 9 : 0));
+      const more = hit ? begun(hit) : 0;
+      if (hit && !(steep && spent(hit))) consider(hit, (steep ? 1.5 : hit.d) + Math.abs(turn) * 0.6 + (tilt > 0 ? tilt * 0.25 : -tilt * 0.6) + (!steep && !more && spent(hit) ? 9 : 0) - more + (steep && p.pitch < 0 && hit.piece.kind === 'wall' ? 1 : 0));      // who beats the floor beside a wall means the floor, also when the next board is under his own feet
     }
     if (steep && p.pitch < 0) {                                                // once the hole before him is wide enough for him, the boards he stands on are next
       const far = Math.min(1, HAND / Math.tan(-p.pitch)), open = floorUnder(this.world, p.x - Math.sin(p.yaw) * far, p.y + 0.05, p.z - Math.cos(p.yaw) * far, ROLE.seeker.radius) < p.y - 0.5;
@@ -891,7 +914,9 @@ export class Sim {
 
   stepSlam(seeker, dt) {
     if (seeker.slamAt && !this.slam && this.t >= seeker.slamAt + SLAM.windupMs) {
-      this.slam = { at: seeker.slamAt + SLAM.windupMs, x: seeker.x, y: floorUnder(this.world, seeker.x, seeker.y, seeker.z, 0.3), z: seeker.z, by: seeker.id };
+      const { ruin } = this.world, full = CODES * Math.floor(SLAM.radius / REACH_STEP); let { x } = seeker;
+      while (ruin.log.includes(slamCode(this.pieces, x, seeker.z, storeyAt(seeker.y)) + full)) x += x < 20 ? REACH_STEP : -REACH_STEP;       // the same spot twice would do nothing
+      this.slam = { at: seeker.slamAt + SLAM.windupMs, x, y: floorUnder(this.world, seeker.x, seeker.y, seeker.z, 0.3), z: seeker.z, by: seeker.id };
       for (const aux of this.aux.values()) Object.assign(aux, { waveDone: false, waveT: 0 });
       this.emit('impact', { by: seeker.id, x: seeker.x, y: this.slam.y, z: seeker.z });
     }
@@ -931,8 +956,8 @@ export class Sim {
   }
 
   /**
-   * A kid off his feet for `ms`, thrown towards (dx, dz). kind: 0 slam, 1 blast, 2 his own shotgun, 3 the spin of a rocket. A client
-   * launches its own actor when it sees stunUntil rise; bots are launched here.
+   * A kid off his feet for `ms`, thrown towards (dx, dz). kind: see STUN in arms.js. A client launches its own actor when it sees stunUntil
+   * rise; bots are launched here.
    */
   tumble(p, { dx, dz, v, up, ms, kind }) {
     Object.assign(p, { stunUntil: Math.max(p.stunUntil, this.t + ms), stunDir: dirOf(dx, dz), stunKind: kind });
@@ -945,6 +970,28 @@ export class Sim {
     const aux = this.aux.get(p.id), yaw = yawOf(dir);
     Object.assign(aux, { knockX: p.x, knockZ: p.z, credit: undefined, moveT: this.t });
     if (p.bot && (v || up)) Object.assign(aux.actor, { vx: -Math.sin(yaw) * v, vz: -Math.cos(yaw) * v, vy: up, grounded: false });
+  }
+
+  /**
+   * A falling floor has got somebody: he was on it (how 'ride') or under it ('under'). A kid only lies there for a moment. It costs Tung Tung
+   * wood, see Defence.crushed. The one place to change what a collapse does to people.
+   */
+  crush(p, { bay, how }) {
+    const aux = this.aux.get(p.id);
+    if (p.role === 'seeker' && !this.defence.crushed(p, bay, how)) return;
+    p.stunUntil = Math.max(p.stunUntil, this.t + COLLAPSE.stunMs); p.stunKind = STUN.CRUSH;
+    this.dropJob(p); aux.swing = null;
+    Object.assign(aux, { knockX: p.x, knockZ: p.z, credit: undefined, moveT: this.t });
+    this.emit('knock', { target: p.id });
+  }
+
+  /** Whatever Tung Tung lands on after a deep fall is firewood: on a table under the rim of a hole he could neither stand nor get off. */
+  crashOnto(p) {
+    const r = ROLE.seeker.radius;
+    for (const b of this.pieces) if (b.kind === 'prop' && !this.isBroken(b.id) && Math.abs(b.box.y1 - p.y) < 0.1 && p.x + r > b.box.x0 && p.x - r < b.box.x1 && p.z + r > b.box.z0 && p.z - r < b.box.z1) {
+      const c = this.wreck(this.world.ruin.hit(hitCode(b, p.x, b.box.y1, p.z, p.x, p.y + HAND, p.z)));
+      if (c.broken.length) this.emit('break', { piece: b.id, by: p.id });
+    }
   }
 
   /** Out of a hiding spot, by choice or because it has just been smashed. */
@@ -1003,6 +1050,7 @@ export class Sim {
       this.slam = null;
       for (const p of this.players) p.slamAt = 0;
     }
+    this.collapse.step();
     if (this.phase === PHASE.SEEKING && this.wood.falls >= WOOD.falls) {            // he has fallen for good: nothing else counts any more, not even the clock
       if (this.t >= this.wood.guardUntil - WOOD.guardMs) this.endRound('hiders', 'timber');
     } else if (this.phaseEnd && this.t >= this.phaseEnd) {
@@ -1059,6 +1107,7 @@ export class Sim {
     if (p.air) { if (!aux.airSince) { aux.airSince = this.t; aux.peak = p.y; } aux.peak = Math.max(aux.peak, p.y); }
     else if (aux.airSince) {
       if (this.t - aux.airSince >= LAND_AIR_MS) this.noise(aux.peak - p.y > CRASH_FALL ? 'crash' : 'land', p);
+      if (p.role === 'seeker' && aux.peak - p.y > CRASH_FALL) this.crashOnto(p);
       aux.airSince = 0;
     }
   }
@@ -1077,7 +1126,9 @@ export class Sim {
         players: this.players, events, spotsTaken: p.role === 'seeker' ? nobody : spotsTaken, call: this.call, slam: this.slam,
         things: this.things, opened: this.opened, wood: this.wood, seekerId: this.seekerId,
       }, dt);
-      stepActor(this.world, a, input, dt / 1000, moveMods(this, p));
+      const mods = moveMods(this, p), go = a.role === 'seeker' && !mods.frozen && Math.hypot(input.mx, input.mz) > 0.05;
+      if (go) { const k = ROLE.seeker.sprint * dt / 1000, sin = Math.sin(input.yaw) * k, cos = Math.cos(input.yaw) * k; this.shove(p, input.mx * cos - input.mz * sin, -input.mx * sin - input.mz * cos); }
+      stepActor(this.world, a, input, dt / 1000, mods);
       p.yaw = a.yaw; p.pitch = a.pitch;
       if (p.spot < 0) Object.assign(p, { x: a.x, y: a.y, z: a.z, crouch: a.crouch, sprint: a.sprinting, air: !a.grounded, moving: a.moving });
       for (const action of actions) if (p.status === 'alive') this.act(p, [0, ...action]);

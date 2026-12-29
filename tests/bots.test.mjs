@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PHASE, ROLE, SWING, SPOT, CALL, SLAM, BOARD, WORLD, STOREY_H, STRUCT, storeyAt, angDiff, rng } from '../public/js/shared/constants.js';
-import { makeWorld, applyChange, createActor, stepActor, overlaps, floorUnder, cellOf } from '../public/js/shared/physics.js';
+import { BLOWS, PHASE, ROLE, SWING, SPOT, CALL, SLAM, BOARD, WORLD, STOREY_H, STRUCT, storeyAt, angDiff, rng } from '../public/js/shared/constants.js';
+import { makeWorld, applyChange, createActor, stepActor, shoveDoors, overlaps, floorUnder, cellOf } from '../public/js/shared/physics.js';
 import { findPath, randomReachable, clearLine, connected, distanceField, fieldAt } from '../public/js/shared/nav.js';
 import { BotBrain } from '../public/js/shared/bots.js';
 import { getBreakables, getOpenings, breakDistance } from '../public/js/shared/breakables.js';
-import { hitCode } from '../public/js/shared/fracture.js';
+import { needOf, hitCode, decodeImpact } from '../public/js/shared/fracture.js';
 import { generateLevel } from '../public/js/shared/level.js';
 import { boxDistance, getBoxes } from '../public/js/shared/arms.js';
 import { Sim } from '../public/js/shared/sim.js';
@@ -20,7 +20,7 @@ const DT = 50;
 /** A blow of the bat on piece `b` at (x, y, z), by default in its middle: whole things go at once. */
 const blow = (world, b, { x = b.x, y = b.y, z = b.z } = {}, side = 1) => applyChange(world, world.ruin.hit(hitCode(b, x, y, z, x + side, y, z + side)));
 /** Opens a wall from the floor to above head height at `at`. */
-const openWall = (world, b, at) => { for (let i = 0; i < 3; i++) blow(world, b, { ...at, y: b.box.y0 + 1.3 }); };
+const openWall = (world, b, at) => { for (let i = 0; i < needOf(b); i++) blow(world, b, { ...at, y: b.box.y0 + 1.3 }); };
 
 /** One bot (or scripted player) in a bare world: enough state to call think() without a Sim. */
 function player(id, role, x, z, yaw = 0, y = 0) {
@@ -42,6 +42,7 @@ class Stage {
         events, spotsTaken: new Set(this.players.filter(q => q.spot >= 0).map(q => q.spot)), call: this.call }, DT);
       assert.ok([input.mx, input.mz, input.yaw, input.pitch].every(Number.isFinite), 'finite input');
       p.input = input; p.lastActions = actions;
+      if (p.role === 'seeker') { const k = ROLE.seeker.sprint * DT / 1000, sin = Math.sin(input.yaw) * k, cos = Math.cos(input.yaw) * k; shoveDoors(this.world, p.actor, input.mx * cos - input.mz * sin, -input.mx * sin - input.mz * cos, 0); }
       if (p.spot < 0) stepActor(this.world, p.actor, input, DT / 1000);
       const a = p.actor;
       Object.assign(p, { x: a.x, y: a.y, z: a.z, yaw: a.yaw, crouch: a.crouch, moving: a.moving });
@@ -429,17 +430,17 @@ test('the seeker goes straight for whoever its slam knocks down nearby', () => {
   assert.ok(caught >= 14, `${caught} of 20`);
 });
 
-test('the seeker smashes a window that separates it from its prey', () => {
-  const win = mini.windows[5];
-  let broken = 0;
+test('the seeker walks round to a door when a window separates it from its prey, and breaks nothing', () => {
+  const win = mini.windows[5]; let caught = 0;
   for (let seed = 1; seed <= 8; seed++) {
-    const { sim, s, hider } = duel(mini, seed, { x: win.x, z: win.z + 2.5 }, { x: win.x, z: win.z - 2 });
+    const { sim, s, h, hider } = duel(mini, seed, { x: win.x, z: win.z + 2.5 }, { x: win.x, z: win.z - 2 });
     hider.hide = () => {};
     s.yaw = sim.aux.get(s.id).actor.yaw = 0;
-    for (let i = 0; i < 160 && sim.phase === PHASE.SEEKING; i++) sim.step(DT);
-    broken += getBreakables(mini).some(p => p.kind === 'window' && sim.isBroken(p.id));
+    for (let i = 0; i < 400 && sim.phase === PHASE.SEEKING && h.status === 'alive'; i++) sim.step(DT);
+    caught += h.status !== 'alive';
+    assert.ok(!sim.world.ruin.log.some(n => ['wall', 'window'].includes(sim.pieces[decodeImpact(sim.pieces, n).piece?.id]?.kind)), 'no wall, no window');
   }
-  assert.ok(broken >= 6, `${broken} of 8`);
+  assert.ok(caught >= 7, `${caught} of 8`);
 });
 
 test('nobody hides in, or searches, a smashed spot', () => {
@@ -495,7 +496,7 @@ test('Sahur fallen onto a desk or chair with his head still in the hole above ge
     const w = sim.world, R = ROLE.seeker, p = sim.players.find(q => q.role === 'seeker');
     for (const { box, kind, ...b } of sim.pieces) {                  // the hole he came through
       const hx = Math.min(box.x1, Math.max(box.x0, x)), hz = Math.min(box.z1, Math.max(box.z0, z));
-      if (kind === 'slab' && b.storey === 1 && Math.hypot(hx - x, hz - z) < 0.4) sim.wreck(w.ruin.hit(hitCode({ box, kind, ...b }, hx, 2.7, hz, x, y, z)));
+      if (kind === 'slab' && b.storey === 1 && Math.hypot(hx - x, hz - z) < 0.4) for (let i = 0; i < BLOWS.joist; i++) sim.wreck(w.ruin.hit(hitCode({ box, kind, ...b }, hx, 2.7, hz, x, y, z)));
     }
     assert.ok(!overlaps(w, x, y, z, R.radius, R.height), `house ${seed}: room to stand`);
     sim.place(p, x, y, z);
