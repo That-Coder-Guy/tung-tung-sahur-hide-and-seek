@@ -1,0 +1,9 @@
+# Free hosting on Render (render.com): serves the page and runs the online games.
+services:
+  - type: web
+    name: tung-tung-sahur-hide-and-seek
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/info
